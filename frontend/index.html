@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN" style="background:__ABCD_THEME_BACKGROUND__;color:__ABCD_THEME_TEXT__;color-scheme:__ABCD_THEME_MODE__">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta name="description" content="ABCD：智能数据分析、自动化与可视化平台" />
+    <title>ABCD｜智能业务，驾驭数据。</title>
+    <style id="bi-static-initial-theme-style">
+      html,
+      body,
+      #root {
+        min-width: 0;
+        min-height: 100%;
+        background: var(--bi-bg, __ABCD_THEME_BACKGROUND__);
+        color: var(--bi-text, __ABCD_THEME_TEXT__);
+        color-scheme: __ABCD_THEME_MODE__;
+      }
+
+      body {
+        margin: 0;
+      }
+    </style>
+    <script id="bi-scoped-theme-bootstrap">
+      (function () {
+        var map = {
+          bg: '--bi-bg',
+          surface: '--bi-surface',
+          panel: '--bi-panel',
+          soft: '--bi-accent-soft',
+          selected: '--bi-accent-tint',
+          border: '--bi-border',
+          text: '--bi-text',
+          muted: '--bi-muted',
+          primary: '--bi-accent',
+          primaryHover: '--bi-accent-strong',
+          railActive: '--bi-rail-active',
+          railTop: '--bi-rail-top',
+          railMid: '--bi-rail-mid',
+          railBottom: '--bi-rail-bottom'
+        };
+        function hexToRgb(hex) {
+          var match = String(hex || '').trim().match(/^#([0-9a-f]{6})$/i);
+          if (!match) return null;
+          var value = parseInt(match[1], 16);
+          return { r: (value >> 16) & 255, g: (value >> 8) & 255, b: value & 255 };
+        }
+        function rgbToHex(color) {
+          function clamp(value) { return Math.max(0, Math.min(255, Math.round(value))); }
+          return '#' + [clamp(color.r), clamp(color.g), clamp(color.b)].map(function (value) {
+            return value.toString(16).padStart(2, '0');
+          }).join('').toUpperCase();
+        }
+        function mixRgb(left, right, weight) {
+          return {
+            r: left.r * (1 - weight) + right.r * weight,
+            g: left.g * (1 - weight) + right.g * weight,
+            b: left.b * (1 - weight) + right.b * weight
+          };
+        }
+        function luminance(color) {
+          function channel(value) {
+            var normalized = value / 255;
+            return normalized <= 0.03928 ? normalized / 12.92 : Math.pow((normalized + 0.055) / 1.055, 2.4);
+          }
+          return 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b);
+        }
+        function contrastRatio(left, right) {
+          var leftLum = luminance(left);
+          var rightLum = luminance(right);
+          var lighter = Math.max(leftLum, rightLum);
+          var darker = Math.min(leftLum, rightLum);
+          return (lighter + 0.05) / (darker + 0.05);
+        }
+        function readableSolidColor(baseHex) {
+          var base = hexToRgb(baseHex);
+          var text = hexToRgb('#FFFFFF');
+          var black = hexToRgb('#001F24');
+          if (!base || !text || !black) return null;
+          if (contrastRatio(text, base) >= 4.5) return rgbToHex(base);
+          var weights = [0.18, 0.28, 0.38, 0.48, 0.58, 0.68];
+          for (var i = 0; i < weights.length; i += 1) {
+            var mixed = mixRgb(base, black, weights[i]);
+            if (contrastRatio(text, mixed) >= 4.5) return rgbToHex(mixed);
+          }
+          return rgbToHex(mixRgb(base, black, 0.78));
+        }
+        function applyThemePalette(theme) {
+          var root = document.documentElement;
+          if (!theme) {
+            root.removeAttribute('data-bi-theme-mode');
+            root.removeAttribute('data-bi-theme-key');
+            root.style.removeProperty('background-color');
+            root.style.removeProperty('color');
+            root.style.removeProperty('color-scheme');
+            if (document.body) {
+              document.body.removeAttribute('theme-mode');
+              document.body.style.removeProperty('background-color');
+              document.body.style.removeProperty('color');
+            }
+            return;
+          }
+          var tokens = theme.tokens || {};
+          var mode = theme.mode === 'dark' ? 'dark' : 'light';
+          function syncBodyTheme() {
+            if (!document.body) return;
+            document.body.setAttribute('theme-mode', mode);
+            if (tokens.bg) document.body.style.backgroundColor = tokens.bg;
+            if (tokens.text) document.body.style.color = tokens.text;
+          }
+          root.dataset.biThemeMode = mode;
+          root.dataset.biThemeKey = theme.themeKey || '';
+          root.style.colorScheme = mode;
+          if (tokens.bg) root.style.backgroundColor = tokens.bg;
+          if (tokens.text) root.style.color = tokens.text;
+          syncBodyTheme();
+          if (!document.body) document.addEventListener('DOMContentLoaded', syncBodyTheme, { once: true });
+          Object.keys(map).forEach(function (key) {
+            if (tokens[key]) root.style.setProperty(map[key], tokens[key]);
+          });
+          if (tokens.primary) {
+            root.style.setProperty('--semi-color-primary', tokens.primary);
+            root.style.setProperty('--semi-color-link', tokens.primary);
+          }
+          if (tokens.primaryHover) {
+            root.style.setProperty('--bi-accent-deep', tokens.primaryHover);
+            root.style.setProperty('--semi-color-primary-hover', tokens.primaryHover);
+            root.style.setProperty('--semi-color-primary-active', tokens.primaryHover);
+          }
+          var readableAccent = readableSolidColor(tokens.primaryHover || tokens.primary);
+          if (readableAccent) root.style.setProperty('--bi-accent-readable-solid', readableAccent);
+          if (tokens.selected) {
+            root.style.setProperty('--bi-selected', tokens.selected);
+            root.style.setProperty('--semi-color-primary-light-default', tokens.selected);
+            root.style.setProperty('--semi-color-primary-light-hover', tokens.selected);
+          }
+          if (tokens.soft) root.style.setProperty('--semi-color-primary-light-active', tokens.soft);
+          if (tokens.primary && tokens.border) {
+            root.style.setProperty('--bi-accent-border', 'color-mix(in srgb, ' + tokens.primary + ' 45%, ' + tokens.border + ')');
+          }
+        }
+
+        // Install the shared renderer even when the initial cache cannot be read.
+        window.applyAbcdThemePalette = applyThemePalette;
+        try {
+          var root = document.documentElement;
+          if (root.dataset.biThemeKey) return;
+          var staticFallbackTheme = __ABCD_THEME_JSON__;
+          var keyPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+          var rawUserKey = window.localStorage.getItem('biActiveUserWorkspaceKey');
+          var rawWorkspaceKey = window.localStorage.getItem('biActiveWorkspaceKey');
+          var userKey = (rawUserKey === null ? 'user-main' : rawUserKey).trim().toLowerCase();
+          var workspaceKey = (rawWorkspaceKey === null ? 'main' : rawWorkspaceKey).trim().toLowerCase();
+          var cachedTheme = keyPattern.test(userKey) && keyPattern.test(workspaceKey)
+            ? window.localStorage.getItem('biThemeBootstrap:' + userKey + ':' + workspaceKey)
+            : null;
+          var theme = JSON.parse(cachedTheme || 'null') || staticFallbackTheme;
+          if (theme && theme.tokens) applyThemePalette(theme);
+        } catch (error) {}
+      })();
+    </script>
+  </head>
+  <body style="background:var(--bi-bg, __ABCD_THEME_BACKGROUND__);color:var(--bi-text, __ABCD_THEME_TEXT__)">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

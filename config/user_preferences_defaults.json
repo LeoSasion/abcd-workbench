@@ -1,0 +1,9 @@
+{
+  "requireDeleteNameConfirmation": false,
+  "autoSaveDashboardOnSwitch": true,
+  "agentCanManageGeneratedAssets": true,
+  "agentCanManageManualAssets": true,
+  "talentPluginEnabled": true,
+  "domainEnhancementPackKey": "none",
+  "themeKey": "L1"
+}

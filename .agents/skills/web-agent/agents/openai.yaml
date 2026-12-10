@@ -1,0 +1,4 @@
+interface:
+  display_name: "WebAgent"
+  short_description: "按需读取 ABCD 网页助手语义与领域包合同，保持产品权限边界"
+  default_prompt: "Use $web-agent for the relevant ABCD semantic or domain-pack contract, preserving product scope, confirmation, and resource boundaries."

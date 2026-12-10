@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "packKey": "apparel-ecommerce",
+  "name": "服装电商",
+  "version": "1.2.0",
+  "description": "提供订单、商品、售后、物流、资金与达人归因的领域词汇和分析边界。",
+  "sort": 10,
+  "capabilities": [
+    "semantic-vocabulary",
+    "agent-guidance",
+    "refund-analysis",
+    "semantic-entities",
+    "metric-recipes",
+    "relationship-recipes",
+    "analysis-recipes"
+  ],
+  "resources": {
+    "vocabulary": "vocabulary.json",
+    "guidance": "guidance.md",
+    "entities": "entities.json",
+    "metrics": "metrics.json",
+    "relationshipRecipes": "relationship_recipes.json",
+    "analysisRecipes": "analysis_recipes.json"
+  }
+}

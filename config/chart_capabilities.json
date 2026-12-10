@@ -1,0 +1,174 @@
+{
+  "schema": "chart-capabilities/v1",
+  "version": 1,
+  "capabilities": [
+    {
+      "type": "metric",
+      "label": "指标卡",
+      "roles": {
+        "dimensions": { "min": 0, "max": 0, "accepted": [] },
+        "measures": { "min": 1, "max": 1, "accepted": ["number", "currency", "count", "ratio", "percent", "duration"] }
+      },
+      "constraints": { "maxCategories": 1, "supportsNegative": true, "supportsCrossFilter": false, "supportsDrillDown": true, "supportsRelationship": true },
+      "defaults": { "sort": "metric-desc", "topN": 1, "showLegend": false, "showAxis": false },
+      "intents": ["kpi", "summary", "single-value"],
+      "fallbackType": "table"
+    },
+    {
+      "type": "bar",
+      "label": "条形图",
+      "roles": {
+        "dimensions": { "min": 1, "max": 1, "accepted": ["dimension", "time", "status", "text"] },
+        "measures": { "min": 1, "max": 1, "accepted": ["number", "currency", "count", "ratio", "percent", "duration"] }
+      },
+      "constraints": { "maxCategories": 30, "supportsNegative": true, "supportsCrossFilter": true, "supportsDrillDown": true, "supportsRelationship": true },
+      "defaults": { "orientation": "vertical", "sort": "metric-desc", "topN": 12, "showLegend": true, "showAxis": true },
+      "intents": ["ranking", "comparison", "distribution"],
+      "fallbackType": "table"
+    },
+    {
+      "type": "line",
+      "label": "折线图",
+      "roles": {
+        "dimensions": { "min": 1, "max": 1, "accepted": ["time", "dimension"] },
+        "measures": { "min": 1, "max": 1, "accepted": ["number", "currency", "count", "ratio", "percent", "duration"] }
+      },
+      "constraints": { "maxCategories": 120, "supportsNegative": true, "supportsCrossFilter": true, "supportsDrillDown": true, "supportsRelationship": true },
+      "defaults": { "sort": "dimension-asc", "topN": 120, "showLegend": true, "showAxis": true },
+      "intents": ["trend", "time-series", "change"],
+      "fallbackType": "bar"
+    },
+    {
+      "type": "pie",
+      "label": "饼图",
+      "roles": {
+        "dimensions": { "min": 1, "max": 1, "accepted": ["dimension", "status", "text"] },
+        "measures": { "min": 1, "max": 1, "accepted": ["number", "currency", "count", "ratio", "percent", "duration"] }
+      },
+      "constraints": { "maxCategories": 8, "supportsNegative": false, "supportsCrossFilter": true, "supportsDrillDown": true, "supportsRelationship": true },
+      "defaults": { "shape": "donut", "sort": "metric-desc", "topN": 8, "showLegend": true, "showAxis": false },
+      "intents": ["share", "composition", "proportion"],
+      "fallbackType": "bar"
+    },
+    {
+      "type": "table",
+      "label": "明细表",
+      "roles": {
+        "dimensions": { "min": 0, "max": 12, "accepted": ["dimension", "time", "status", "text", "identifier"] },
+        "measures": { "min": 0, "max": 12, "accepted": ["number", "currency", "count", "ratio", "percent", "duration"] }
+      },
+      "constraints": { "maxCategories": 500, "supportsNegative": true, "supportsCrossFilter": false, "supportsDrillDown": true, "supportsRelationship": true },
+      "defaults": { "sort": "metric-desc", "topN": 50, "showLegend": false, "showAxis": false },
+      "intents": ["detail", "records", "audit", "lookup"],
+      "fallbackType": "table"
+    },
+    {
+      "type": "pivot",
+      "label": "透视表",
+      "roles": {
+        "dimensions": { "min": 1, "max": 4, "accepted": ["dimension", "time", "status", "text"] },
+        "measures": { "min": 1, "max": 3, "accepted": ["number", "currency", "count", "ratio", "percent", "duration"] }
+      },
+      "constraints": { "maxCategories": 1000, "maxCells": 1000, "supportsNegative": true, "supportsCrossFilter": false, "supportsDrillDown": true, "supportsRelationship": false, "savedViewOnly": true },
+      "defaults": { "sort": "metric-desc", "topN": 1000, "showLegend": false, "showAxis": false },
+      "intents": ["matrix", "crosstab", "multidimensional", "table-analysis"],
+      "fallbackType": "table"
+    },
+    {
+      "type": "text",
+      "label": "文本",
+      "roles": {
+        "dimensions": { "min": 0, "max": 0, "accepted": [] },
+        "measures": { "min": 0, "max": 0, "accepted": [] }
+      },
+      "constraints": { "maxCategories": 0, "supportsNegative": false, "supportsCrossFilter": false, "supportsDrillDown": false },
+      "defaults": { "showLegend": false, "showAxis": false },
+      "intents": ["narrative", "note", "conclusion"],
+      "fallbackType": "text"
+    },
+    {
+      "type": "slicer",
+      "label": "切片器",
+      "roles": {
+        "dimensions": { "min": 1, "max": 1, "accepted": ["dimension", "time", "status", "text"] },
+        "measures": { "min": 0, "max": 0, "accepted": [] }
+      },
+      "constraints": { "maxCategories": 100, "supportsNegative": false, "supportsCrossFilter": true, "supportsDrillDown": false },
+      "defaults": { "display": "list", "topN": 20, "showLegend": false, "showAxis": false },
+      "intents": ["filter", "segment", "control"],
+      "fallbackType": "table"
+    },
+    {
+      "type": "stacked-bar",
+      "label": "堆叠条形图",
+      "roles": {
+        "dimensions": { "min": 2, "max": 2, "accepted": ["dimension", "time", "status", "text"] },
+        "measures": { "min": 1, "max": 1, "accepted": ["number", "currency", "count", "ratio", "percent", "duration"] }
+      },
+      "constraints": { "maxCategories": 30, "maxSeries": 8, "supportsNegative": true, "supportsCrossFilter": true, "supportsDrillDown": true },
+      "defaults": { "orientation": "vertical", "sort": "metric-desc", "topN": 12, "showLegend": true, "showAxis": true },
+      "intents": ["composition-over-category", "grouped-comparison", "stacked-comparison"],
+      "fallbackType": "bar"
+    },
+    {
+      "type": "scatter",
+      "label": "散点图",
+      "roles": {
+        "dimensions": { "min": 0, "max": 1, "accepted": ["dimension", "status", "text", "identifier"] },
+        "measures": { "min": 2, "max": 2, "accepted": ["number", "currency", "count", "ratio", "percent", "duration"] }
+      },
+      "constraints": { "maxCategories": 1000, "maxPoints": 1000, "supportsNegative": true, "supportsCrossFilter": true, "supportsDrillDown": true },
+      "defaults": { "topN": 1000, "showLegend": true, "showAxis": true },
+      "intents": ["correlation", "relationship", "outlier"],
+      "fallbackType": "table"
+    },
+    {
+      "type": "heatmap",
+      "label": "热力图",
+      "roles": {
+        "dimensions": { "min": 2, "max": 2, "accepted": ["dimension", "time", "status", "text"] },
+        "measures": { "min": 1, "max": 1, "accepted": ["number", "currency", "count", "ratio", "percent", "duration"] }
+      },
+      "constraints": { "maxCategories": 400, "maxCells": 400, "supportsNegative": true, "supportsCrossFilter": true, "supportsDrillDown": true },
+      "defaults": { "topN": 400, "showLegend": true, "showAxis": true },
+      "intents": ["matrix", "intensity", "two-dimensional-distribution"],
+      "fallbackType": "table"
+    },
+    {
+      "type": "waterfall",
+      "label": "瀑布图",
+      "roles": {
+        "dimensions": { "min": 1, "max": 1, "accepted": ["dimension", "time", "status", "text"] },
+        "measures": { "min": 1, "max": 1, "accepted": ["number", "currency", "count", "duration"] }
+      },
+      "constraints": { "maxCategories": 30, "supportsNegative": true, "supportsCrossFilter": true, "supportsDrillDown": true, "supportsRelationship": true },
+      "defaults": { "sort": "dimension-asc", "topN": 30, "showLegend": true, "showAxis": true },
+      "intents": ["contribution", "variance", "bridge", "increase-decrease"],
+      "fallbackType": "bar"
+    },
+    {
+      "type": "treemap",
+      "label": "矩形树图",
+      "roles": {
+        "dimensions": { "min": 1, "max": 2, "accepted": ["dimension", "status", "text"] },
+        "measures": { "min": 1, "max": 1, "accepted": ["number", "currency", "count", "ratio", "percent", "duration"] }
+      },
+      "constraints": { "maxCategories": 50, "supportsNegative": false, "supportsCrossFilter": true, "supportsDrillDown": true },
+      "defaults": { "sort": "metric-desc", "topN": 50, "showLegend": false, "showAxis": false },
+      "intents": ["hierarchy", "composition", "part-to-whole"],
+      "fallbackType": "bar"
+    },
+    {
+      "type": "histogram",
+      "label": "直方图",
+      "roles": {
+        "dimensions": { "min": 0, "max": 0, "accepted": [] },
+        "measures": { "min": 1, "max": 1, "accepted": ["number", "currency", "count", "ratio", "percent", "duration"] }
+      },
+      "constraints": { "maxCategories": 50, "maxBins": 50, "supportsNegative": true, "supportsCrossFilter": true, "supportsDrillDown": true },
+      "defaults": { "bins": 12, "topN": 50, "showLegend": false, "showAxis": true },
+      "intents": ["numeric-distribution", "frequency", "range-distribution"],
+      "fallbackType": "table"
+    }
+  ]
+}

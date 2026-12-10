@@ -1,0 +1,275 @@
+/* Workspace switcher */
+.bi-shell .workspace-switcher-shell {
+margin-top: auto; padding: 8px 6px 10px;
+}
+
+.bi-shell .workspace-switcher-loading {
+width: 42px; height: 42px; margin: auto 6px 10px;
+}
+
+.bi-shell .workspace-switcher-trigger {
+position: relative; display: grid; width: 42px; height: 42px; place-items: center; padding: 0;
+border: 1px solid color-mix(in srgb, var(--bi-rail-active) 40%, transparent); border-radius: 6px;
+color: color-mix(in srgb, var(--bi-text) 78%, transparent); background: color-mix(in srgb, var(--bi-rail-active) 18%, transparent); cursor: pointer;
+}
+
+.bi-shell .workspace-switcher-trigger:hover,
+.bi-shell .workspace-switcher-trigger.active {
+color: var(--bi-text);
+border-color: var(--bi-accent);
+background: color-mix(in srgb, var(--bi-accent) 22%, var(--bi-rail-active));
+}
+
+.workspace-trigger-dot {
+position: absolute; right: 7px; bottom: 7px; width: 7px; height: 7px;
+border: 2px solid var(--bi-rail-bottom); border-radius: 50%; background: var(--semi-color-warning);
+}
+
+.workspace-trigger-dot.ready {
+background: var(--semi-color-success);
+}
+
+.workspace-trigger-chevron {
+position: absolute; right: 1px; bottom: 0; width: 11px; height: 11px;
+}
+
+.workspace-switcher-popover {
+position: fixed; z-index: 1200; left: 66px; bottom: 12px; display: flex;
+width: min(380px, calc(var(--bi-viewport-width) - 78px)); max-height: min(680px, calc(var(--bi-viewport-height) - 24px));
+flex-direction: column; gap: 10px; padding: 12px; overflow: hidden;
+border: 1px solid var(--bi-border); border-radius: 8px; color: var(--bi-text); background: var(--bi-panel);
+box-shadow: 0 16px 40px color-mix(in srgb, var(--bi-text) 16%, transparent);
+}
+
+.workspace-switcher-head,
+.workspace-create-title {
+display: flex; align-items: center; gap: 8px;
+}
+
+.workspace-switcher-head > div:first-child {
+display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px;
+}
+
+.workspace-switcher-head span,
+.workspace-switcher-row-copy span,
+.workspace-create-modes span {
+color: var(--bi-muted);
+font-size: 12px;
+}
+
+.workspace-switcher-head small {
+overflow: hidden; color: var(--bi-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap;
+}
+
+.workspace-switcher-head strong,
+.workspace-switcher-row-copy strong {
+overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.workspace-busy-status {
+margin: 8px 12px 0;
+padding: 8px 10px;
+border: 1px solid var(--bi-accent-border);
+border-radius: var(--bi-radius-sm);
+background: var(--bi-accent-soft);
+color: var(--bi-text);
+font-size: 12px;
+line-height: 1.5;
+}
+
+.workspace-switcher-list {
+min-height: 80px; overflow: auto;
+}
+
+.workspace-switcher-section {
+display: flex; flex-direction: column; gap: 4px; padding: 5px 0;
+}
+
+.workspace-switcher-section > strong {
+padding: 0 4px; color: var(--bi-muted); font-size: 12px;
+}
+
+.workspace-section-heading,
+.workspace-data-heading {
+display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+
+.workspace-section-heading {
+padding: 0 4px;
+}
+
+.workspace-section-heading > strong,
+.workspace-data-heading span {
+color: var(--bi-muted); font-size: 12px;
+}
+
+.workspace-section-heading button,
+.workspace-data-heading button,
+.workspace-password-entry {
+display: inline-flex; min-height: 28px; align-items: center; gap: 4px; padding: 2px 0; border: 0;
+color: var(--bi-accent-deep); background: transparent; cursor: pointer;
+}
+
+.user-workspace-section {
+padding-bottom: 9px; border-bottom: 1px solid var(--bi-border);
+}
+
+.workspace-data-heading > div {
+display: flex; min-width: 0; flex-direction: column; gap: 2px;
+}
+
+.workspace-form-note {
+color: var(--bi-muted); font-size: 12px;
+}
+
+.workspace-password-entry {
+margin: 2px 4px 0; font-size: 12px;
+}
+
+.workspace-data-heading {
+padding-top: 1px;
+}
+
+.workspace-data-heading button {
+flex: 0 0 auto;
+}
+
+.workspace-heading-actions,
+.workspace-recycle-actions {
+display: flex; align-items: center; gap: 4px;
+}
+
+.workspace-back-title > strong {
+min-width: 0; flex: 1;
+}
+
+.workspace-recycle-bin {
+display: grid; min-height: 150px; gap: 10px;
+}
+
+.workspace-recycle-copy {
+cursor: default;
+}
+
+.workspace-recycle-actions {
+flex: 0 0 auto; padding-right: 4px;
+}
+
+.workspace-delete-warning {
+padding: 9px 10px; border: 1px solid var(--bi-danger-border); border-radius: 6px;
+color: var(--bi-danger); background: var(--bi-danger-soft); font-size: 12px; line-height: 1.6;
+}
+
+.workspace-switcher-row {
+display: flex; min-width: 0; align-items: center; border: 1px solid transparent; border-radius: 6px;
+}
+
+.workspace-switcher-row:hover,
+.workspace-switcher-row.active {
+border-color: var(--bi-accent-border);
+background: var(--bi-accent-tint);
+}
+
+.workspace-switcher-row.archived {
+opacity: 0.72;
+}
+
+.workspace-switcher-row-main {
+display: grid; min-width: 0; flex: 1; grid-template-columns: 10px minmax(0, 1fr) 18px;
+align-items: center; gap: 9px; padding: 8px; border: 0; color: inherit; text-align: left; background: transparent; cursor: pointer;
+}
+
+.workspace-switcher-row-main:disabled {
+cursor: default;
+}
+
+.workspace-health-dot {
+width: 8px; height: 8px; border-radius: 50%; background: var(--semi-color-warning);
+}
+
+.workspace-health-dot.ready {
+background: var(--semi-color-success);
+}
+
+.workspace-switcher-row-copy,
+.workspace-create-modes button {
+display: flex; min-width: 0; flex-direction: column; gap: 2px;
+}
+
+.workspace-create-form {
+display: flex; flex-direction: column; gap: 10px; padding-top: 8px; border-top: 1px solid var(--bi-border);
+}
+
+.workspace-form-error {
+color: var(--semi-color-danger); font-size: 12px;
+}
+
+.workspace-create-title strong {
+flex: 1;
+}
+
+.workspace-create-modes {
+display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+}
+
+.workspace-create-modes button {
+min-height: 58px; justify-content: center; padding: 8px; border: 1px solid var(--bi-border); border-radius: 6px;
+color: var(--bi-text); text-align: left; background: var(--bi-surface); cursor: pointer;
+}
+
+.workspace-create-modes button.active {
+border-color: var(--bi-accent);
+background: var(--bi-accent-tint);
+}
+
+.workspace-switcher-empty {
+padding: 24px 8px; color: var(--bi-muted); text-align: center;
+}
+
+/* Shared page context: toolbar -> context strip -> workspace body. */
+.workspace-context-strip {
+min-width: 0; min-height: 52px; padding: 8px 16px; display: flex; flex: 0 0 auto;
+align-items: center; gap: 16px; overflow: hidden;
+border-bottom: 1px solid var(--bi-border); background: var(--bi-surface);
+}
+
+.workspace-context-primary {
+min-width: 0; display: flex; flex: 0 1 auto; align-items: center; gap: 8px;
+}
+
+.workspace-context-description {
+min-width: 0; overflow: hidden; color: var(--bi-muted); font-size: 12px;
+text-overflow: ellipsis; white-space: nowrap;
+}
+
+.workspace-context-summary {
+min-width: 0; margin: 0 0 0 auto; display: flex; flex: 1 1 auto;
+align-items: center; justify-content: flex-end; overflow-x: auto; scrollbar-width: none;
+}
+
+.workspace-context-summary::-webkit-scrollbar {
+display: none;
+}
+
+.workspace-context-summary > div {
+min-width: 84px; padding: 0 12px; display: grid; grid-template-columns: auto auto;
+align-items: baseline; justify-content: end; gap: 8px;
+border-left: 1px solid var(--bi-border-soft); white-space: nowrap;
+}
+
+.workspace-context-summary :is(dt, dd) {
+margin: 0;
+}
+
+.workspace-context-summary dt {
+color: var(--bi-muted); font-size: 12px;
+}
+
+.workspace-context-summary dd {
+color: var(--bi-text); font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+
+@container bi-viewport (max-width: 860px) {
+.workspace-context-strip { padding-right: 12px; padding-left: 12px; gap: 8px; }
+.workspace-context-description { display: none; }
+.workspace-context-summary > div { min-width: 76px; padding-right: 8px; padding-left: 8px; }
+}

@@ -1,0 +1,134 @@
+[
+  {
+    "themeKey": "L1",
+    "name": "L1 商务蓝青",
+    "mode": "light",
+    "sort": 10,
+    "tokens": {
+      "railTop": "#155F76",
+      "railMid": "#1B5063",
+      "railBottom": "#1C3846",
+      "railActive": "#174B5C",
+      "primary": "#116A82",
+      "primaryHover": "#15546A",
+      "selected": "#E3F6FA",
+      "soft": "#F1FBFD",
+      "bg": "#F5F8FB",
+      "surface": "#FFFFFF",
+      "panel": "#F8FAFC",
+      "border": "#D7E2EC",
+      "text": "#172033",
+      "muted": "#5D6B7C"
+    }
+  },
+  {
+    "themeKey": "L2",
+    "name": "L2 青墨绿",
+    "mode": "light",
+    "sort": 20,
+    "tokens": {
+      "railTop": "#1D6B63",
+      "railMid": "#20554F",
+      "railBottom": "#1D3A38",
+      "railActive": "#1B4B45",
+      "primary": "#0D7C68",
+      "primaryHover": "#0E6355",
+      "selected": "#E1F7F0",
+      "soft": "#F0FCF8",
+      "bg": "#F6F8F7",
+      "surface": "#FFFFFF",
+      "panel": "#FAFBFA",
+      "border": "#D9E5E2",
+      "text": "#172033",
+      "muted": "#5F6B74"
+    }
+  },
+  {
+    "themeKey": "L3",
+    "name": "L3 明亮湖蓝",
+    "mode": "light",
+    "sort": 30,
+    "tokens": {
+      "railTop": "#087E98",
+      "railMid": "#126D83",
+      "railBottom": "#1A4350",
+      "railActive": "#105D70",
+      "primary": "#0B7F9A",
+      "primaryHover": "#12677B",
+      "selected": "#E2FAFF",
+      "soft": "#F0FDFF",
+      "bg": "#F5F8FB",
+      "surface": "#FFFFFF",
+      "panel": "#F8FBFD",
+      "border": "#D6E2EC",
+      "text": "#172033",
+      "muted": "#5F6B7B"
+    }
+  },
+  {
+    "themeKey": "L4",
+    "name": "L4 低饱和蓝绿",
+    "mode": "light",
+    "sort": 40,
+    "tokens": {
+      "railTop": "#285B63",
+      "railMid": "#294D55",
+      "railBottom": "#223B42",
+      "railActive": "#24464D",
+      "primary": "#25747D",
+      "primaryHover": "#1E5E66",
+      "selected": "#E7F4F5",
+      "soft": "#F3FAFA",
+      "bg": "#F7F9FA",
+      "surface": "#FFFFFF",
+      "panel": "#FAFBFC",
+      "border": "#DDE5EA",
+      "text": "#172033",
+      "muted": "#5F6B7B"
+    }
+  },
+  {
+    "themeKey": "D1",
+    "name": "D1 深海青",
+    "mode": "dark",
+    "sort": 50,
+    "tokens": {
+      "railTop": "#0B4F63",
+      "railMid": "#0B3A49",
+      "railBottom": "#0A2029",
+      "railActive": "#092F3B",
+      "primary": "#0B6C76",
+      "primaryHover": "#085863",
+      "selected": "#123B45",
+      "soft": "#0F2B34",
+      "bg": "#08141B",
+      "surface": "#0D1D26",
+      "panel": "#102833",
+      "border": "#214350",
+      "text": "#EAF4F7",
+      "muted": "#9AB0BA"
+    }
+  },
+  {
+    "themeKey": "D2",
+    "name": "D2 墨绿夜航",
+    "mode": "dark",
+    "sort": 60,
+    "tokens": {
+      "railTop": "#125B52",
+      "railMid": "#0F403B",
+      "railBottom": "#0A2424",
+      "railActive": "#0D3733",
+      "primary": "#0A6C59",
+      "primaryHover": "#075947",
+      "selected": "#143D37",
+      "soft": "#0F2B29",
+      "bg": "#081615",
+      "surface": "#0E201F",
+      "panel": "#122C2A",
+      "border": "#254B47",
+      "text": "#EAF7F4",
+      "muted": "#9DB7B1"
+    }
+  }
+]

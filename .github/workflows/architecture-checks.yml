@@ -1,0 +1,61 @@
+name: Architecture checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check frontend dependency pins
+        run: node scripts/regression_frontend_dependency_pins.mjs
+      - name: Check frontend build configuration
+        run: node scripts/regression_frontend_build_config.mjs
+      - name: Install locked frontend dependencies
+        run: npm ci --prefix frontend --ignore-scripts --no-fund --no-audit
+      - name: Check project layout and Python imports
+        run: node scripts/regression_project_hygiene.mjs
+      - name: Check frontend source budget
+        run: node scripts/regression_frontend_source_budget.mjs
+      - name: Build the frontend
+        run: npm run build --prefix frontend
+      - name: Check frontend production bundle budget
+        run: node scripts/regression_frontend_bundle_budget.mjs
+      - name: Check frontend type hygiene and module dependencies
+        run: node scripts/regression_frontend_type_hygiene.mjs
+      - name: Check native button and tab accessibility
+        run: node scripts/regression_frontend_native_button_a11y.mjs
+      - name: Check frontend API routes
+        run: node scripts/regression_frontend_api_routes.mjs
+      - name: Check frontend API request options
+        run: node scripts/regression_frontend_api_usage.mjs
+      - name: Check scoped frontend bootstrap publication
+        run: node scripts/regression_frontend_dashboard_requests.mjs
+      - name: Check frontend reconnect completion
+        run: node scripts/regression_ai_assistant_frontend_contract.mjs
+      - name: Check frontend request publication contracts
+        run: node scripts/regression_frontend_request_channels.mjs
+      - name: Check frontend workspace scope ownership
+        run: node scripts/regression_frontend_workspace_scope.mjs
+      - name: Check panel requests and draft publication
+        run: node scripts/regression_frontend_panel_requests.mjs
+      - name: Check frontend operation status parity
+        run: node scripts/regression_frontend_table_query_lifecycle.mjs --python python

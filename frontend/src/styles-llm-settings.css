@@ -1,0 +1,74 @@
+.semi-sidesheet .settings-llm-config {
+display: grid;
+gap: 12px;
+padding: 14px;
+border: 1px solid var(--bi-border);
+border-radius: var(--bi-radius);
+background: var(--bi-surface);
+}
+.semi-sidesheet .settings-llm-head {
+display: flex;
+align-items: center;
+justify-content: space-between;
+gap: 12px;
+}
+.semi-sidesheet .settings-llm-head > span {
+min-width: 0;
+display: flex;
+align-items: baseline;
+gap: 8px;
+}
+.semi-sidesheet .settings-llm-head strong {
+color: var(--bi-text);
+font-size: 13px;
+}
+.semi-sidesheet .settings-llm-head em,
+.semi-sidesheet .settings-llm-head small {
+color: var(--bi-muted);
+font-size: 12px;
+font-style: normal;
+}
+.semi-sidesheet .settings-llm-head small.configured {
+padding: 4px 7px;
+border-radius: 6px;
+background: var(--bi-success-soft);
+color: var(--bi-success);
+font-weight: 650;
+}
+.semi-sidesheet .settings-llm-controls {
+display: grid;
+grid-template-columns: minmax(220px, 1fr) auto auto;
+align-items: end;
+gap: 10px;
+}
+.semi-sidesheet .settings-llm-key-field,
+.semi-sidesheet .settings-llm-model-field {
+min-width: 0;
+display: grid;
+gap: 6px;
+color: var(--bi-muted);
+font-size: 12px;
+font-weight: 650;
+}
+.semi-sidesheet .settings-llm-key-field .semi-input-wrapper {
+width: 100%;
+}
+.semi-sidesheet .settings-llm-model-field .settings-choice {
+grid-template-columns: repeat(2, 64px);
+}
+@container bi-viewport (max-width: 720px) {
+.semi-sidesheet .settings-llm-head {
+align-items: flex-start;
+flex-direction: column;
+}
+.semi-sidesheet .settings-llm-controls {
+grid-template-columns: 1fr;
+align-items: stretch;
+}
+.semi-sidesheet .settings-llm-model-field .settings-choice {
+grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.semi-sidesheet .settings-llm-controls > .semi-button {
+width: 100%;
+}
+}

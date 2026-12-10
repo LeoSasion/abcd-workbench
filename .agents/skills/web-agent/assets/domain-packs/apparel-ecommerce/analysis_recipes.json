@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "analysisRecipes": [
+    {
+      "analysisKey": "sku-refund-ranking",
+      "name": "SKU 退款率排行榜",
+      "description": "按 SKU 计算退款成功匹配订单行数占全部订单行数的比例。",
+      "kind": "relationship-ranking",
+      "capability": "refund-analysis",
+      "relationshipRecipeKey": "order-refund-success",
+      "intent": {"allGroups": [["退款率"], ["SKU", "商家编码", "商品ID"]]},
+      "confirmationMarker": "关系口径确认：",
+      "dimensionRole": "merchant-sku",
+      "presentation": {
+        "title": "SKU退款率前十名",
+        "subtitle": "退款成功订单行数 / SKU全部订单行数 · 至少10条订单",
+        "widgetType": "bar",
+        "orientation": "horizontal",
+        "aggregation": "match-rate",
+        "topN": 10,
+        "minSampleSize": 10,
+        "valueFormat": "percent",
+        "sort": "desc"
+      },
+      "notes": [
+        "空 SKU 不进入排行榜。",
+        "无法按三字段映射到订单的退款不进入分子。"
+      ]
+    },
+    {
+      "analysisKey": "refund-reconciliation",
+      "name": "退款成功金额对账与归因",
+      "description": "保存受限复合关系，并创建售后直查金额卡和订单来源归因图。",
+      "kind": "relationship-reconciliation",
+      "capability": "refund-analysis",
+      "relationshipRecipeKey": "order-refund-success",
+      "intent": {
+        "allGroups": [["订单"], ["售后", "退款"], ["关系", "关联", "复合", "同时满足", "AND", "退款口径", "预聚合"]],
+        "anyThresholds": [
+          {"terms": ["主订单编号", "订单号", "商品ID", "商家编码"], "minimum": 3},
+          {"terms": ["三字段复合关系", "三字段复合关联", "三个字段同时匹配"], "minimum": 1}
+        ]
+      },
+      "confirmationMarker": "关系口径确认：",
+      "dimensionRole": "attribution-dimension",
+      "presentation": {
+        "metricTitlePrefix": "退款成功",
+        "attributionTitle": "统计退款成功商品退款额",
+        "widgetType": "bar",
+        "valueFormat": "currency"
+      },
+      "notes": [
+        "右表状态过滤必须先于预聚合。",
+        "售后直查金额保留无法映射到订单的退款。"
+      ]
+    }
+  ]
+}

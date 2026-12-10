@@ -1,0 +1,73 @@
+# Python/runtime caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.pyo
+
+# Local app logs
+*.log
+dashboard_server*.log
+frontend/*.log
+
+# SQLite business data and local backups
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.bak
+*.bak_*
+financial_reports.sqlite*
+
+# Imported/exported business files and generated reports
+源数据-*/
+真实数据/
+backups/
+exports/
+reports/
+archives/
+tmp/
+workspaces/
+
+# Local tool caches and downloaded report dependencies
+.codegraph/
+.report_deps/
+.impeccable/live/
+.impeccable/critique/
+.vendor/
+
+# Frontend dependencies and build output
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+dashboard/
+
+# Local Codex runtime settings; keep shared project skills under .agents/skills tracked.
+.codex/config.toml
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Business data, database sidecars, and archives outside runtime directories
+*.duckdb
+*.duckdb.*
+*.sqlite3
+*.sqlite3-*
+*.csv
+*.tsv
+*.xls
+*.xlsx
+*.xlsm
+*.parquet
+*.arrow
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz

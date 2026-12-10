@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "keywordGroups": {
+    "amount": ["gmv", "营收", "成交", "销售", "支付", "实付", "应结", "退款", "利润", "单价", "售价", "标价", "价款", "费", "佣金", "运费", "补贴", "优惠", "元"],
+    "quantity": ["件数", "订单量", "单量", "点击", "曝光"],
+    "identifier": ["单号", "流水号", "sn", "imei", "sku", "spu", "69码", "条码"],
+    "businessIdentifier": ["达人id", "主播id", "作者id"],
+    "dimension": ["体裁", "渠道", "来源", "方向", "场景", "类目", "门店", "仓库", "主体", "原因", "标签"],
+    "uniqueIdentifier": ["子订单", "订单号", "售后单", "商品单", "流水号"],
+    "relationshipCandidate": ["单号", "流水号"]
+  },
+  "tagRules": [
+    {"keyword": "达人", "tag": "talent", "defaultAnalysisField": true},
+    {"keyword": "流量", "tag": "traffic", "promoteTextToDimension": true},
+    {"keyword": "商品", "tag": "product"}
+  ],
+  "relationNameReplacements": {
+    "单编号": "单号",
+    "商品单号": "子订单号"
+  },
+  "relationshipKeywords": ["订单", "子订单", "商品", "达人", "售后", "物流"],
+  "relationshipCandidateTags": ["talent", "product"],
+  "relationshipAffinityRules": [
+    {"keyword": "子订单", "score": 35, "reason": "子订单级明细关联优先"},
+    {"keyword": "订单", "score": 12, "reason": "订单级关联优先"}
+  ]
+}

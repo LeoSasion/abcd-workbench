@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "metrics": [
+    {
+      "metricKey": "refund-amount-ratio",
+      "name": "退款比例",
+      "description": "逐行计算退款金额占应付金额的比例，分母为零时返回空值。",
+      "entityKey": "refund-line",
+      "recipeKind": "safe-ratio",
+      "capability": "refund-analysis",
+      "aliases": ["退款比例", "退款率", "退款金额比例"],
+      "intent": {"allGroups": [["退款比例", "退款率", "退款金额"], ["应付金额", "应付"]]},
+      "inputs": {"numeratorRole": "refund-product-amount", "denominatorRole": "payable-amount"},
+      "options": {},
+      "format": {"type": "percent"},
+      "reason": "检测到退款金额与应付金额，可在确认字段后生成安全除法附加字段。"
+    },
+    {
+      "metricKey": "signed-net-amount",
+      "name": "动账净额",
+      "description": "按入账和出账方向将流水金额转换为带符号净额。",
+      "entityKey": "fund-flow",
+      "recipeKind": "signed-amount",
+      "capability": "metric-recipes",
+      "aliases": ["动账净额", "资金净额"],
+      "intent": {},
+      "inputs": {"directionRole": "flow-direction", "amountRole": "flow-amount"},
+      "options": {"positiveValues": ["入账"], "negativeValues": ["出账"]},
+      "format": {"type": "currency", "semantic": "net_amount"},
+      "reason": "检测到方向字段和金额字段，可在用户确认后生成带正负方向的净额口径。"
+    },
+    {
+      "metricKey": "gross-sales-amount",
+      "name": "成交金额",
+      "description": "订单商品粒度的成交金额合计。",
+      "entityKey": "order-line",
+      "recipeKind": "aggregate",
+      "capability": "metric-recipes",
+      "aliases": ["成交金额", "销售额", "GMV"],
+      "intent": {},
+      "inputs": {"measureRole": "paid-amount"},
+      "options": {"aggregation": "sum"},
+      "format": {"type": "currency"},
+      "reason": "需要先确认订单粒度、支付状态和时间范围。"
+    },
+    {
+      "metricKey": "sales-quantity",
+      "name": "销售件数",
+      "description": "订单商品粒度的销售数量合计。",
+      "entityKey": "order-line",
+      "recipeKind": "aggregate",
+      "capability": "metric-recipes",
+      "aliases": ["销售件数", "成交件数"],
+      "intent": {},
+      "inputs": {"measureRole": "sales-quantity"},
+      "options": {"aggregation": "sum"},
+      "format": {"type": "plain"},
+      "reason": "需要先确认取消、退款和赠品是否计入。"
+    },
+    {
+      "metricKey": "average-list-price",
+      "name": "平均吊牌价",
+      "description": "商品变体维度的吊牌价平均值。",
+      "entityKey": "product-variant",
+      "recipeKind": "aggregate",
+      "capability": "metric-recipes",
+      "aliases": ["平均吊牌价", "吊牌价"],
+      "intent": {},
+      "inputs": {"measureRole": "list-price"},
+      "options": {"aggregation": "avg"},
+      "format": {"type": "currency"},
+      "reason": "商品变体口径下使用，不能直接替代成交均价。"
+    },
+    {
+      "metricKey": "on-hand-inventory",
+      "name": "现有库存",
+      "description": "指定快照日期的现有库存数量。",
+      "entityKey": "inventory-snapshot",
+      "recipeKind": "aggregate",
+      "capability": "metric-recipes",
+      "aliases": ["现有库存", "库存数量"],
+      "intent": {},
+      "inputs": {"measureRole": "on-hand-inventory"},
+      "options": {"aggregation": "sum"},
+      "format": {"type": "plain"},
+      "reason": "必须固定快照日期，不能跨日期直接求和。"
+    },
+    {
+      "metricKey": "available-inventory",
+      "name": "可售库存",
+      "description": "指定快照日期的可售库存数量。",
+      "entityKey": "inventory-snapshot",
+      "recipeKind": "aggregate",
+      "capability": "metric-recipes",
+      "aliases": ["可售库存", "可用库存"],
+      "intent": {},
+      "inputs": {"measureRole": "available-inventory"},
+      "options": {"aggregation": "sum"},
+      "format": {"type": "plain"},
+      "reason": "必须固定快照日期，并确认锁定库存和在途库存处理。"
+    }
+  ]
+}

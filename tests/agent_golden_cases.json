@@ -1,0 +1,227 @@
+{
+  "schemaVersion": 1,
+  "contractScope": "shared-agent-analysis: WebAgent planning to AI Assistant consumption",
+  "cases": [
+    {
+      "id": "G01-status-distribution-pie",
+      "stage": "matching-and-chart",
+      "kind": "chart-target",
+      "prompt": "帮我把售后状态的分布比例做个饼状图",
+      "expected": {
+        "widgetType": "pie",
+        "dimension": "售后状态",
+        "measure": "",
+        "aggregation": "count",
+        "valueFormat": "plain"
+      }
+    },
+    {
+      "id": "G01-unconfirmed-plan-gate",
+      "stage": "confirmation-gate",
+      "kind": "analysis-gate",
+      "prompt": "帮我把售后状态的分布比例做个饼状图",
+      "chartWidget": true,
+      "metricRequests": [{"title": "售后状态分布", "aggregation": "count"}],
+      "expected": {"model": "analysis-confirmation-gate"}
+    },
+    {
+      "id": "G02-ratio-direction-two-metrics",
+      "stage": "normalization-and-actions",
+      "kind": "conditional-metrics",
+      "prompt": "帮我把【应付金额（元）/退商品金额（元）=2】符合这个条件的记录做个统计，我需要记录条数、退商品金额的求和这两个指标卡",
+      "expected": {
+        "count": 2,
+        "formulaContains": ["ROUND(SAFE_DIVIDE([应付金额（元）],[退商品金额（元）]),1)=2", "[退商品金额（元）]>0"]
+      }
+    },
+    {
+      "id": "G03-saved-ratio-percent-normalization",
+      "stage": "normalization",
+      "kind": "ratio-condition",
+      "prompt": "退款金额比例低于20%的记录条数",
+      "expected": {"conditionField": "退款金额比例", "normalizedValue": 0.2, "value": "0.2"},
+      "forbidden": ["<20"]
+    },
+    {
+      "id": "G04-three-conditions-two-metrics-reconciled",
+      "stage": "numeric-reconciliation",
+      "kind": "conditional-reconciliation",
+      "prompt": "售后状态=同意退款，退款成功且退商品金额（元）>0，退款金额比例<20%的条数和退商品金额合计",
+      "expected": {
+        "metricCount": 2,
+        "conditionFields": ["售后状态", "退商品金额（元）", "退款金额比例"],
+        "formulaContains": ["[退商品金额（元）]>0", "[退款金额比例]<0.2"]
+      }
+    },
+    {
+      "id": "G05-empty-refund-explainable-scope",
+      "stage": "matching",
+      "kind": "business-scope",
+      "prompt": "在售后看板添加指标卡1：空退商品件数，指标卡2：空退商品的退款金额求和",
+      "expected": {"preferredField": "售后类型", "matchedRows": 751, "metricCount": 2}
+    },
+    {
+      "id": "G06-three-field-composite-relationship",
+      "stage": "matching",
+      "kind": "refund-relationship",
+      "domainEnhancementPackKey": "apparel-ecommerce",
+      "prompt": "订单和售后按主订单编号=订单号、商品ID=商品ID、商家编码=商家编码三字段同时满足 AND，售后状态包含退款成功并预聚合退款金额",
+      "expected": {"mappingCount": 3, "combinator": "AND", "filterField": "售后状态", "filterValue": "退款成功", "preAggregation": true}
+    },
+    {
+      "id": "G07-sku-refund-ranking-top10",
+      "stage": "relationship-query",
+      "kind": "sku-refund-ranking",
+      "domainEnhancementPackKey": "apparel-ecommerce",
+      "prompt": "按照SKU分类，列出退款率前十名的SKU排行榜 到看板04",
+      "expected": {"dashboardKey": "dashboard_a316bd4534", "minimumGroupCount": 10}
+    },
+    {
+      "id": "G08-refund-reason-bar",
+      "stage": "matching-and-chart",
+      "kind": "chart-target",
+      "prompt": "按照售后原因分类做退款金额合计，做个条形图表",
+      "expected": {
+        "widgetType": "bar",
+        "dimension": "售后原因",
+        "measure": "退商品金额（元）",
+        "aggregation": "sum",
+        "valueFormat": "currency"
+      }
+    },
+    {
+      "id": "G09-unspecified-dashboard-ui",
+      "stage": "frontend-matching",
+      "kind": "frontend-contract",
+      "expected": {"file": "AiAssistantPanel.tsx", "pattern": "未指定，请进一步确认"}
+    },
+    {
+      "id": "G09-create-dashboard-existing-control",
+      "stage": "frontend-matching",
+      "kind": "frontend-contract",
+      "expected": {"file": "AiAssistantMatchSection.tsx", "pattern": "+ 新建仪表盘"}
+    },
+    {
+      "id": "G10-missing-relationship-blocked",
+      "stage": "semantic-planning",
+      "kind": "missing-relationship",
+      "prompt": "按订单商家编码汇总售后退商品金额",
+      "expected": {"status": "needs-relationship"}
+    },
+    {
+      "id": "ratio-percent-20",
+      "stage": "normalization",
+      "kind": "ratio-condition",
+      "prompt": "帮我统计退商品金额（元）/应付金额（元）<20%的记录条数",
+      "expected": {
+        "value": "0.2",
+        "condition": "SAFE_DIVIDE([退商品金额（元）],[应付金额（元）])<0.2"
+      },
+      "forbidden": ["<20", "<20.0"]
+    },
+    {
+      "id": "ratio-chinese-percent-20",
+      "stage": "normalization",
+      "kind": "ratio-condition",
+      "prompt": "退商品金额（元）/应付金额（元）小于百分之二十的记录条数",
+      "expected": {"value": "0.2"},
+      "forbidden": ["<20"]
+    },
+    {
+      "id": "ratio-two-metrics",
+      "stage": "action-generation",
+      "kind": "conditional-metrics",
+      "prompt": "只统计售后状态=同意退款，退款成功，退商品金额（元）>0，并且退商品金额（元）/应付金额（元）<20%的记录条数和退商品金额求和",
+      "expected": {
+        "count": 2,
+        "formulaContains": ["SAFE_DIVIDE([退商品金额（元）],[应付金额（元）])<0.2", "[退商品金额（元）]>0"]
+      }
+    },
+    {
+      "id": "ratio-definition-receipt-contract",
+      "stage": "analysis-contract",
+      "kind": "analysis-definition",
+      "prompt": "退款金额比例<20%的记录条数",
+      "expected": {
+        "status": "ready",
+        "normalizedValue": 0.2
+      }
+    },
+    {
+      "id": "ratio-bare-20-needs-confirmation",
+      "stage": "normalization",
+      "kind": "ratio-condition",
+      "prompt": "退款金额比例<20的记录条数",
+      "expected": {
+        "value": "20",
+        "unit": "ratio",
+        "normalizationError": "比例内部值必须在 0 到 1 之间；如需输入百分数请加 %"
+      }
+    },
+    {
+      "id": "ratio-multiplier-two",
+      "stage": "normalization",
+      "kind": "ratio-condition",
+      "prompt": "退商品金额（元）/应付金额（元）=2 的记录条数",
+      "expected": {
+        "value": "2",
+        "normalizedValue": 2.0,
+        "thresholdKind": "multiplier"
+      }
+    },
+    {
+      "id": "refund-composite-and",
+      "stage": "matching",
+      "kind": "refund-relationship",
+      "domainEnhancementPackKey": "apparel-ecommerce",
+      "prompt": "订单和售后按主订单编号=订单号、商品ID=商品ID、商家编码=商家编码三字段同时满足 AND，售后状态包含退款成功并预聚合退款金额",
+      "expected": {
+        "mappingCount": 3,
+        "combinator": "AND",
+        "filterField": "售后状态",
+        "filterValue": "退款成功",
+        "preAggregation": true
+      }
+    },
+    {
+      "id": "refund-dashboard-actions",
+      "stage": "action-generation",
+      "kind": "refund-relationship-actions",
+      "domainEnhancementPackKey": "apparel-ecommerce",
+      "prompt": "把订单与退款成功售后的三字段复合关系和三张退款卡加到订单退款口径验收看板",
+      "expected": {
+        "saveRelationship": true,
+        "fieldMappingCount": 3,
+        "dashboardKey": "dashboard_a316bd4534"
+      }
+    },
+    {
+      "id": "empty-refund-scope-options",
+      "stage": "matching",
+      "kind": "business-scope",
+      "expected": {
+        "preferredField": "售后类型",
+        "matchedRows": 751,
+        "metricCount": 2
+      }
+    },
+    {
+      "id": "operation-state-independent",
+      "stage": "frontend-execution",
+      "kind": "frontend-contract",
+      "expected": {
+        "file": "AiAssistantPanel.tsx",
+        "pattern": "actionStates"
+      }
+    },
+    {
+      "id": "ai-dashboard-version-source",
+      "stage": "frontend-execution",
+      "kind": "frontend-contract",
+      "expected": {
+        "file": "agentDashboardActionExecutor.ts",
+        "pattern": "changeSource: 'ai'"
+      }
+    }
+  ]
+}

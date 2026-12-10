@@ -1,0 +1,4 @@
+interface:
+  display_name: "CLIAgent"
+  short_description: "通过受控 CLI 操作 ABCD 业务资产，遵守逐次认证与确认"
+  default_prompt: "Use $cli-agent to complete this ABCD task through bi_cli.py within the verified workspace scope and authorization, then return checked receipts."

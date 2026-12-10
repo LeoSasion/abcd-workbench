@@ -1,0 +1,1933 @@
+html,
+body,
+#root {
+min-width: 0;
+min-height: 100%;
+}
+body {
+overflow-x: hidden;
+}
+.semi-sidesheet-header {
+align-items: flex-start;
+gap: 12px;
+}
+.semi-sidesheet-title {
+min-width: 0;
+flex: 1 1 auto;
+overflow-wrap: anywhere;
+white-space: normal;
+}
+.semi-sidesheet-close {
+flex: 0 0 auto;
+}
+button,
+[role="button"],
+.semi-button,
+.semi-select,
+.semi-input-wrapper {
+transition: border-color 180ms ease, background-color 180ms ease, color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+.bi-shell {
+min-width: 0;
+}
+.left-rail {
+position: sticky;
+top: 0;
+z-index: 20;
+box-shadow: inset -1px 0 color-mix(in srgb, var(--bi-on-accent) 4%, transparent);
+}
+.rail-brand {
+border-radius: 10px;
+box-shadow: none;
+}
+.rail-button:hover {
+transform: translateY(-1px);
+}
+.asset-panel {
+min-width: 0;
+}
+.asset-header {
+background: var(--bi-surface);
+}
+.asset-search .semi-input-wrapper {
+background: var(--bi-panel);
+}
+.asset-item {
+border-color: transparent;
+}
+.bi-main {
+min-width: 0;
+}
+.bi-topbar,
+.workspace-toolbar {
+background: color-mix(in srgb, var(--bi-surface) 98%, transparent);
+backdrop-filter: none;
+}
+.bi-topbar {
+position: sticky;
+top: 0;
+z-index: 12;
+}
+.topbar-actions,
+.toolbar-actions {
+min-width: 0;
+}
+.topbar-actions .semi-button,
+.toolbar-actions .semi-button,
+.filter-actions .semi-button,
+.import-actions .semi-button,
+.toolbar-action-button {
+border-radius: var(--bi-radius-sm);
+font-size: 13px;
+}
+.toolbar-action-button.primary,
+.toolbar-action-button.primary.dirty {
+box-shadow: none;
+}
+.workspace-editor,
+.source-workspace,
+.jobs-workspace,
+.connector-workspace {
+min-width: 0;
+}
+.filter-strip,
+.canvas-statusbar {
+border-radius: var(--bi-radius);
+box-shadow: var(--bi-shadow-xs);
+}
+.canvas-statusbar span,
+.filter-static-pill,
+.filter-pill span,
+.filter-impact-pill {
+border-radius: var(--bi-radius-sm);
+}
+.filter-strip {
+align-items: center;
+}
+.filter-strip > button,
+.canvas-tools button,
+.table-pagination button {
+border-color: var(--bi-border);
+}
+.dashboard-grid-stage,
+.dashboard-grid,
+.chart-canvas,
+.inspector-panel {
+min-width: 0;
+}
+.inspector-section,
+.selected-widget-summary,
+.data-source-card,
+.import-summary article,
+.drilldown-summary article,
+.relationship-builder,
+.connector-config-card,
+.connector-list-card,
+.status-section {
+border-radius: var(--bi-radius);
+}
+.component-palette button,
+.layer-item,
+.config-row,
+.toggle-list label,
+.unique-field-grid label,
+.import-match-list button,
+.conflict-rule-list button,
+.import-mode-grid button,
+.filter-rule,
+.option-grid button,
+.slicer-mode-grid button {
+border-radius: var(--bi-radius-sm);
+}
+.full-table-wrap,
+.mini-table-wrap,
+.compact-table-wrap,
+.relationship-preview-table,
+.drilldown-table-wrap {
+min-width: 0;
+border-color: var(--bi-border);
+}
+.view-filter-list,
+.filter-rule-list,
+.widget-filter-list {
+min-width: 0;
+}
+.view-filter-rule,
+.widget-filter-rule {
+min-width: 0;
+overflow: visible;
+}
+.filter-field-trigger,
+.filter-field-popover,
+.filter-field-popover-portal .field-picker {
+border-radius: var(--bi-radius-sm);
+}
+.app-modal-body {
+min-width: 0;
+}
+.app-modal.douyin-auth-modal {
+width: min(900px, calc(var(--bi-viewport-width) - 28px));
+}
+.talent-table {
+min-width: 0;
+}
+.talent-savebar {
+box-shadow: var(--bi-shadow-sm);
+}
+.semi-sidesheet,
+.semi-sidesheet-inner,
+.semi-sidesheet-content,
+.semi-sidesheet-body,
+.semi-sidesheet-header,
+.semi-sidesheet-footer {
+font-family: var(--bi-font-sans);
+color: var(--bi-text);
+}
+.semi-sidesheet-body {
+background: var(--bi-surface);
+}
+.talent-panel,
+.import-flow,
+.config-code-panel,
+.connector-workspace,
+.jobs-workspace,
+.view-config-panel {
+color: var(--bi-text);
+}
+.talent-toolbar,
+.field-config-toolbar,
+.config-code-actions,
+.import-actions,
+.job-log-filters,
+.table-preview-actions {
+align-items: center;
+}
+.talent-table th,
+.talent-table td {
+height: 40px;
+}
+.talent-table .semi-input-wrapper,
+.talent-table .semi-input,
+.config-row .semi-input-wrapper,
+.config-row .semi-select,
+.job-log-filters .semi-input-wrapper,
+.job-log-filters .semi-select,
+.connector-form-grid .semi-input-wrapper,
+.connector-form-grid .semi-select {
+width: 100%;
+min-height: var(--bi-button-h);
+}
+.talent-savebar {
+height: 60px; min-height: 60px;
+padding: 10px 0 0;
+border-color: var(--bi-border-soft);
+background: linear-gradient(180deg, color-mix(in srgb, var(--bi-surface) 72%, transparent) 0%, var(--bi-surface) 48%);
+}
+.talent-savebar .semi-button,
+.job-log-actions .semi-button,
+.config-code-actions .semi-button,
+.import-rule-preview-actions .semi-button {
+min-height: var(--bi-button-h);
+border-radius: var(--bi-radius-sm);
+}
+.config-code-summary article,
+.connector-config-card,
+.connector-list-card,
+.connector-item,
+.job-log-table,
+.job-log-row,
+.status-table-list div,
+.relationship-metrics article {
+border-color: var(--bi-border);
+border-radius: var(--bi-radius);
+background: var(--bi-surface);
+box-shadow: none;
+}
+.job-log-row:hover,
+.connector-item:hover,
+.status-table-list div:hover {
+background: var(--bi-panel);
+}
+.job-error,
+.relationship-widget-error {
+color: var(--bi-danger);
+}
+.import-key-quality article.warning,
+.import-warning,
+.app-modal-warning {
+border-color: var(--bi-warning-border);
+background: var(--bi-warning-soft);
+color: color-mix(in srgb, var(--bi-warning) 78%, var(--bi-text));
+}
+.import-key-quality article.safe {
+border-color: var(--bi-success-border);
+background: var(--bi-success-soft);
+color: var(--bi-success);
+}
+.import-key-quality article.danger,
+.import-merge-plan.danger article,
+.import-warning.danger,
+.app-modal-meta.danger {
+border-color: var(--bi-danger-border);
+background: var(--bi-danger-soft);
+color: var(--bi-danger);
+}
+.config-code-textarea {
+border-color: var(--bi-border);
+border-radius: var(--bi-radius);
+background: var(--bi-rail);
+color: var(--bi-on-accent);
+caret-color: var(--bi-accent-tint);
+box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bi-on-accent) 4%, transparent);
+}
+.config-code-textarea:focus-visible {
+outline: none;
+box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bi-on-accent) 6%, transparent), var(--bi-focus);
+}
+.douyin-qr-stage,
+.douyin-qr-placeholder {
+border-color: var(--bi-border);
+background: var(--bi-surface);
+}
+.douyin-qr-stage img {
+border-radius: var(--bi-radius-sm);
+}
+.douyin-qr-placeholder.risk-state {
+border-color: var(--bi-warning-border);
+background: var(--bi-warning-soft);
+}
+.semi-tag {
+font-weight: 650;
+}
+.loading-screen,
+.semi-empty,
+.jobs-empty,
+.relationship-empty,
+.recommendation-empty,
+.inspector-empty,
+.canvas-empty-state,
+.field-picker-empty,
+.filter-empty,
+.view-filter-empty,
+.widget-filter-empty,
+.field-config-empty,
+.import-empty-match,
+.douyin-qr-placeholder {
+color: var(--bi-muted);
+font-family: var(--bi-font-sans);
+text-align: center;
+}
+.semi-empty-title,
+.semi-empty .semi-empty-title,
+.jobs-empty strong,
+.relationship-empty strong,
+.recommendation-empty strong,
+.inspector-empty strong,
+.canvas-empty-state strong,
+.filter-empty strong,
+.field-config-empty strong,
+.douyin-qr-placeholder strong {
+color: var(--bi-text);
+font-size: 14px;
+font-weight: 700;
+line-height: 1.45;
+}
+.semi-empty-description,
+.semi-empty .semi-empty-description,
+.jobs-empty span,
+.relationship-empty span,
+.recommendation-empty span,
+.inspector-empty span,
+.canvas-empty-state > span,
+.field-picker-empty,
+.view-filter-empty,
+.widget-filter-empty,
+.filter-empty span,
+.field-config-empty span,
+.douyin-qr-placeholder span {
+color: var(--bi-muted);
+font-size: 12.5px;
+line-height: 1.55;
+}
+.jobs-empty,
+.relationship-empty,
+.inspector-empty,
+.canvas-empty-state,
+.field-picker-empty,
+.filter-empty,
+.view-filter-empty,
+.widget-filter-empty,
+.field-config-empty,
+.import-empty-match,
+.douyin-qr-placeholder {
+border-color: var(--bi-border);
+border-radius: var(--bi-radius);
+background: var(--bi-surface);
+box-shadow: none;
+}
+.douyin-qr-placeholder .douyin-risk-avatar {
+color: var(--bi-warning);
+font-size: 15px;
+line-height: 1;
+}
+.semi-toast,
+.semi-toast-wrapper,
+.semi-notification-notice {
+font-family: var(--bi-font-sans);
+border-radius: var(--bi-radius);
+}
+.app-modal {
+width: min(520px, calc(var(--bi-viewport-width) - 28px));
+max-width: calc(var(--bi-viewport-width) - 32px);
+}
+.app-modal.compact {
+width: min(420px, calc(var(--bi-viewport-width) - 28px));
+}
+.app-modal-actions.wrap {
+justify-content: flex-end;
+}
+.app-modal-actions .semi-button {
+min-width: 88px;
+}
+.app-modal-field .semi-input-wrapper,
+.app-modal-field .semi-select {
+width: 100%;
+}
+.app-modal-warning,
+.filter-rule-warning,
+.import-warning,
+.sheet-banner.compact-warning,
+.status-note-list div.warning,
+.inspector-notice.warning {
+border-color: var(--bi-warning-border);
+background: var(--bi-warning-soft);
+color: var(--bi-warning);
+}
+.app-modal-warning strong,
+.filter-rule-warning strong,
+.import-warning strong,
+.status-note-list div.warning strong,
+.inspector-notice.warning strong {
+color: var(--bi-warning);
+}
+.app-modal-meta.danger,
+.status-hero.danger,
+.status-table-list div.danger,
+.status-note-list div.danger,
+.import-warning.danger,
+.job-log-row.failed,
+.job-asset.failed {
+border-color: var(--bi-danger-border);
+background: var(--bi-danger-soft);
+color: var(--bi-danger);
+}
+.app-modal-meta.danger strong,
+.status-hero.danger strong,
+.status-table-list div.danger strong,
+.status-note-list div.danger strong,
+.import-warning.danger strong,
+.semi-button-danger,
+.semi-button-danger * {
+color: var(--bi-danger) !important;
+}
+.semi-button-danger.semi-button-solid,
+.semi-button-danger.semi-button-primary {
+border-color: var(--bi-danger) !important;
+background: var(--bi-danger) !important;
+color: var(--bi-on-accent) !important;
+}
+.semi-button-danger.semi-button-solid *,
+.semi-button-danger.semi-button-primary * {
+color: var(--bi-on-accent) !important;
+}
+.semi-button-warning.semi-button-solid,
+.semi-button-warning.semi-button-primary {
+border-color: var(--bi-warning) !important;
+background: var(--bi-warning) !important;
+color: var(--bi-on-accent) !important;
+}
+.semi-button-warning.semi-button-solid *,
+.semi-button-warning.semi-button-primary * {
+color: var(--bi-on-accent) !important;
+}
+@container bi-viewport (max-width: 560px) {
+.semi-sidesheet-header,
+.semi-sidesheet-body,
+.semi-sidesheet-footer {
+padding-left: 12px !important;
+padding-right: 12px !important;
+}
+.app-modal-actions .semi-button {
+flex: 1 1 120px !important;
+}
+}
+@container bi-viewport (max-width: 860px) {
+.bi-shell {
+display: flex;
+min-height: var(--bi-viewport-height);
+flex-direction: column;
+}
+.left-rail {
+position: sticky;
+top: 0;
+border-bottom: 1px solid color-mix(in srgb, var(--bi-on-accent) 8%, transparent);
+}
+.asset-panel {
+flex: 0 0 auto;
+}
+.bi-main {
+flex: 1 1 auto;
+}
+.bi-topbar {
+top: 0;
+}
+.app-modal {
+max-height: calc(var(--bi-viewport-height) - 20px);
+}
+.app-modal.douyin-auth-modal {
+width: min(760px, calc(var(--bi-viewport-width) - 20px));
+}
+}
+@container bi-viewport (max-width: 560px) {
+.workspace-toolbar {
+padding: 9px 10px;
+}
+.canvas-frame,
+.jobs-workspace {
+padding: 10px;
+}
+.filter-strip,
+.canvas-statusbar {
+border-radius: var(--bi-radius-sm);
+}
+}
+.bi-shell {
+grid-template-columns: 56px minmax(232px, 264px) minmax(0, 1fr);
+}
+.left-rail {
+padding: 10px 6px;
+}
+.rail-brand {
+width: 36px;
+height: 36px;
+margin-bottom: 10px;
+font-size: 10px;
+letter-spacing: -0.2px;
+}
+.rail-button span {
+font-size: 10px;
+}
+.asset-header {
+min-height: 56px;
+padding: 10px 12px;
+}
+.asset-search {
+padding: 9px 10px;
+}
+.asset-list {
+padding: 7px;
+}
+.asset-item {
+min-height: 48px;
+padding: 8px 9px;
+}
+.asset-item-main {
+gap: 8px;
+}
+.asset-item strong {
+font-size: 12.5px;
+}
+.asset-item span {
+font-size: 11px;
+}
+.workspace-toolbar {
+min-height: 56px;
+padding: 8px 14px;
+}
+.topbar-actions .semi-button,
+.toolbar-actions .semi-button,
+.filter-actions .semi-button,
+.import-actions .semi-button,
+.toolbar-action-button {
+height: 31px;
+padding-left: 10px;
+padding-right: 10px;
+}
+.inspector-body {
+padding: 11px;
+}
+.canvas-frame {
+padding: 12px;
+background-size: 40px 40px;
+}
+.filter-strip {
+margin-bottom: 10px;
+padding: 6px;
+}
+.dashboard-grid-stage,
+.dashboard-grid {
+min-height: 460px;
+}
+.widget-card {
+min-height: 204px;
+padding: 12px;
+}
+.widget-type-chip {
+margin-bottom: 5px;
+font-size: 10px;
+}
+.metric-foot {
+font-size: 11px;
+}
+.recommendation-list {
+gap: 9px;
+}
+.component-palette button {
+min-height: 54px;
+}
+.source-workspace {
+background: var(--bi-bg);
+}
+.import-summary article,
+.drilldown-summary article {
+padding: 12px 13px;
+box-shadow: var(--bi-shadow-xs);
+}
+.import-summary strong,
+.drilldown-summary strong {
+font-size: 24px;
+}
+.table-preview-toolbar {
+padding: 12px 14px;
+}
+.full-table tr:hover td,
+.mini-table tr:hover td,
+.compact-table tr:hover td {
+background: var(--bi-panel);
+}
+.relationship-card-head,
+.relationship-list-head,
+.connector-item,
+.job-log-row {
+gap: 8px;
+}
+.config-row {
+min-height: 34px;
+}
+.field-picker-options button,
+.option-grid button,
+.slicer-mode-grid button,
+.import-match-list button,
+.conflict-rule-list button,
+.import-mode-grid button,
+.unique-field-grid label {
+min-height: 32px;
+}
+@container bi-viewport (max-width: 1180px) {
+.bi-shell {
+grid-template-columns: 54px minmax(212px, 240px) minmax(0, 1fr);
+}
+}
+@container bi-viewport (max-width: 980px) {
+.bi-shell {
+grid-template-columns: 54px minmax(204px, 232px) minmax(0, 1fr);
+}
+}
+@container bi-viewport (max-width: 860px) {
+.asset-header {
+min-height: 46px;
+}
+.asset-list {
+padding: 7px 10px 9px;
+}
+.asset-item,
+.asset-empty {
+min-width: min(224px, calc(var(--bi-viewport-width) * .76));
+}
+.bi-topbar,
+.workspace-toolbar {
+min-height: 50px;
+padding: 7px 10px;
+}
+.canvas-frame {
+padding: 9px;
+background-size: 36px 36px;
+}
+.dashboard-grid-stage,
+.dashboard-grid {
+min-height: 0;
+}
+}
+@container bi-viewport (max-width: 560px) {
+.rail-button {
+min-width: 58px;
+}
+.bi-topbar strong,
+.toolbar-title h1 {
+max-width: calc(var(--bi-viewport-width) * .46);
+}
+.asset-item,
+.asset-empty {
+min-width: min(212px, calc(var(--bi-viewport-width) * .74));
+}
+.import-summary article,
+.drilldown-summary article {
+padding: 11px 12px;
+}
+.import-summary strong,
+.drilldown-summary strong {
+font-size: 22px;
+}
+.widget-card {
+min-height: 176px;
+}
+.table-widget {
+min-height: 330px;
+}
+}
+.semi-button-primary:not(.semi-button-danger) svg,
+.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning) svg,
+.toolbar-action-button.primary svg,
+.toolbar-action-button.primary.dirty svg {
+color: var(--bi-on-accent) !important;
+}
+.semi-button-large,
+.semi-button-size-large {
+height: var(--bi-button-lg-h) !important;
+min-height: var(--bi-button-lg-h) !important;
+}
+.semi-button-icon-only,
+.canvas-tools button,
+.metric-widget .widget-actions button,
+.metric-widget .widget-actions .semi-button,
+.table-pagination button:has(svg):not(:has(span)),
+.toolbar-action-button:has(svg):not(:has(span)) {
+padding-left: 0 !important;
+padding-right: 0 !important;
+}
+.semi-button-content,
+.semi-button .semi-button-content,
+.toolbar-action-button span,
+.filter-strip button span,
+.table-pagination button span {
+display: inline-flex;
+align-items: center;
+justify-content: center;
+gap: 6px;
+line-height: 1;
+white-space: nowrap;
+}
+.semi-button svg,
+.semi-button .semi-icon,
+.toolbar-action-button svg,
+.filter-strip button svg,
+.canvas-tools button svg,
+.table-pagination button svg,
+.metric-widget .widget-actions svg {
+width: 15px;
+height: 15px;
+flex: 0 0 auto;
+color: currentColor !important;
+line-height: 1;
+}
+.rail-button.active,
+.asset-item.active,
+.inspector-tabs .active,
+.table-sort-header.active,
+.drilldown-sort-button.active {
+color: var(--bi-accent-deep);
+}
+.inspector-tabs button:hover,
+.field-picker-options button:hover,
+.field-picker-options button.active,
+.option-grid button:hover,
+.option-grid button.active,
+.slicer-mode-grid button:hover,
+.slicer-mode-grid button.active,
+.import-match-list button:hover,
+.import-match-list button.active,
+.conflict-rule-list button:hover,
+.conflict-rule-list button.active,
+.import-mode-grid button:hover,
+.import-mode-grid button.active,
+.component-palette button:hover,
+.slicer-option.active {
+border-color: var(--bi-accent-border);
+color: var(--bi-accent-deep);
+background: var(--bi-accent-soft);
+}
+html,
+body,
+#root {
+font-family: var(--bi-font-sans);
+color: var(--bi-text);
+background: var(--bi-bg);
+}
+button,
+input,
+select,
+textarea,
+.semi-button,
+.semi-input-wrapper,
+.semi-select,
+.semi-select-selection {
+font-family: inherit !important;
+letter-spacing: 0 !important;
+}
+.asset-panel,
+.bi-topbar,
+.inspector-panel,
+.widget-card,
+.source-workspace,
+.app-modal,
+.semi-modal-content {
+color: var(--bi-text);
+}
+.asset-header span,
+.toolbar-title span,
+.topbar-kicker,
+.inspector-label,
+.muted,
+.semi-typography-secondary {
+color: var(--bi-muted) !important;
+}
+.asset-item:hover {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+}
+.asset-item.active {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+box-shadow: inset 3px 0 var(--bi-accent), var(--bi-shadow-xs) !important;
+}
+.inspector-tabs button:hover,
+.field-picker-options button:hover,
+.field-picker-options button.active,
+.option-grid button:hover,
+.option-grid button.active,
+.slicer-mode-grid button:hover,
+.slicer-mode-grid button.active,
+.component-palette button:hover,
+.component-palette button.active,
+.layer-item:hover,
+.layer-item.active,
+.slicer-option.active {
+border-color: var(--bi-accent-border) !important;
+color: var(--bi-accent-deep) !important;
+background: var(--bi-accent-soft) !important;
+}
+.inspector-tabs .active,
+.table-sort-header.active,
+.drilldown-sort-button.active {
+box-shadow: inset 0 -2px var(--bi-accent) !important;
+}
+.semi-button,
+.toolbar-action-button,
+.filter-strip button,
+.canvas-tools button,
+.table-pagination button,
+.app-modal-actions .semi-button,
+.import-actions .semi-button,
+.filter-actions .semi-button {
+height: var(--bi-button-h) !important;
+min-height: var(--bi-button-h) !important;
+padding-top: 0 !important;
+padding-bottom: 0 !important;
+border-radius: var(--bi-radius-sm) !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: center !important;
+gap: 6px !important;
+line-height: 1 !important;
+text-align: center !important;
+vertical-align: middle !important;
+}
+.semi-button-small,
+.semi-button-size-small,
+.canvas-tools button,
+.table-pagination button {
+height: var(--bi-button-sm-h) !important;
+min-height: var(--bi-button-sm-h) !important;
+}
+.semi-button-icon-only,
+.canvas-tools button,
+.toolbar-action-button:has(svg):not(:has(span)),
+.table-pagination button:has(svg):not(:has(span)) {
+width: var(--bi-icon-button-sm) !important;
+min-width: var(--bi-icon-button-sm) !important;
+padding-left: 0 !important;
+padding-right: 0 !important;
+}
+.semi-button-primary:not(.semi-button-danger),
+.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning),
+.toolbar-action-button.primary,
+.toolbar-action-button.primary.dirty,
+.canvas-empty-quick-add button:first-child,
+.canvas-empty-actions .semi-button-solid:not(.semi-button-danger) {
+border-color: var(--bi-accent) !important;
+background: var(--bi-accent) !important;
+color: var(--bi-on-accent) !important;
+}
+.semi-button-primary:not(.semi-button-danger) *,
+.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning) *,
+.toolbar-action-button.primary *,
+.toolbar-action-button.primary.dirty *,
+.canvas-empty-quick-add button:first-child *,
+.canvas-empty-actions .semi-button-solid:not(.semi-button-danger) * {
+color: var(--bi-on-accent) !important;
+}
+.semi-button-primary:not(.semi-button-danger):hover,
+.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):hover,
+.toolbar-action-button.primary:hover,
+.toolbar-action-button.primary.dirty:hover,
+.canvas-empty-quick-add button:first-child:hover,
+.canvas-empty-actions .semi-button-solid:not(.semi-button-danger):hover {
+border-color: var(--bi-accent-strong) !important;
+background: var(--bi-accent-strong) !important;
+}
+.toolbar-action-button,
+.filter-strip button,
+.canvas-tools button,
+.table-pagination button {
+border-color: var(--bi-border) !important;
+background: var(--bi-surface) !important;
+color: var(--bi-text) !important;
+}
+.toolbar-action-button:hover,
+.filter-strip button:hover,
+.canvas-tools button:hover,
+.table-pagination button:hover:not(:disabled) {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.widget-card .widget-actions button,
+.widget-card .widget-actions .semi-button,
+.widget-card:hover .widget-actions button,
+.widget-card:hover .widget-actions .semi-button,
+.widget-card.selected .widget-actions button,
+.widget-card.selected .widget-actions .semi-button {
+width: var(--bi-icon-button-sm) !important;
+min-width: var(--bi-icon-button-sm) !important;
+height: var(--bi-icon-button-sm) !important;
+min-height: var(--bi-icon-button-sm) !important;
+padding: 0 !important;
+color: var(--bi-faint) !important;
+}
+.widget-card .widget-actions button:is(:hover, :focus-visible),
+.widget-card .widget-actions .semi-button:is(:hover, :focus-visible),
+.widget-card .widget-actions button:active,
+.widget-card .widget-actions .semi-button:active {
+border-color: transparent !important;
+background: transparent !important;
+color: var(--bi-accent-deep) !important;
+box-shadow: none !important;
+}
+.semi-sidesheet-close,
+.semi-sidesheet .semi-sidesheet-close {
+padding: 0;
+display: inline-flex;
+align-items: center;
+justify-content: center;
+}
+.component-palette button,
+.recommendation-card,
+.layer-item {
+font: 500 13px/1.35 var(--bi-font-sans);
+}
+.recommendation-card > span,
+.component-palette button > svg {
+color: var(--bi-accent);
+}
+.recommendation-card > span {
+background: var(--bi-accent-soft);
+}
+.recommendation-card strong,
+.component-palette button span,
+.layer-item span {
+color: var(--bi-text);
+font-size: 13px;
+font-weight: 700;
+}
+.recommendation-card em,
+.component-palette button em {
+font-size: 11.5px;
+line-height: 1.35;
+}
+.recommendation-card-source {
+color: var(--bi-accent-deep);
+background: var(--bi-accent-soft);
+font-size: 11.5px;
+font-weight: 700;
+}
+.slicer-dropdown-toggle {
+height: 34px;
+min-height: 34px;
+padding: 0 10px;
+border-color: var(--bi-border);
+border-radius: var(--bi-radius-sm);
+color: var(--bi-text);
+font: 500 13px/1.2 var(--bi-font-sans);
+box-shadow: none;
+}
+.slicer-dropdown-toggle:is(:hover, :focus-visible) {
+border-color: var(--bi-accent-border);
+background: var(--bi-accent-soft);
+color: var(--bi-accent-deep);
+}
+.slicer-dropdown-toggle em {
+color: var(--bi-accent-deep);
+font-size: 12px;
+font-weight: 700;
+}
+.connector-workspace .field-block select {
+width: 100% !important;
+min-width: 0 !important;
+height: 34px !important;
+min-height: 34px !important;
+padding: 0 30px 0 10px !important;
+border: 1px solid var(--bi-border) !important;
+border-radius: var(--bi-radius-sm) !important;
+background-color: var(--bi-surface) !important;
+background-image:
+linear-gradient(45deg, transparent 50%, var(--bi-muted) 50%),
+linear-gradient(135deg, var(--bi-muted) 50%, transparent 50%);
+background-position:
+calc(100% - 16px) 50%,
+calc(100% - 11px) 50%;
+background-size: 5px 5px, 5px 5px;
+background-repeat: no-repeat;
+color: var(--bi-text) !important;
+font: 500 13px/1.2 var(--bi-font-sans) !important;
+appearance: none;
+box-shadow: none !important;
+}
+.connector-workspace .field-block select:hover:not(:disabled) {
+border-color: var(--bi-accent-border) !important;
+}
+.connector-workspace .field-block select:focus,
+.connector-workspace .field-block select:focus-visible {
+outline: none !important;
+border-color: var(--bi-accent) !important;
+box-shadow: 0 0 0 3px color-mix(in srgb, var(--bi-accent) 14%, transparent) !important;
+}
+.connector-workspace .field-block select:disabled {
+border-color: var(--bi-border-soft) !important;
+background-color: var(--bi-panel) !important;
+background-image:
+linear-gradient(45deg, transparent 50%, var(--bi-faint) 50%),
+linear-gradient(135deg, var(--bi-faint) 50%, transparent 50%);
+color: var(--bi-muted) !important;
+cursor: not-allowed;
+}
+.relationship-toggle input[type="checkbox"] {
+width: 16px !important;
+height: 16px !important;
+margin: 0 !important;
+display: grid;
+place-content: center;
+border: 1px solid var(--bi-border) !important;
+border-radius: 4px !important;
+background: var(--bi-surface);
+appearance: none;
+cursor: pointer;
+}
+.relationship-toggle input[type="checkbox"]::after {
+width: 4px;
+height: 8px;
+border: solid var(--bi-surface);
+border-width: 0 2px 2px 0;
+content: "";
+transform: rotate(45deg) scale(0);
+transform-origin: center;
+transition: transform 120ms ease-out;
+}
+.relationship-toggle input[type="checkbox"]:checked {
+border-color: var(--bi-accent) !important;
+background: var(--bi-accent);
+}
+.relationship-toggle input[type="checkbox"]:checked::after {
+transform: rotate(45deg) scale(1);
+}
+.relationship-toggle input[type="checkbox"]:hover {
+border-color: var(--bi-accent-border) !important;
+}
+.relationship-toggle input[type="checkbox"]:focus-visible {
+outline: 3px solid color-mix(in srgb, var(--bi-accent) 18%, transparent);
+outline-offset: 2px;
+}
+.semi-toast-wrapper {
+font-family: var(--bi-font-sans);
+pointer-events: none;
+}
+.semi-toast {
+border-radius: var(--bi-radius);
+color: var(--bi-text);
+}
+.semi-toast-content {
+min-height: 40px;
+padding: 10px 12px;
+align-items: center;
+gap: 8px;
+border: 1px solid var(--bi-border);
+border-radius: var(--bi-radius);
+background: var(--bi-surface);
+color: var(--bi-text);
+box-shadow: 0 6px 8px color-mix(in srgb, var(--bi-shadow-color) 8%, transparent);
+}
+.semi-toast-content-text,
+.semi-toast-title {
+color: var(--bi-text);
+font-size: 13px;
+font-weight: 650;
+line-height: 18px;
+}
+.semi-toast-icon {
+flex: 0 0 auto;
+}
+.semi-toast-icon-success {
+color: var(--bi-success);
+}
+.semi-toast-icon-warning {
+color: var(--bi-warning);
+}
+.semi-toast-icon-error {
+color: var(--bi-danger);
+}
+.semi-toast-close-button {
+width: var(--bi-icon-button-sm);
+min-width: var(--bi-icon-button-sm);
+height: var(--bi-icon-button-sm);
+min-height: var(--bi-icon-button-sm);
+margin-left: 4px;
+display: inline-flex;
+align-items: center;
+justify-content: center;
+border-color: transparent;
+border-radius: var(--bi-radius-sm);
+background: transparent;
+color: var(--bi-muted);
+pointer-events: auto;
+}
+.semi-toast-close-button:hover {
+border-color: var(--bi-accent-border);
+background: var(--bi-accent-soft);
+color: var(--bi-accent-deep);
+}
+.semi-toast-close-button *,
+.semi-toast-icon * {
+color: currentColor;
+}
+.app-modal.formula-editor-dialog {
+width: min(1080px, calc(var(--bi-viewport-width) - 28px));
+max-height: calc(var(--bi-viewport-height) - 40px);
+}
+.formula-editor-dialog > .app-modal-body {
+min-height: 0;
+padding: 0 !important;
+display: block;
+overflow: hidden !important;
+}
+.formula-editor-dialog > .app-modal-body > .formula-editor-body {
+height: 100%;
+}
+.app-modal-head .semi-button,
+.app-modal-head .semi-button-borderless,
+.app-modal-head button {
+padding: 0;
+display: inline-flex;
+align-items: center;
+justify-content: center;
+}
+.app-modal-head .semi-button *,
+.app-modal-head .semi-button-borderless *,
+.app-modal-head button *,
+.app-modal-head .semi-icon,
+.app-modal-head svg {
+color: currentColor;
+}
+.semi-select-option-list {
+padding: 4px;
+}
+.semi-select-option:hover,
+.semi-select-option-focused {
+background: var(--bi-accent-soft);
+color: var(--bi-accent-deep);
+}
+.semi-select-option-selected {
+background: var(--bi-accent-soft);
+color: var(--bi-accent-deep);
+font-weight: 700;
+}
+.semi-select-option-selected *,
+.semi-select-option-focused * {
+color: currentColor;
+}
+.bi-info-tag,
+.bi-info-tag.semi-tag,
+.bi-info-tag.semi-tag-blue-light,
+.bi-info-tag.semi-tag-green-light,
+.bi-info-tag.semi-tag-light-blue-light,
+.bi-info-tag.semi-tag-grey-light {
+border-color: var(--bi-accent-border);
+background: var(--bi-accent-soft);
+color: var(--bi-accent-deep);
+}
+.bi-info-tag *,
+.bi-info-tag.semi-tag *,
+.bi-info-tag .semi-icon,
+.bi-info-tag svg {
+color: currentColor;
+}
+.semi-button-danger:not(.semi-button-solid) {
+border-color: var(--bi-danger-border) !important;
+background: var(--bi-surface) !important;
+color: var(--bi-danger) !important;
+box-shadow: none !important;
+}
+.semi-button-danger:not(.semi-button-solid) * {
+color: var(--bi-danger) !important;
+}
+.semi-button-danger:not(.semi-button-solid):hover {
+border-color: var(--bi-danger-border) !important;
+background: var(--bi-danger-soft) !important;
+color: var(--bi-danger) !important;
+}
+@container bi-viewport (max-width: 560px) {
+.bi-topbar {
+position: static !important;
+top: auto !important;
+padding-top: 9px !important;
+padding-bottom: 9px !important;
+}
+.bi-topbar > div:first-child {
+width: 100%;
+}
+.bi-topbar strong {
+max-width: 100% !important;
+}
+.topbar-actions {
+width: 100% !important;
+flex: 0 0 auto !important;
+overflow-x: auto !important;
+}
+}
+.semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):not(.semi-button-borderless),
+.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled),
+.toolbar-action-button.primary:not(:disabled),
+.canvas-empty-actions .semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.source-workspace .toolbar-actions .semi-button:nth-child(3):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.source-workspace .toolbar-actions .semi-button:last-child:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.toolbar-actions .semi-button:last-child.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) {
+border-color: var(--bi-accent-strong) !important;
+background: var(--bi-accent-strong) !important;
+color: var(--bi-on-accent) !important;
+}
+.semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):not(.semi-button-borderless) *,
+.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) *,
+.toolbar-action-button.primary:not(:disabled) *,
+.canvas-empty-actions .semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) *,
+.source-workspace .toolbar-actions .semi-button:nth-child(3):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) *,
+.source-workspace .toolbar-actions .semi-button:last-child:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) *,
+.toolbar-actions .semi-button:last-child.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) * {
+color: var(--bi-on-accent) !important;
+}
+.semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):not(.semi-button-borderless):hover,
+.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):hover,
+.toolbar-action-button.primary:not(:disabled):hover,
+.canvas-empty-actions .semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):hover,
+.source-workspace .toolbar-actions .semi-button:nth-child(3):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):hover,
+.source-workspace .toolbar-actions .semi-button:last-child:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):hover,
+.toolbar-actions .semi-button:last-child.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):hover {
+border-color: var(--bi-accent-deep) !important;
+background: var(--bi-accent-deep) !important;
+}
+.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled),
+.topbar-actions .semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled),
+.source-workspace .toolbar-actions .semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) *,
+.topbar-actions .semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) *,
+.source-workspace .toolbar-actions .semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) * {
+color: currentColor !important;
+}
+.toolbar-action-button.primary:not(:disabled),
+.talent-toolbar .semi-button-primary:not(.semi-button-disabled):not(.semi-button-primary-disabled),
+.source-workspace .toolbar-actions .semi-button:nth-child(3):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.source-workspace .toolbar-actions .semi-button:last-child:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.connector-workspace .toolbar-actions .semi-button:last-child:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.connector-config-card .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.relationship-run-block .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) {
+border-color: var(--bi-accent-strong) !important;
+background: var(--bi-accent-strong) !important;
+color: var(--bi-on-accent) !important;
+}
+.toolbar-action-button.primary:not(:disabled) *,
+.talent-toolbar .semi-button-primary:not(.semi-button-disabled):not(.semi-button-primary-disabled) *,
+.source-workspace .toolbar-actions .semi-button:nth-child(3):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) *,
+.source-workspace .toolbar-actions .semi-button:last-child:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) *,
+.connector-workspace .toolbar-actions .semi-button:last-child:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) *,
+.connector-config-card .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) *,
+.relationship-run-block .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) * {
+color: var(--bi-on-accent) !important;
+}
+.source-workspace .toolbar-actions .semi-button.semi-button-disabled,
+.source-workspace .toolbar-actions .semi-button.semi-button-primary-disabled,
+.view-filter-actions .semi-button.semi-button-disabled,
+.view-filter-actions .semi-button.semi-button-primary-disabled {
+opacity: 1 !important;
+border-color: var(--bi-border-soft) !important;
+background: var(--bi-panel) !important;
+color: var(--bi-muted) !important;
+box-shadow: none !important;
+}
+.source-workspace .toolbar-actions .semi-button.semi-button-disabled *,
+.source-workspace .toolbar-actions .semi-button.semi-button-primary-disabled *,
+.view-filter-actions .semi-button.semi-button-disabled *,
+.view-filter-actions .semi-button.semi-button-primary-disabled * {
+color: var(--bi-muted) !important;
+}
+.view-filter-actions .semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.view-filter-actions .semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) * {
+color: currentColor !important;
+}
+.talent-savebar .semi-button.semi-button-disabled,
+.app-modal-actions .semi-button.semi-button-disabled {
+opacity: 1 !important;
+border-color: var(--bi-border-soft) !important;
+background: var(--bi-panel) !important;
+color: var(--bi-muted) !important;
+box-shadow: none !important;
+}
+.talent-savebar .semi-button.semi-button-disabled *,
+.app-modal-actions .semi-button.semi-button-disabled * {
+color: var(--bi-muted) !important;
+}
+.asset-list > .asset-item:hover {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+}
+.asset-list > .asset-item.active {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+box-shadow: inset 3px 0 var(--bi-accent), var(--bi-shadow-xs) !important;
+}
+.import-merge-plan article,
+.drilldown-filter-tags .semi-tag-blue,
+.field-chip-list span,
+.field-chip-list button,
+.recommendation-card:hover,
+.recommendation-card.with-source,
+.filter-pill:not(.warning):not(.muted),
+.filter-pill:not(.warning):not(.muted):hover {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.import-merge-plan strong,
+.field-chip-list span,
+.field-chip-list button,
+.filter-pill:not(.warning):not(.muted) *,
+.drilldown-filter-tags .semi-tag-blue * {
+color: var(--bi-accent-deep) !important;
+}
+.semi-input-wrapper,
+.semi-select,
+.semi-select-selection,
+.semi-date-picker,
+.semi-input,
+input,
+select,
+textarea {
+border-radius: var(--bi-radius-sm) !important;
+}
+button:focus-visible,
+[role="button"]:focus-visible,
+.semi-button:focus-visible,
+.semi-select:focus-within,
+.semi-input-wrapper:focus-within,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+outline: none !important;
+box-shadow: var(--bi-focus) !important;
+}
+.semi-tag-blue,
+.semi-tag-light-blue,
+.filter-pill.warning,
+.filter-impact-pill,
+.chart-mapping-row .linkage-chip,
+.chart-mapping-row .drilldown-chip {
+border-color: var(--bi-accent-border) !important;
+}
+.compact-table-wrap,
+.full-table-wrap,
+.mini-table-wrap,
+.relationship-preview-table,
+.status-table-list,
+.field-config-list,
+.filter-rule-list {
+border: 1px solid var(--bi-border) !important;
+border-radius: var(--bi-radius) !important;
+background: var(--bi-surface) !important;
+box-shadow: none !important;
+}
+.compact-table,
+.relationship-preview-table table,
+.status-table-list,
+.field-config-list {
+color: var(--bi-text) !important;
+font-size: 12.5px !important;
+line-height: 1.45 !important;
+}
+.compact-table tr:hover td,
+.relationship-preview-table tr:hover td {
+background: var(--bi-panel) !important;
+}
+.view-filter-rule,
+.filter-rule,
+.widget-filter-rule,
+.field-config-row,
+.import-match-list button,
+.import-mode-grid button,
+.import-summary article,
+.import-key-quality article,
+.import-merge-plan article,
+.relationship-builder,
+.connector-config-card,
+.app-modal-meta,
+.sheet-banner,
+.import-retry-banner,
+.filter-invalid-banner {
+border-color: var(--bi-border) !important;
+border-radius: var(--bi-radius) !important;
+background: var(--bi-panel) !important;
+color: var(--bi-text) !important;
+box-shadow: none !important;
+}
+.import-match-list button:hover,
+.import-match-list button.active,
+.import-mode-grid button:hover,
+.import-mode-grid button.active,
+.filter-rule:hover,
+.widget-filter-rule:hover {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+}
+.view-filter-rule > button,
+.filter-rule > button,
+.widget-filter-rule > button,
+.field-config-row button {
+width: var(--bi-icon-button-sm) !important;
+min-width: var(--bi-icon-button-sm) !important;
+height: var(--bi-icon-button-sm) !important;
+min-height: var(--bi-icon-button-sm) !important;
+padding: 0 !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: center !important;
+border-radius: var(--bi-radius-sm) !important;
+}
+.semi-input-wrapper,
+.semi-select,
+.semi-select-selection,
+.semi-select-selection-text,
+.semi-input,
+.field-block select,
+.filter-field-trigger,
+.filter-range-editor,
+.filter-list-editor,
+.filter-value-static {
+min-height: var(--bi-button-h) !important;
+border-color: var(--bi-border) !important;
+border-radius: var(--bi-radius-sm) !important;
+color: var(--bi-text) !important;
+background: var(--bi-surface) !important;
+font-size: 13px !important;
+}
+.semi-input-wrapper:hover,
+.semi-select:hover,
+.field-block select:hover,
+.filter-field-trigger:hover,
+.filter-range-editor:hover,
+.filter-list-editor:hover {
+border-color: var(--bi-accent-border) !important;
+}
+.app-modal {
+border-color: var(--bi-border) !important;
+}
+.app-modal-head,
+.app-modal-actions {
+border-color: var(--bi-border-soft) !important;
+}
+.app-modal-head strong,
+.app-modal-meta strong,
+.table-preview-toolbar strong,
+.import-section-title strong,
+.field-config-name strong {
+color: var(--bi-text) !important;
+}
+.app-modal-head span,
+.app-modal-meta span,
+.app-modal-meta em,
+.app-modal-field > span,
+.table-preview-toolbar span,
+.import-section-title span,
+.field-config-name span,
+.relationship-preview-head span,
+.relationship-duplicate-note,
+.filter-empty,
+.view-filter-empty,
+.field-config-empty,
+.import-empty-match,
+.asset-empty {
+color: var(--bi-muted) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+*,
+*::before,
+*::after {
+scroll-behavior: auto !important;
+}
+.react-grid-item,
+.react-resizable-handle,
+.panel-edge-toggle,
+.panel-resize-handle,
+.app-modal-backdrop,
+.semi-modal,
+.semi-sidesheet {
+transition: none !important;
+animation: none !important;
+}
+}
+.config-code-actions .semi-button:not(.semi-button-warning):not(.semi-button-danger),
+.relationship-actions .semi-button:not(.semi-button-danger),
+.job-log-actions .semi-button:not(.semi-button-danger),
+.status-actions .semi-button:not(.semi-button-danger) {
+border-color: var(--bi-border) !important;
+background: var(--bi-surface) !important;
+color: var(--bi-text) !important;
+}
+.config-code-actions .semi-button:not(.semi-button-warning):not(.semi-button-danger) *,
+.relationship-actions .semi-button:not(.semi-button-danger) *,
+.job-log-actions .semi-button:not(.semi-button-danger) *,
+.status-actions .semi-button:not(.semi-button-danger) * {
+color: var(--bi-text) !important;
+}
+.config-code-actions .semi-button:not(.semi-button-warning):not(.semi-button-danger):hover,
+.relationship-actions .semi-button:not(.semi-button-danger):hover,
+.job-log-actions .semi-button:not(.semi-button-danger):hover,
+.status-actions .semi-button:not(.semi-button-danger):hover {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.relationship-actions .semi-button-danger:not(.semi-button-solid),
+.job-log-actions .semi-button-danger:not(.semi-button-solid) {
+border-color: var(--bi-danger-border) !important;
+background: var(--bi-surface) !important;
+color: var(--bi-danger) !important;
+}
+.relationship-actions .semi-button-danger:not(.semi-button-solid) *,
+.job-log-actions .semi-button-danger:not(.semi-button-solid) * {
+color: var(--bi-danger) !important;
+}
+.relationship-actions .semi-button-danger:not(.semi-button-solid):hover,
+.job-log-actions .semi-button-danger:not(.semi-button-solid):hover {
+border-color: var(--bi-danger-border) !important;
+background: var(--bi-danger-soft) !important;
+color: var(--bi-danger) !important;
+}
+.semi-button.semi-button-disabled,
+.semi-button.semi-button-primary-disabled,
+.semi-button.semi-button-disabled.semi-button-solid,
+.semi-button.semi-button-primary-disabled.semi-button-solid,
+.semi-button.semi-button-disabled.semi-button-primary,
+.semi-button.semi-button-primary-disabled.semi-button-primary,
+.semi-button:disabled,
+button:disabled {
+opacity: 1 !important;
+border-color: var(--bi-border-soft) !important;
+background: var(--bi-panel) !important;
+color: var(--bi-muted) !important;
+box-shadow: none !important;
+}
+.semi-button.semi-button-disabled *,
+.semi-button.semi-button-primary-disabled *,
+.semi-button.semi-button-disabled.semi-button-solid *,
+.semi-button.semi-button-primary-disabled.semi-button-solid *,
+.semi-button.semi-button-disabled.semi-button-primary *,
+.semi-button.semi-button-primary-disabled.semi-button-primary *,
+.semi-button:disabled *,
+button:disabled * {
+color: var(--bi-muted) !important;
+}
+.widget-card .widget-actions button,
+.widget-card .widget-actions .semi-button,
+.widget-card .widget-actions .semi-button-primary,
+.widget-card .widget-actions .semi-button-danger,
+.widget-card:hover .widget-actions button,
+.widget-card:hover .widget-actions .semi-button,
+.widget-card.selected .widget-actions button,
+.widget-card.selected .widget-actions .semi-button {
+border-color: transparent !important;
+background: transparent !important;
+box-shadow: none !important;
+}
+.widget-card .widget-actions button:not(.semi-button-danger),
+.widget-card .widget-actions .semi-button:not(.semi-button-danger) {
+color: var(--bi-faint) !important;
+}
+.widget-card .widget-actions .semi-button-danger,
+.widget-card .widget-actions button.semi-button-danger,
+.widget-card .widget-actions .semi-button-danger:is(:hover, :focus-visible),
+.widget-card .widget-actions button.semi-button-danger:is(:hover, :focus-visible),
+.widget-card .widget-actions .semi-button-danger:active,
+.widget-card .widget-actions button.semi-button-danger:active {
+border-color: transparent !important;
+background: transparent !important;
+color: var(--bi-danger) !important;
+box-shadow: none !important;
+}
+.widget-card .widget-actions button *,
+.widget-card .widget-actions .semi-button * {
+color: currentColor !important;
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"],
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"] {
+box-sizing: border-box !important;
+width: 16px !important;
+min-width: 16px !important;
+height: 16px !important;
+min-height: 16px !important;
+margin: 0 !important;
+display: inline-grid !important;
+place-content: center !important;
+flex: 0 0 16px !important;
+border: 1px solid var(--bi-border) !important;
+background: var(--bi-surface) !important;
+color: var(--bi-on-accent) !important;
+appearance: none !important;
+-webkit-appearance: none !important;
+box-shadow: none !important;
+cursor: pointer;
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"] {
+border-radius: 4px !important;
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"] {
+border-radius: 50% !important;
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]::after,
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]::after {
+content: "";
+display: block;
+transform: scale(0);
+transition: transform 140ms ease-out;
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]::after {
+width: 4px;
+height: 8px;
+border: solid var(--bi-surface);
+border-width: 0 2px 2px 0;
+transform: rotate(45deg) scale(0);
+transform-origin: 50% 50%;
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]::after {
+width: 6px;
+height: 6px;
+border-radius: 50%;
+background: var(--bi-surface);
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:checked,
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]:checked {
+border-color: var(--bi-accent) !important;
+background: var(--bi-accent) !important;
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:checked::after {
+transform: rotate(45deg) scale(1);
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]:checked::after {
+transform: scale(1);
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:hover,
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]:hover {
+border-color: var(--bi-accent-border) !important;
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:focus-visible,
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]:focus-visible {
+outline: 3px solid color-mix(in srgb, var(--bi-accent) 18%, transparent) !important;
+outline-offset: 2px !important;
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:disabled,
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]:disabled {
+border-color: var(--bi-border-soft) !important;
+background: var(--bi-panel) !important;
+color: var(--bi-muted) !important;
+cursor: not-allowed;
+}
+.bi-shell input[type="checkbox"]:disabled::after,
+.bi-shell input[type="radio"]:disabled::after {
+opacity: 0.65;
+}
+:is(.bi-shell, .semi-sidesheet, .semi-modal) label:has(> input[type="checkbox"]),
+:is(.bi-shell, .semi-sidesheet, .semi-modal) label:has(> input[type="radio"]) {
+align-items: center !important;
+}
+.toolbar-action-button,
+.toolbar-action-button:hover,
+.topbar-actions .semi-button:not(.semi-button-danger),
+.toolbar-actions .semi-button:not(.semi-button-danger),
+.source-workspace .toolbar-actions .semi-button:not(.semi-button-danger) {
+box-shadow: none !important;
+transform: none !important;
+}
+.bi-shell .semi-input-wrapper,
+.bi-shell .semi-select,
+.bi-shell .filter-field-trigger,
+.semi-sidesheet .semi-input-wrapper,
+.semi-sidesheet .semi-select,
+.semi-sidesheet .filter-field-trigger,
+.semi-modal .semi-input-wrapper,
+.semi-modal .semi-select,
+.bi-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.bi-shell textarea:not(.config-code-textarea),
+.bi-shell select,
+.semi-sidesheet input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.semi-sidesheet textarea:not(.config-code-textarea),
+.semi-sidesheet select,
+.semi-modal input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.semi-modal textarea:not(.config-code-textarea),
+.semi-modal select {
+border-color: var(--bi-border) !important;
+border-radius: var(--bi-radius-sm) !important;
+background-color: var(--bi-surface) !important;
+color: var(--bi-text) !important;
+font: 500 13px/1.35 var(--bi-font-sans) !important;
+box-shadow: none !important;
+}
+.bi-shell .semi-input-wrapper,
+.bi-shell .semi-select,
+.bi-shell .filter-field-trigger,
+.semi-sidesheet .semi-input-wrapper,
+.semi-sidesheet .semi-select,
+.semi-sidesheet .filter-field-trigger,
+.semi-modal .semi-input-wrapper,
+.semi-modal .semi-select,
+.bi-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.bi-shell select,
+.semi-sidesheet input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.semi-sidesheet select,
+.semi-modal input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.semi-modal select {
+min-height: 32px !important;
+}
+.bi-shell select,
+.semi-sidesheet select,
+.semi-modal select {
+min-height: 34px !important;
+padding: 0 30px 0 10px !important;
+}
+.bi-shell textarea:not(.config-code-textarea),
+.semi-sidesheet textarea:not(.config-code-textarea),
+.semi-modal textarea:not(.config-code-textarea) {
+min-height: 72px !important;
+padding: 8px 10px !important;
+line-height: 1.5 !important;
+}
+.bi-shell .semi-input-wrapper:hover,
+.bi-shell .semi-select:hover,
+.bi-shell .filter-field-trigger:hover,
+.semi-sidesheet .semi-input-wrapper:hover,
+.semi-sidesheet .semi-select:hover,
+.semi-sidesheet .filter-field-trigger:hover,
+.semi-modal .semi-input-wrapper:hover,
+.semi-modal .semi-select:hover,
+.bi-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):hover,
+.bi-shell textarea:not(.config-code-textarea):hover,
+.bi-shell select:hover,
+.semi-sidesheet input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):hover,
+.semi-sidesheet textarea:not(.config-code-textarea):hover,
+.semi-sidesheet select:hover,
+.semi-modal input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):hover,
+.semi-modal textarea:not(.config-code-textarea):hover,
+.semi-modal select:hover {
+border-color: var(--bi-accent-border) !important;
+}
+.bi-shell .semi-input-wrapper-focus,
+.bi-shell .semi-select-focus,
+.bi-shell .filter-field-trigger:focus-visible,
+.bi-shell .filter-field-trigger:focus-within,
+.semi-sidesheet .semi-input-wrapper-focus,
+.semi-sidesheet .semi-select-focus,
+.semi-sidesheet .filter-field-trigger:focus-visible,
+.semi-sidesheet .filter-field-trigger:focus-within,
+.semi-modal .semi-input-wrapper-focus,
+.semi-modal .semi-select-focus,
+.bi-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,
+.bi-shell textarea:not(.config-code-textarea):focus,
+.bi-shell select:focus,
+.semi-sidesheet input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,
+.semi-sidesheet textarea:not(.config-code-textarea):focus,
+.semi-sidesheet select:focus,
+.semi-modal input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,
+.semi-modal textarea:not(.config-code-textarea):focus,
+.semi-modal select:focus {
+border-color: var(--bi-accent) !important;
+outline: none !important;
+box-shadow: 0 0 0 3px color-mix(in srgb, var(--bi-accent) 16%, transparent) !important;
+}
+.bi-shell .semi-input-wrapper-disabled,
+.bi-shell .semi-select-disabled,
+.semi-sidesheet .semi-input-wrapper-disabled,
+.semi-sidesheet .semi-select-disabled,
+.semi-modal .semi-input-wrapper-disabled,
+.semi-modal .semi-select-disabled,
+.bi-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):disabled,
+.bi-shell textarea:not(.config-code-textarea):disabled,
+.bi-shell select:disabled,
+.semi-sidesheet input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):disabled,
+.semi-sidesheet textarea:not(.config-code-textarea):disabled,
+.semi-sidesheet select:disabled,
+.semi-modal input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):disabled,
+.semi-modal textarea:not(.config-code-textarea):disabled,
+.semi-modal select:disabled {
+border-color: var(--bi-border-soft) !important;
+background-color: var(--bi-panel) !important;
+color: var(--bi-muted) !important;
+cursor: not-allowed !important;
+}
+.mini-table,
+.full-table,
+.compact-table,
+.relationship-preview-table table,
+.drilldown-table-wrap table,
+.talent-table {
+border-collapse: collapse;
+color: var(--bi-text);
+font: 500 12.5px/1.35 var(--bi-font-sans);
+}
+.mini-table th,
+.mini-table td,
+.full-table th,
+.full-table td,
+.compact-table th,
+.compact-table td,
+.relationship-preview-table th,
+.relationship-preview-table td,
+.drilldown-table-wrap th,
+.drilldown-table-wrap td,
+.talent-table th,
+.talent-table td {
+min-height: 32px;
+padding: 8px 9px;
+border-color: var(--bi-border-soft);
+color: var(--bi-text);
+font-size: 12.5px;
+line-height: 1.35;
+overflow: hidden;
+text-overflow: ellipsis;
+white-space: nowrap;
+vertical-align: middle;
+}
+.mini-table th,
+.full-table th,
+.compact-table th,
+.relationship-preview-table th,
+.drilldown-table-wrap th,
+.talent-table th {
+position: sticky;
+top: 0;
+z-index: 2;
+background: var(--bi-panel);
+color: var(--bi-text);
+font-weight: 700;
+}
+.mini-table tbody tr:hover td,
+.full-table tbody tr:hover td,
+.compact-table tbody tr:hover td,
+.relationship-preview-table tbody tr:hover td,
+.drilldown-table-wrap tbody tr:hover td,
+.talent-table tbody tr:hover td {
+background: var(--bi-surface);
+}
+.table-sort-header span,
+.drilldown-sort-button span {
+min-width: 0;
+overflow: hidden;
+text-overflow: ellipsis;
+white-space: nowrap;
+}
+
+/* File upload and reusable connectors share one import-mode control. */
+.import-entry-tabs {
+display: grid;
+grid-template-columns: repeat(2, minmax(0, 1fr));
+gap: 8px; padding: 2px;
+}
+.import-entry-tabs > button {
+min-width: 0;
+height: 60px; min-height: 60px; max-height: 60px;
+display: grid;
+grid-template: auto auto / 22px minmax(0, 1fr);
+align-items: center;
+gap: 1px 8px;
+padding: 8px 12px;
+border: 1px solid var(--bi-border);
+border-radius: 8px;
+background: var(--bi-surface);
+color: var(--bi-text);
+text-align: left;
+cursor: pointer;
+}
+.import-entry-tabs > button:hover {
+border-color: var(--bi-accent-border); background: var(--bi-panel);
+}
+.import-entry-tabs > button:focus-visible {
+outline: 2px solid transparent;
+outline-offset: 1px;
+box-shadow: var(--bi-focus);
+}
+.import-entry-tabs > button.active {
+border-color: var(--bi-accent); background: var(--bi-accent-soft);
+}
+.import-entry-tabs svg {
+grid-column: 1; grid-row: 1 / -1;
+width: 18px;
+height: 18px;
+color: var(--bi-accent-strong);
+}
+.import-entry-tabs span,
+.import-entry-tabs small {
+grid-column: 2; min-width: 0;
+overflow: hidden;
+text-overflow: ellipsis;
+white-space: nowrap;
+}
+.import-entry-tabs span {
+font-size: 13px; font-weight: 700;
+}
+.import-entry-tabs small {
+color: var(--bi-muted); font-size: 11.5px;
+}
+.import-flow .connector-config-grid {
+order: initial;
+margin: 0;
+padding: 0 2px 10px;
+}
+.import-connector-loading {
+min-height: 220px;
+display: flex;
+align-items: center;
+justify-content: center;
+flex-direction: column;
+gap: 10px;
+color: var(--bi-muted);
+}

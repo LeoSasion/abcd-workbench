@@ -1,0 +1,207 @@
+/* Product health pass: focus layouts, progressive disclosure and responsive density. */
+.bi-shell.workspace-focus-mode .bi-main {
+min-width: 0;
+}
+
+.bi-shell.workspace-focus-mode .asset-panel-toggle {
+top: 50%;
+}
+
+.topbar-more-menu {
+position: relative;
+flex: 0 0 auto;
+}
+
+.bi-shell .bi-topbar .topbar-context {
+min-width: 0;
+flex: 0 1 auto;
+}
+
+.bi-shell .bi-topbar .topbar-adaptive-actions {
+position: relative;
+min-width: 0;
+flex: 1 1 auto;
+flex-wrap: wrap !important;
+overflow: visible;
+}
+
+.bi-shell .bi-topbar .topbar-fixed-actions {
+min-width: 0;
+display: flex;
+align-items: center;
+gap: 8px;
+flex: 0 0 auto;
+}
+
+
+.bi-shell .bi-topbar .topbar-inline-tool {
+flex: 0 0 auto !important;
+}
+
+.topbar-more-menu > summary {
+min-height: 32px;
+padding: 0 11px;
+display: inline-flex;
+align-items: center;
+gap: 7px;
+border: 1px solid var(--bi-border);
+border-radius: 6px;
+color: var(--bi-text);
+background: var(--bi-panel);
+font-size: 13px;
+font-weight: 600;
+cursor: pointer;
+list-style: none;
+}
+
+.topbar-more-menu > summary::-webkit-details-marker { display: none; }
+.topbar-more-menu > summary:hover { background: var(--bi-accent-soft); }
+.topbar-more-menu[open] > summary { border-color: var(--bi-accent); color: var(--bi-accent-readable-solid); }
+.topbar-more-menu > summary svg { width: 16px; height: 16px; }
+
+.topbar-more-menu > div {
+position: absolute;
+z-index: 30;
+top: calc(100% + 6px);
+right: 0;
+width: 178px;
+padding: 6px;
+display: grid;
+gap: 2px;
+border: 1px solid var(--bi-border);
+border-radius: 8px;
+background: var(--bi-surface);
+box-shadow: 0 6px 8px color-mix(in srgb, var(--bi-bg) 70%, transparent);
+}
+
+.topbar-more-menu:not([open]) > div { display: none; }
+
+.topbar-more-menu > div button {
+min-height: 34px;
+padding: 0 9px;
+display: flex;
+align-items: center;
+gap: 8px;
+border: 0;
+border-radius: 5px;
+color: var(--bi-text);
+background: transparent;
+text-align: left;
+cursor: pointer;
+}
+
+.topbar-more-menu > div button:hover:not(:disabled) { background: var(--bi-accent-soft); }
+.topbar-more-menu > div button:disabled { opacity: .52; cursor: default; }
+.topbar-more-menu > div button.danger { color: var(--bi-danger); }
+.workspace-more-menu { align-self: center; }
+.relationship-edge-detail.draft,
+.relationship-edge-detail.stale { border-color: var(--bi-warning-border); }
+
+.editor-content,
+.editor-content .canvas-column,
+.dashboard-grid-stage,
+.canvas-frame {
+min-width: 0;
+}
+
+.editor-content.inspector-collapsed {
+grid-template-columns: minmax(0, 1fr) !important;
+}
+
+.widget-head > div,
+.widget-head h3,
+.widget-head p,
+.job-log-row > span,
+.agent-history-result {
+min-width: 0;
+}
+
+.widget-head h3,
+.widget-head p {
+overflow: hidden;
+text-overflow: ellipsis;
+}
+
+.widget-head h3 {
+display: -webkit-box;
+-webkit-box-orient: vertical;
+-webkit-line-clamp: 2;
+white-space: normal !important;
+line-height: 1.35;
+}
+
+.relationship-validation-blocker {
+padding: 9px 10px;
+display: grid;
+gap: 4px;
+border: 1px solid var(--bi-warning-border);
+border-radius: 7px;
+color: var(--bi-text);
+background: var(--bi-warning-soft);
+}
+
+.relationship-validation-blocker span,
+.relationship-validation-blocker em { color: var(--bi-muted-strong); font-size: 12px; font-style: normal; }
+
+.relationship-model-canvas .react-flow__minimap {
+width: 126px !important;
+height: 82px !important;
+}
+
+.relationship-model-canvas .react-flow__edge-text {
+opacity: 0;
+transition: opacity 160ms ease-out;
+}
+
+.relationship-model-canvas .react-flow__edge.selected .react-flow__edge-text,
+.relationship-model-canvas .react-flow__edge:hover .react-flow__edge-text { opacity: 1; }
+
+.job-log-table { min-width: 0; }
+.bi-shell .job-log-row,
+.bi-shell .job-log-row.head {
+min-width: 0 !important;
+}
+
+.job-log-row > span > strong,
+.job-log-row > span > em {
+max-width: 100%;
+overflow: hidden;
+text-overflow: ellipsis;
+}
+
+.job-log-actions {
+align-content: start;
+display: grid !important;
+gap: 4px !important;
+}
+
+.job-log-actions .semi-button { width: 100%; min-width: 0; }
+
+.agent-history-result > summary {
+overflow: hidden;
+color: var(--bi-text);
+font-weight: 650;
+text-overflow: ellipsis;
+white-space: nowrap;
+cursor: pointer;
+}
+
+.agent-history-result[open] > summary { white-space: normal; }
+.agent-history-result em { margin-top: 5px; display: block; color: var(--bi-muted-strong); line-height: 1.45; white-space: normal; }
+.agent-history-table td:nth-child(3) { min-width: 280px; max-width: 420px; }
+
+html[data-bi-theme-mode="dark"] .workspace-switcher-head span,
+html[data-bi-theme-mode="dark"] .workspace-switcher-head small,
+html[data-bi-theme-mode="dark"] .workspace-switcher-row-copy span,
+html[data-bi-theme-mode="dark"] .workspace-switcher-section > strong,
+html[data-bi-theme-mode="dark"] .workspace-switcher-popover button {
+color: color-mix(in srgb, var(--bi-text) 78%, var(--bi-muted)) !important;
+}
+
+html[data-bi-theme-mode="dark"] .workspace-switcher-row-copy strong { color: var(--bi-text) !important; }
+
+.workflow-process-disclosure { margin: 12px 16px 16px; }
+.workflow-process-disclosure > summary, .settings-theme-disclosure > summary { padding: 12px 0; color: var(--bi-text); font-size: 13px; font-weight: 650; cursor: pointer; }
+.workflow-process-disclosure .workflow-steps { margin: 0; }
+.settings-theme-disclosure { border-bottom: 1px solid var(--bi-border-soft); }
+.asset-job-summary { padding: 10px; color: var(--bi-muted-strong); font-size: 13px; line-height: 1.6; }

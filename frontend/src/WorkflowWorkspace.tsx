@@ -1,0 +1,208 @@
+import Button from './Button';
+import Tag from '@douyinfe/semi-ui/lib/es/tag';
+import { formatCompactNumber } from './dashboardModel';
+import { manageableCalculatedFields } from './formulaManagementModel';
+import { jobImportResult, jobIsSuccessful, type ImportFollowUpTarget } from './importJobModel';
+import { buildRelationshipGraphEdges } from './metadataImpact';
+import type { DashboardDataPayload } from './types';
+import { WorkspaceContextStrip } from './WorkspaceContextStrip';
+import { isWorkspaceTableModule, type Area, type PanelKind } from './workspaceNavigation';
+
+export function WorkflowWorkspace({
+  payload,
+  readOnly = false,
+  onNavigate,
+  openPanel,
+  onOpenTable,
+  onOpenRelationshipsForTable,
+  onOpenDashboardRecommendations,
+  onAskImportFollowUp,
+}: {
+  payload: DashboardDataPayload;
+  readOnly?: boolean;
+  onNavigate: (area: Area) => void;
+  openPanel: (kind: Exclude<PanelKind, null>) => void;
+  onOpenTable: (target: ImportFollowUpTarget, panel?: Exclude<PanelKind, null>) => void;
+  onOpenRelationshipsForTable: (target: ImportFollowUpTarget) => void;
+  onOpenDashboardRecommendations: (target: ImportFollowUpTarget) => void;
+  onAskImportFollowUp: (target: ImportFollowUpTarget) => void;
+}) {
+  const tableModules = payload.config.navigation.filter(isWorkspaceTableModule);
+  const semanticCount = payload.config.fieldSemantics?.length ?? 0;
+  const metricCount = payload.config.metricDefinitions?.length ?? 0;
+  const calculatedCount = manageableCalculatedFields(payload.config.calculatedFields).filter((item) => item.enabled !== false).length;
+  const relationCount = payload.config.relationships?.length ?? 0;
+  const relationRecommendationCount = payload.summary.relationshipRecommendations
+    ?? buildRelationshipGraphEdges(payload).filter((edge) => !edge.saved).length;
+  const viewCount = payload.config.tableViews.length;
+  const dashboardCount = payload.config.dashboards.length;
+  const widgetCount = payload.config.dashboardModules.length;
+  const latestJob = payload.config.importJobs?.[0];
+  const latestPostImport = latestJob ? jobImportResult(latestJob)?.postImportRecommendations : undefined;
+  const latestJobModule = latestJob?.tableKey
+    ? tableModules.find((module) => module.tableKey === latestJob.tableKey || module.moduleKey === latestJob.moduleKey)
+    : undefined;
+  const latestFollowUpTarget: ImportFollowUpTarget | null = latestJob && jobIsSuccessful(latestJob) && (latestJob.tableKey || latestJobModule?.tableKey)
+    ? {
+        tableKey: latestJob.tableKey || latestJobModule?.tableKey || '',
+        moduleKey: latestJob.moduleKey || latestJobModule?.moduleKey,
+        tableName: latestJob.tableName || latestJobModule?.name,
+        filename: latestJob.filename,
+        postImport: latestPostImport,
+      }
+    : null;
+  const steps = [
+    {
+      key: 'import',
+      eyebrow: '01',
+      title: '导入数据',
+      status: tableModules.length ? `${tableModules.length} 个数据源` : '未导入',
+      description: latestJob
+        ? `最近导入：${latestJob.tableName || latestJob.filename || latestJob.tableKey || '导入任务'}`
+        : '从 CSV 或 Excel 工作簿建立本地数据源。',
+      primary: '导入数据',
+      onPrimary: () => openPanel('tableImport'),
+      tone: tableModules.length ? 'done' : 'next',
+      writePrimary: true,
+    },
+    {
+      key: 'fields',
+      eyebrow: '02',
+      title: '理解字段',
+      status: semanticCount ? `${semanticCount} 个字段语义` : '待识别',
+      description: '识别时间、金额、分类、标识和状态字段，让后续推荐更准确。',
+      primary: '查看字段',
+      onPrimary: () => openPanel('tableFields'),
+      tone: semanticCount ? 'done' : 'next',
+      writePrimary: true,
+    },
+    {
+      key: 'definitions',
+      eyebrow: '03',
+      title: '建立口径',
+      status: `${calculatedCount} 个附加字段 · ${metricCount} 个指标`,
+      description: '把派生字段、业务指标和命名规则沉淀为可复用口径。',
+      primary: '口径管理',
+      onPrimary: () => openPanel('extensionFields'),
+      tone: calculatedCount || metricCount ? 'done' : 'next',
+      writePrimary: true,
+    },
+    {
+      key: 'relationships',
+      eyebrow: '04',
+      title: '建立关联',
+      status: relationCount ? `${relationCount} 条已保存关系` : relationRecommendationCount ? `${relationRecommendationCount} 条候选` : '待手动推荐',
+      description: '按需点击推荐关系，排除已保存映射后再确认跨表关系和重合质量。',
+      primary: '打开关联图',
+      onPrimary: () => onNavigate('connectors'),
+      tone: relationCount ? 'done' : relationRecommendationCount ? 'next' : 'quiet',
+      writePrimary: false,
+    },
+    {
+      key: 'views',
+      eyebrow: '05',
+      title: '保存视图',
+      status: `${viewCount} 个视图`,
+      description: '把常用字段、筛选、排序和搜索条件保存成可复用分析视图。',
+      primary: '查看视图',
+      onPrimary: () => onNavigate('views'),
+      tone: viewCount ? 'done' : 'quiet',
+      writePrimary: false,
+    },
+    {
+      key: 'dashboards',
+      eyebrow: '06',
+      title: '生成看板',
+      status: `${dashboardCount} 个仪表盘 · ${widgetCount} 个组件`,
+      description: '把指标卡、趋势图、排行榜和文本结论组合成经营看板。',
+      primary: '打开仪表盘',
+      onPrimary: () => onNavigate('dashboards'),
+      tone: widgetCount ? 'done' : 'next',
+      writePrimary: false,
+    },
+    {
+      key: 'agent',
+      eyebrow: '07',
+      title: 'AI 辅助优化',
+      status: payload.config.llmStatus?.configured ? '已配置模型' : '未配置模型',
+      description: '让 AI 根据问题生成可确认的看板、关系和口径草案。',
+      primary: '打开 AI 助手',
+      onPrimary: () => openPanel('agentAsk'),
+      tone: payload.config.llmStatus?.configured ? 'done' : 'quiet',
+      writePrimary: false,
+    },
+  ];
+  const nextStep = steps.find((step) => step.tone === 'next' && (!readOnly || !step.writePrimary));
+  return (
+    <section className="workflow-workspace">
+      <div className="workspace-toolbar">
+        <div className="toolbar-title">
+          <span>工作流</span>
+          <h1>从数据到看板</h1>
+        </div>
+      </div>
+      <WorkspaceContextStrip
+        className="workflow-context-strip"
+        ariaLabel="工作流摘要"
+        summary={[
+          { label: '数据源', value: tableModules.length },
+          { label: '已保存关系', value: relationCount },
+          { label: '关联建议', value: relationRecommendationCount },
+          { label: '保存视图', value: viewCount },
+          { label: '仪表盘', value: dashboardCount },
+        ]}
+      >
+        <Tag className="bi-info-tag">分析流程</Tag>
+        <span className="workspace-context-description">从数据到看板的资产准备度</span>
+      </WorkspaceContextStrip>
+      <div className="workflow-hero">
+        <div>
+          <strong>{nextStep?.title ?? '继续使用已有资产'}</strong>
+          <p>{nextStep?.description ?? '打开看板继续分析，或从完整流程进入需要维护的资产。'}</p>
+        </div>
+        <div className="workflow-hero-actions">
+          <Button theme="solid" onClick={nextStep?.onPrimary ?? (() => onNavigate(widgetCount ? 'dashboards' : 'sources'))}>{nextStep?.primary ?? (widgetCount ? '打开仪表盘' : '查看数据源')}</Button>
+        </div>
+      </div>
+      {latestFollowUpTarget && (
+        <div className="workflow-followup-card">
+          <div className="workflow-followup-copy">
+            <span>导入后跟进</span>
+            <strong>{latestFollowUpTarget.tableName || latestFollowUpTarget.filename || latestFollowUpTarget.tableKey}</strong>
+            <p>最近成功导入 {formatCompactNumber(latestJob?.importedRows ?? 0)} 行，可检查字段或继续维护关联资产。</p>
+          </div>
+          <div className="workflow-followup-stats">
+            <Tag className="bi-info-tag">语义 {formatCompactNumber(latestPostImport?.semanticFields ?? semanticCount)}</Tag>
+            <Tag className="bi-info-tag">指标 {formatCompactNumber(latestPostImport?.metrics ?? metricCount)}</Tag>
+            <Tag className="bi-info-tag">索引建议 {formatCompactNumber(latestPostImport?.indexRecommendations?.length ?? 0)}</Tag>
+            <Tag className="bi-info-tag">关系建议 {formatCompactNumber(relationRecommendationCount)}</Tag>
+          </div>
+          <div className="workflow-followup-actions">
+            <Button size="small" onClick={() => onOpenTable(latestFollowUpTarget, readOnly ? undefined : 'tableFields')}>{readOnly ? '查看数据源' : '检查字段'}</Button>
+            <Button size="small" onClick={() => onOpenRelationshipsForTable(latestFollowUpTarget)}>查看关联</Button>
+            {!readOnly && <Button size="small" onClick={() => onOpenDashboardRecommendations(latestFollowUpTarget)}>推荐看板</Button>}
+            <Button size="small" theme="solid" onClick={() => onAskImportFollowUp(latestFollowUpTarget)}>让 AI 继续</Button>
+          </div>
+        </div>
+      )}
+      <details className="workflow-process-disclosure" open={!tableModules.length}>
+        <summary>完整分析流程 · 7 个阶段</summary>
+      <div className="workflow-steps">
+        {steps.map((step) => (
+          <article key={step.key} className={`workflow-step ${step.tone}`}>
+            <div className="workflow-step-head">
+              <span>{step.eyebrow}</span>
+              <Tag className="bi-info-tag">{step.status}</Tag>
+            </div>
+            <strong>{step.title}</strong>
+            <p>{step.description}</p>
+            <div className="workflow-step-actions">
+              <Button size="small" onClick={readOnly && step.writePrimary ? () => onNavigate('sources') : step.onPrimary}>{readOnly && step.writePrimary ? '查看数据源' : step.primary}</Button>
+            </div>
+          </article>
+        ))}
+      </div>
+      </details>
+    </section>
+  );
+}

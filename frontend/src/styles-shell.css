@@ -1,0 +1,2728 @@
+.bi-shell .left-rail .rail-button {
+width: 48px !important;
+min-width: 48px !important;
+min-height: 50px !important;
+border-radius: 8px !important;
+display: grid !important;
+place-items: center !important;
+align-content: center !important;
+gap: 4px !important;
+}
+.bi-shell .left-rail .rail-button span {
+font-size: 11.5px !important;
+line-height: 1.1 !important;
+}
+.bi-shell .topbar-kicker {
+font-size: 12px;
+line-height: 1.25;
+}
+.bi-shell .toolbar-actions .toolbar-action-button,
+.bi-shell .toolbar-action-button {
+height: 34px !important;
+min-height: 34px !important;
+border-radius: 8px !important;
+align-items: center !important;
+justify-content: center !important;
+}
+.bi-shell .toolbar-action-button:not(.primary) {
+background: var(--bi-surface) !important;
+color: var(--bi-text) !important;
+}
+.bi-shell .toolbar-action-button.primary {
+color: var(--bi-on-accent) !important;
+}
+.bi-shell .toolbar-action-button .semi-icon,
+.bi-shell .toolbar-action-button svg {
+margin: 0 !important;
+flex: 0 0 15px !important;
+}
+@container bi-viewport (max-width: 860px) {
+.bi-shell .left-rail {
+height: 60px !important;
+}
+.bi-shell .left-rail .rail-brand {
+width: 40px !important;
+height: 40px !important;
+}
+.bi-shell .left-rail .rail-button {
+width: auto !important;
+min-width: 58px !important;
+min-height: 46px !important;
+grid-auto-flow: column !important;
+grid-template-columns: auto auto !important;
+place-items: center !important;
+}
+}
+@container bi-viewport (max-width: 560px) {
+.bi-shell .workspace-toolbar .toolbar-actions {
+width: 100% !important;
+max-width: 100% !important;
+min-width: 0 !important;
+flex-wrap: wrap !important;
+justify-content: flex-start !important;
+row-gap: 8px !important;
+overflow-x: hidden !important;
+}
+.bi-shell .workspace-toolbar .toolbar-actions .semi-button,
+.bi-shell .workspace-toolbar .toolbar-actions .toolbar-action-button {
+height: 34px !important;
+min-height: 34px !important;
+flex: 0 0 auto !important;
+}
+.bi-shell .workspace-editor .workspace-toolbar .toolbar-actions {
+flex-wrap: nowrap !important;
+overflow-x: auto !important;
+}
+.bi-shell .workspace-editor .toolbar-action-button:not(.primary) {
+width: 34px !important;
+min-width: 34px !important;
+padding-left: 0 !important;
+padding-right: 0 !important;
+gap: 0 !important;
+}
+.bi-shell .workspace-editor .toolbar-action-button .semi-icon,
+.bi-shell .workspace-editor .toolbar-action-button svg {
+position: static !important;
+width: 15px !important;
+min-width: 15px !important;
+height: 15px !important;
+margin: 0 !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: center !important;
+transform: none !important;
+}
+.bi-shell .workspace-editor .toolbar-action-button:not(.primary) > span:not(.semi-icon) {
+display: none !important;
+}
+}
+.bi-shell .semi-button-size-small:not(.semi-button-with-icon-only),
+.semi-sidesheet .semi-button-size-small:not(.semi-button-with-icon-only),
+.semi-modal .semi-button-size-small:not(.semi-button-with-icon-only) {
+min-height: 32px !important;
+height: 32px !important;
+padding: 0 12px !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: center !important;
+gap: 6px !important;
+border-radius: var(--bi-radius-sm) !important;
+font: 650 13px/1 var(--bi-font-sans) !important;
+}
+.source-workspace .toolbar-actions .semi-button-danger,
+.relationship-actions .semi-button-danger,
+.job-log-actions .semi-button-danger,
+.connector-config-card .semi-button-danger,
+.view-filter-rule > .semi-button-danger {
+border-color: transparent !important;
+background: transparent !important;
+color: var(--bi-danger) !important;
+box-shadow: none !important;
+}
+.source-workspace .toolbar-actions .semi-button-danger *,
+.relationship-actions .semi-button-danger *,
+.job-log-actions .semi-button-danger *,
+.connector-config-card .semi-button-danger *,
+.view-filter-rule > .semi-button-danger * {
+color: currentColor !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.source-workspace .toolbar-actions .semi-button-danger:hover,
+.relationship-actions .semi-button-danger:hover,
+.job-log-actions .semi-button-danger:hover,
+.connector-config-card .semi-button-danger:hover,
+.view-filter-rule > .semi-button-danger:hover {
+border-color: transparent !important;
+background: color-mix(in srgb, var(--bi-danger-soft) 80%, transparent) !important;
+color: var(--bi-danger) !important;
+box-shadow: none !important;
+}
+.bi-shell .semi-tag,
+.semi-sidesheet .semi-tag,
+.semi-modal .semi-tag,
+.bi-shell .bi-info-tag,
+.bi-shell .widget-type-chip,
+.bi-shell .chart-mapping-row .linkage-chip,
+.bi-shell .chart-mapping-row .drilldown-chip {
+min-height: 22px !important;
+height: 22px !important;
+padding: 0 8px !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: center !important;
+gap: 4px !important;
+border-radius: 999px !important;
+box-shadow: none !important;
+font: 650 11.5px/1 var(--bi-font-sans) !important;
+white-space: nowrap !important;
+}
+.bi-shell .semi-tag,
+.semi-sidesheet .semi-tag,
+.semi-modal .semi-tag,
+.bi-shell .bi-info-tag {
+font-size: 12px !important;
+}
+.bi-shell .widget-type-chip {
+color: var(--bi-muted) !important;
+border: 1px solid var(--bi-border-soft);
+background: var(--bi-panel);
+}
+.bi-shell .widget-type-chip svg,
+.bi-shell .chart-mapping-row .linkage-chip svg,
+.bi-shell .chart-mapping-row .drilldown-chip svg,
+.bi-shell .semi-tag svg {
+width: 12px !important;
+height: 12px !important;
+color: currentColor !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .chart-mapping-row .linkage-chip,
+.bi-shell .chart-mapping-row .drilldown-chip {
+border: 1px solid var(--bi-accent-border) !important;
+}
+.bi-shell .recommendation-source-status,
+.bi-shell .field-chip-list {
+font-size: 12px;
+}
+@container bi-viewport (max-width: 640px) {
+.semi-sidesheet-content {
+min-width: 0 !important;
+overflow-x: hidden !important;
+border-radius: var(--bi-radius-lg) 0 0 var(--bi-radius-lg) !important;
+}
+.semi-sidesheet-header,
+.semi-sidesheet-body,
+.semi-sidesheet-footer {
+width: 100% !important;
+max-width: 100% !important;
+min-width: 0 !important;
+overflow-x: hidden !important;
+}
+}
+.bi-shell .inspector-label,
+.bi-shell .config-row label,
+.semi-sidesheet .inspector-label,
+.semi-modal .inspector-label,
+.semi-sidesheet .app-modal-field > span,
+.semi-modal .app-modal-field > span {
+font-size: 12px !important;
+line-height: 1.35 !important;
+color: var(--bi-muted) !important;
+}
+.bi-shell .asset-header .semi-button,
+.bi-shell .asset-header .semi-button-primary,
+.bi-shell .asset-header .semi-button-borderless,
+.bi-shell .asset-header button {
+border-color: transparent !important;
+background: transparent !important;
+background-image: none !important;
+color: var(--bi-accent-deep) !important;
+box-shadow: none !important;
+}
+.bi-shell .asset-header .semi-button *,
+.bi-shell .asset-header .semi-button-primary *,
+.bi-shell .asset-header .semi-button-borderless *,
+.bi-shell .asset-header button * {
+color: var(--bi-accent-deep) !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .asset-header .semi-button:hover,
+.bi-shell .asset-header .semi-button-primary:hover,
+.bi-shell .asset-header .semi-button-borderless:hover,
+.bi-shell .asset-header button:hover {
+border-color: transparent !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.bi-shell .view-filter-actions .semi-button.semi-button-disabled,
+.bi-shell .view-filter-actions .semi-button.semi-button-primary-disabled,
+.bi-shell .semi-button.semi-button-disabled,
+.bi-shell .semi-button.semi-button-primary-disabled,
+.semi-sidesheet .semi-button.semi-button-disabled,
+.semi-sidesheet .semi-button.semi-button-primary-disabled,
+.semi-modal .semi-button.semi-button-disabled,
+.semi-modal .semi-button.semi-button-primary-disabled,
+.bi-shell .semi-button:disabled,
+.semi-sidesheet .semi-button:disabled,
+.semi-modal .semi-button:disabled,
+.bi-shell button:disabled,
+.semi-sidesheet button:disabled,
+.semi-modal button:disabled {
+opacity: 1 !important;
+border-color: var(--bi-border-soft) !important;
+background: var(--bi-panel) !important;
+color: var(--bi-muted) !important;
+box-shadow: none !important;
+}
+.bi-shell .view-filter-actions .semi-button.semi-button-disabled *,
+.bi-shell .view-filter-actions .semi-button.semi-button-primary-disabled *,
+.bi-shell .semi-button.semi-button-disabled *,
+.bi-shell .semi-button.semi-button-primary-disabled *,
+.semi-sidesheet .semi-button.semi-button-disabled *,
+.semi-sidesheet .semi-button.semi-button-primary-disabled *,
+.semi-modal .semi-button.semi-button-disabled *,
+.semi-modal .semi-button.semi-button-primary-disabled *,
+.bi-shell .semi-button:disabled *,
+.semi-sidesheet .semi-button:disabled *,
+.semi-modal .semi-button:disabled *,
+.bi-shell button:disabled *,
+.semi-sidesheet button:disabled *,
+.semi-modal button:disabled * {
+color: var(--bi-muted) !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .source-workspace .toolbar-actions .semi-button.semi-button-disabled,
+.bi-shell .source-workspace .toolbar-actions .semi-button.semi-button-primary-disabled {
+opacity: 1 !important;
+border-color: var(--bi-border-soft) !important;
+background: var(--bi-panel) !important;
+color: var(--bi-muted) !important;
+box-shadow: none !important;
+}
+.bi-shell .source-workspace .toolbar-actions .semi-button.semi-button-disabled *,
+.bi-shell .source-workspace .toolbar-actions .semi-button.semi-button-primary-disabled * {
+color: var(--bi-muted) !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-primary,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-solid,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-light,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-borderless,
+.bi-shell .asset-panel .asset-list .asset-item.active .asset-item-actions > button,
+.bi-shell .asset-panel .asset-list .asset-item.active .asset-item-actions > .semi-button,
+.bi-shell .asset-panel .asset-list .asset-item.active .asset-item-actions > .semi-button-primary,
+.bi-shell .asset-panel .asset-list .asset-item.active .asset-item-actions > .semi-button-solid,
+.bi-shell .asset-panel .asset-list .asset-item.active .asset-item-actions > .semi-button-light,
+.bi-shell .asset-panel .asset-list .asset-item.active .asset-item-actions > .semi-button-borderless,
+.bi-shell .asset-panel .asset-list .asset-item:hover .asset-item-actions > button,
+.bi-shell .asset-panel .asset-list .asset-item:hover .asset-item-actions > .semi-button,
+.bi-shell .asset-panel .asset-list .asset-item:hover .asset-item-actions > .semi-button-primary,
+.bi-shell .asset-panel .asset-list .asset-item:hover .asset-item-actions > .semi-button-solid,
+.bi-shell .asset-panel .asset-list .asset-item:hover .asset-item-actions > .semi-button-light,
+.bi-shell .asset-panel .asset-list .asset-item:hover .asset-item-actions > .semi-button-borderless,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-primary:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-solid:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-light:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-borderless:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button:active,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button:active,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-primary:active,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-solid:active,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-light:active,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-borderless:active {
+width: 28px !important;
+min-width: 28px !important;
+height: 28px !important;
+min-height: 28px !important;
+padding: 0 !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: center !important;
+border: 1px solid transparent !important;
+border-radius: 7px !important;
+background: transparent !important;
+background-image: none !important;
+box-shadow: none !important;
+transform: none !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button:focus-visible,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button:focus-visible,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-primary:focus-visible,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-solid:focus-visible,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-light:focus-visible,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-borderless:focus-visible {
+outline: 2px solid var(--bi-accent-border) !important;
+outline-offset: 1px !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button:not(.danger):not(.semi-button-danger):is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button:not(.semi-button-danger):is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button:not(.danger):not(.semi-button-danger):active,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button:not(.semi-button-danger):active {
+color: var(--bi-accent-deep) !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button.danger,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button.semi-button-danger,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-danger,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button.danger:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button.semi-button-danger:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-danger:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button.danger:active,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button.semi-button-danger:active,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-danger:active {
+color: var(--bi-danger) !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button::before,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button::after,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button::before,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button::after {
+background: transparent !important;
+background-image: none !important;
+box-shadow: none !important;
+}
+.bi-shell .widget-card .widget-actions > button:not(.semi-button-danger),
+.bi-shell .widget-card .widget-actions > .semi-button:not(.semi-button-danger),
+.bi-shell .widget-card .widget-actions > .semi-button-primary:not(.semi-button-danger) {
+border-color: transparent !important;
+background: transparent !important;
+background-image: none !important;
+box-shadow: none !important;
+color: var(--bi-muted-strong) !important;
+}
+.bi-shell .widget-card .widget-actions > button:not(.semi-button-danger):is(:hover, :focus-visible),
+.bi-shell .widget-card .widget-actions > .semi-button:not(.semi-button-danger):is(:hover, :focus-visible) {
+border-color: color-mix(in srgb, var(--bi-accent) 22%, transparent) !important;
+background: color-mix(in srgb, var(--bi-accent-soft) 92%, transparent) !important;
+color: var(--bi-accent-deep) !important;
+}
+.bi-shell .widget-card .widget-actions > button:not(.semi-button-danger) *,
+.bi-shell .widget-card .widget-actions > .semi-button:not(.semi-button-danger) *,
+.bi-shell .widget-card .widget-actions > button:not(.semi-button-danger) svg,
+.bi-shell .widget-card .widget-actions > .semi-button:not(.semi-button-danger) svg,
+.bi-shell .widget-card .widget-actions > button:not(.semi-button-danger) path,
+.bi-shell .widget-card .widget-actions > .semi-button:not(.semi-button-danger) path {
+color: currentColor !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .widget-card .widget-actions > button.semi-button-danger *,
+.bi-shell .widget-card .widget-actions > .semi-button-danger *,
+.bi-shell .widget-card .widget-actions > button.semi-button-danger svg,
+.bi-shell .widget-card .widget-actions > .semi-button-danger svg,
+.bi-shell .widget-card .widget-actions > button.semi-button-danger path,
+.bi-shell .widget-card .widget-actions > .semi-button-danger path {
+color: currentColor !important;
+fill: none !important;
+stroke: currentColor !important;
+}
+.bi-shell .asset-title-line {
+display: flex !important;
+min-width: 0;
+align-items: center;
+gap: 6px;
+}
+.bi-shell .asset-origin-badge {
+flex: 0 0 auto;
+display: inline-flex !important;
+align-items: center;
+height: 18px;
+margin-top: 0;
+padding: 0 6px;
+border-radius: 999px;
+font-size: 11px;
+font-weight: 650;
+line-height: 18px;
+}
+.bi-shell .asset-origin-badge.manual {
+border: 1px solid var(--bi-border);
+background: var(--bi-panel);
+color: var(--bi-muted) !important;
+}
+.bi-shell .asset-origin-badge.ai {
+border: 1px solid var(--bi-accent-border);
+background: var(--bi-accent-soft);
+color: var(--bi-accent-deep) !important;
+}
+.semi-sidesheet .settings-panel {
+gap: 14px;
+}
+.semi-sidesheet .settings-scope-tabs {
+display: grid;
+grid-template-columns: repeat(3, minmax(0, 1fr));
+border-bottom: 1px solid var(--bi-border);
+}
+.semi-sidesheet .settings-scope-tabs button {
+min-width: 0;
+padding: 11px 8px;
+border: 0;
+border-bottom: 2px solid transparent;
+background: transparent;
+color: var(--bi-muted-strong);
+font: inherit;
+font-size: 13px;
+font-weight: 650;
+cursor: pointer;
+}
+.semi-sidesheet .settings-scope-tabs button:hover {
+background: var(--bi-panel);
+color: var(--bi-text);
+}
+.semi-sidesheet .settings-scope-tabs button.active {
+border-bottom-color: var(--bi-accent);
+color: var(--bi-accent-deep);
+}
+.semi-sidesheet .settings-scope-tabs button:focus-visible,
+.semi-sidesheet .settings-choice button:focus-visible {
+outline: none;
+box-shadow: var(--bi-focus);
+}
+.semi-sidesheet .settings-context-bar {
+display: flex;
+align-items: flex-start;
+justify-content: space-between;
+gap: 16px;
+padding: 12px 14px;
+border: 1px solid var(--bi-border);
+border-radius: 8px;
+background: var(--bi-panel);
+}
+.semi-sidesheet .settings-context-bar > span {
+min-width: 0;
+display: grid;
+gap: 4px;
+}
+.semi-sidesheet .settings-context-bar strong {
+color: var(--bi-text);
+font-size: 13px;
+}
+.semi-sidesheet .settings-context-bar em {
+color: var(--bi-muted);
+font-size: 12px;
+font-style: normal;
+line-height: 1.5;
+}
+.semi-sidesheet .settings-inheritance-banner {
+padding: 9px 12px;
+border: 1px solid var(--bi-accent-border);
+border-radius: 8px;
+background: var(--bi-accent-soft);
+color: var(--bi-accent-deep);
+font-size: 12px;
+line-height: 1.5;
+}
+.semi-sidesheet .settings-section {
+display: grid;
+gap: 10px;
+}
+.semi-sidesheet .settings-preference-row {
+display: grid;
+grid-template-columns: minmax(0, 1fr) auto;
+align-items: center;
+gap: 18px;
+padding: 12px 14px;
+border: 1px solid var(--bi-border);
+border-radius: 8px;
+background: var(--bi-surface);
+}
+.semi-sidesheet .settings-preference-row > span {
+min-width: 0;
+display: grid;
+gap: 4px;
+}
+.semi-sidesheet .settings-preference-row strong {
+color: var(--bi-text);
+font-size: 13px;
+}
+.semi-sidesheet .settings-preference-row em,
+.semi-sidesheet .settings-preference-row small {
+color: var(--bi-muted);
+font-size: 12px;
+font-style: normal;
+line-height: 1.45;
+}
+.semi-sidesheet .settings-preference-row small {
+color: var(--bi-accent-deep);
+}
+.semi-sidesheet .settings-choice {
+display: grid;
+grid-template-columns: repeat(3, 52px);
+padding: 2px;
+border: 1px solid var(--bi-border);
+border-radius: 7px;
+background: var(--bi-panel);
+}
+.semi-sidesheet .settings-choice.two-options {
+grid-template-columns: repeat(2, 52px);
+}
+.semi-sidesheet .settings-choice button {
+height: 30px;
+padding: 0 8px;
+border: 0;
+border-radius: 5px;
+background: transparent;
+color: var(--bi-muted-strong);
+font: inherit;
+font-size: 12px;
+cursor: pointer;
+}
+.semi-sidesheet .settings-choice button.active {
+background: var(--bi-surface);
+box-shadow: 0 1px 3px color-mix(in srgb, var(--bi-text) 14%, transparent);
+color: var(--bi-accent-deep);
+font-weight: 700;
+}
+.semi-sidesheet .settings-actions {
+display: flex;
+justify-content: flex-end;
+gap: 8px;
+padding-top: 2px;
+}
+.bi-shell .app-modal-note,
+.semi-modal .app-modal-note,
+.semi-sidesheet .app-modal-note,
+.app-modal-note {
+padding: 10px 12px;
+border: 1px solid var(--bi-accent-border);
+border-radius: var(--bi-radius-md);
+background: var(--bi-accent-soft);
+color: var(--bi-accent-deep);
+font-size: 12px;
+line-height: 1.55;
+}
+.bi-shell .semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):is(:hover, :focus-visible),
+.bi-shell button.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):is(:hover, :focus-visible) {
+border-color: var(--bi-accent-deep) !important;
+background: var(--bi-accent-deep) !important;
+background-image: none !important;
+color: var(--bi-on-accent) !important;
+}
+.bi-shell .semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):is(:hover, :focus-visible) *,
+.bi-shell button.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):is(:hover, :focus-visible) * {
+color: var(--bi-on-accent) !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .widget-card .widget-head {
+padding-right: 64px !important;
+}
+.bi-shell .widget-card .widget-actions {
+position: absolute !important;
+top: 8px !important;
+right: 8px !important;
+z-index: 6 !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: flex-end !important;
+gap: 2px !important;
+width: auto !important;
+min-width: 0 !important;
+height: auto !important;
+min-height: 0 !important;
+margin: 0 !important;
+padding: 0 !important;
+border: 0 !important;
+border-radius: 0 !important;
+background: transparent !important;
+background-image: none !important;
+box-shadow: none !important;
+transform: none !important;
+opacity: 0;
+pointer-events: none;
+transition: opacity 140ms ease;
+}
+.bi-shell .widget-card:hover .widget-actions,
+.bi-shell .widget-card.selected .widget-actions,
+.bi-shell .widget-card:focus-within .widget-actions {
+opacity: 1;
+transform: none !important;
+pointer-events: auto;
+}
+.bi-shell .widget-card .widget-actions > button,
+.bi-shell .widget-card .widget-actions > .semi-button {
+width: 24px !important;
+min-width: 24px !important;
+height: 24px !important;
+min-height: 24px !important;
+padding: 0 !important;
+border: 1px solid transparent !important;
+border-radius: var(--bi-radius-sm) !important;
+background: transparent !important;
+background-image: none !important;
+box-shadow: none !important;
+color: var(--bi-muted) !important;
+transform: none !important;
+}
+.bi-shell .widget-card .widget-actions > button:is(:hover, :focus-visible),
+.bi-shell .widget-card .widget-actions > .semi-button:is(:hover, :focus-visible) {
+border-color: color-mix(in srgb, var(--bi-accent) 22%, transparent) !important;
+background: color-mix(in srgb, var(--bi-accent-soft) 92%, transparent) !important;
+color: var(--bi-accent-deep) !important;
+}
+.bi-shell .widget-card .widget-actions > button.semi-button-danger,
+.bi-shell .widget-card .widget-actions > .semi-button-danger,
+.bi-shell .widget-card .widget-actions > button.semi-button-danger:is(:hover, :focus-visible),
+.bi-shell .widget-card .widget-actions > .semi-button-danger:is(:hover, :focus-visible) {
+color: var(--bi-danger) !important;
+}
+.bi-shell .widget-card .widget-actions > button *,
+.bi-shell .widget-card .widget-actions > .semi-button *,
+.bi-shell .widget-card .widget-actions svg {
+color: currentColor !important;
+fill: none !important;
+stroke: currentColor !important;
+}
+.bi-shell .widget-card .widget-actions > button::before,
+.bi-shell .widget-card .widget-actions > button::after,
+.bi-shell .widget-card .widget-actions > .semi-button::before,
+.bi-shell .widget-card .widget-actions > .semi-button::after {
+background: transparent !important;
+background-image: none !important;
+box-shadow: none !important;
+}
+.bi-shell {
+--bi-dashboard-content-max: clamp(1240px, calc(var(--bi-viewport-width) - 520px), 1680px);
+}
+.bi-shell .canvas-frame.edit-mode .filter-strip,
+.bi-shell .canvas-frame.edit-mode .dashboard-grid-stage,
+.bi-shell .canvas-frame.edit-mode .dashboard-grid,
+.bi-shell .canvas-frame.edit-mode .canvas-statusbar,
+.bi-shell .canvas-frame.preview-mode .filter-strip,
+.bi-shell .canvas-frame.preview-mode .dashboard-grid-stage,
+.bi-shell .canvas-frame.preview-mode .dashboard-grid,
+.bi-shell .canvas-frame.preview-mode .canvas-statusbar {
+width: min(100%, var(--bi-dashboard-content-max)) !important;
+max-width: var(--bi-dashboard-content-max) !important;
+margin-left: auto !important;
+margin-right: auto !important;
+}
+@container bi-viewport (max-width: 1180px) {
+.bi-shell {
+--bi-dashboard-content-max: 100%;
+}
+}
+.bi-shell .text-widget p,
+.bi-shell .text-widget span:not(.widget-type-chip),
+.bi-shell .text-widget em,
+.bi-shell .text-widget .chart-canvas,
+.bi-shell .status-summary-grid em,
+.bi-shell .status-summary-grid span {
+color: var(--bi-muted-strong) !important;
+}
+.bi-shell .text-widget .text-widget-head {
+flex: 0 0 auto !important;
+min-height: 0 !important;
+margin: 0;
+align-items: flex-start !important;
+gap: 8px;
+}
+.bi-shell .text-widget .text-widget-title-wrap {
+min-width: 0 !important;
+flex: 1 1 auto !important;
+display: flex !important;
+align-items: center !important;
+gap: 8px;
+}
+.bi-shell .text-widget .text-widget-title-line {
+min-width: 0 !important;
+flex: 1 1 auto !important;
+max-width: 100% !important;
+display: flex !important;
+align-items: baseline !important;
+gap: 8px;
+}
+.bi-shell .text-widget .text-widget-head.compact .text-widget-title-line {
+flex-wrap: nowrap !important;
+}
+.bi-shell .text-widget .text-widget-head.stacked .text-widget-title-line {
+flex-direction: column !important;
+align-items: flex-start !important;
+gap: 2px;
+}
+.bi-shell .text-widget .text-widget-head.empty-meta .text-widget-title-wrap {
+min-height: 22px !important;
+}
+.bi-shell .text-widget .text-widget-head h3,
+.bi-shell .text-widget .text-widget-head p {
+min-width: 0 !important;
+margin: 0;
+overflow: hidden !important;
+text-overflow: ellipsis !important;
+white-space: nowrap !important;
+}
+.bi-shell .text-widget .text-widget-head h3 {
+flex: 0 1 auto !important;
+max-width: 100% !important;
+min-height: 19px !important;
+color: var(--bi-text) !important;
+font: 750 14px/1.35 var(--bi-font-sans) !important;
+}
+.bi-shell .text-widget .text-widget-head.compact h3 {
+flex: 0 0 auto !important;
+max-width: 100% !important;
+}
+.bi-shell .text-widget .text-widget-head p {
+flex: 0 1 auto !important;
+min-height: 17px !important;
+color: var(--bi-muted-strong) !important;
+font: 600 12px/1.4 var(--bi-font-sans) !important;
+}
+.bi-shell .text-widget .text-block {
+flex: 1 1 auto !important;
+min-height: 0 !important;
+margin-top: 8px;
+padding: 10px 11px;
+display: flex !important;
+flex-direction: column !important;
+gap: 4px;
+overflow: hidden !important;
+}
+.bi-shell .text-widget.empty-text-meta .text-block {
+margin-top: 6px;
+}
+.bi-shell .text-widget .text-block strong {
+flex: 0 0 auto !important;
+min-height: 18px !important;
+margin: 0 !important;
+line-height: 1.35 !important;
+}
+.bi-shell .text-widget .text-block span {
+min-height: 0 !important;
+margin: 0 !important;
+overflow: auto !important;
+}
+.bi-shell .table-preview-actions > button.semi-button,
+.bi-shell .table-preview-actions > .semi-button,
+.bi-shell .table-pagination > button.semi-button,
+.bi-shell .table-pagination > .semi-button,
+.bi-shell .talent-toolbar > button.semi-button,
+.bi-shell .talent-toolbar > .semi-button {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-surface) !important;
+background-image: none !important;
+color: var(--bi-accent-deep) !important;
+box-shadow: none !important;
+}
+.bi-shell .table-preview-actions > button.semi-button *,
+.bi-shell .table-preview-actions > .semi-button *,
+.bi-shell .table-pagination > button.semi-button *,
+.bi-shell .table-pagination > .semi-button *,
+.bi-shell .talent-toolbar > button.semi-button *,
+.bi-shell .talent-toolbar > .semi-button * {
+color: var(--bi-accent-deep) !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .table-preview-actions > button.semi-button:hover:not(:disabled),
+.bi-shell .table-preview-actions > .semi-button:hover:not(.semi-button-disabled),
+.bi-shell .table-pagination > button.semi-button:hover:not(:disabled),
+.bi-shell .table-pagination > .semi-button:hover:not(.semi-button-disabled),
+.bi-shell .talent-toolbar > button.semi-button:hover:not(:disabled),
+.bi-shell .talent-toolbar > .semi-button:hover:not(.semi-button-disabled) {
+border-color: var(--bi-accent) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.bi-shell .table-preview-actions > button.semi-button:disabled,
+.bi-shell .table-preview-actions > .semi-button.semi-button-disabled,
+.bi-shell .table-pagination > button.semi-button:disabled,
+.bi-shell .table-pagination > .semi-button.semi-button-disabled,
+.bi-shell .talent-toolbar > button.semi-button:disabled,
+.bi-shell .talent-toolbar > .semi-button.semi-button-disabled {
+border-color: var(--bi-border) !important;
+background: var(--bi-panel) !important;
+color: var(--bi-muted) !important;
+opacity: 1 !important;
+}
+.bi-shell .table-preview-actions > button.semi-button:disabled *,
+.bi-shell .table-preview-actions > .semi-button.semi-button-disabled *,
+.bi-shell .table-pagination > button.semi-button:disabled *,
+.bi-shell .table-pagination > .semi-button.semi-button-disabled *,
+.bi-shell .talent-toolbar > button.semi-button:disabled *,
+.bi-shell .talent-toolbar > .semi-button.semi-button-disabled * {
+color: var(--bi-muted) !important;
+}
+.bi-shell .table-preview-actions > .semi-button-primary.semi-button-light,
+.bi-shell .table-preview-actions > button.semi-button-primary.semi-button-light,
+.bi-shell .table-pagination > .semi-button-primary.semi-button-light,
+.bi-shell .table-pagination > button.semi-button-primary.semi-button-light,
+.bi-shell .talent-toolbar > .semi-button-primary.semi-button-light,
+.bi-shell .talent-toolbar > button.semi-button-primary.semi-button-light {
+border-color: var(--bi-accent-strong) !important;
+background: var(--bi-accent-strong) !important;
+color: var(--bi-on-accent) !important;
+}
+.bi-shell .table-preview-actions > .semi-button-primary.semi-button-light .semi-button-content,
+.bi-shell .table-preview-actions > .semi-button-primary.semi-button-light .semi-button-content *,
+.bi-shell .table-preview-actions > button.semi-button-primary.semi-button-light .semi-button-content,
+.bi-shell .table-preview-actions > button.semi-button-primary.semi-button-light .semi-button-content *,
+.bi-shell .table-pagination > .semi-button-primary.semi-button-light .semi-button-content,
+.bi-shell .table-pagination > .semi-button-primary.semi-button-light .semi-button-content *,
+.bi-shell .table-pagination > button.semi-button-primary.semi-button-light .semi-button-content,
+.bi-shell .table-pagination > button.semi-button-primary.semi-button-light .semi-button-content *,
+.bi-shell .talent-toolbar > .semi-button-primary.semi-button-light .semi-button-content,
+.bi-shell .talent-toolbar > .semi-button-primary.semi-button-light .semi-button-content *,
+.bi-shell .talent-toolbar > button.semi-button-primary.semi-button-light .semi-button-content,
+.bi-shell .talent-toolbar > button.semi-button-primary.semi-button-light .semi-button-content * {
+color: var(--bi-on-accent) !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .system-status-panel .status-hero em,
+.semi-sidesheet .system-status-panel .status-hero em {
+color: var(--bi-muted-strong) !important;
+}
+.bi-shell .source-workspace .table-preview-toolbar .table-preview-actions > button.semi-button.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled),
+.bi-shell .source-workspace .table-pagination > button.semi-button.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled),
+.semi-sidesheet .talent-panel .talent-toolbar > button.semi-button.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) {
+border-color: var(--bi-accent) !important;
+background: var(--bi-accent) !important;
+color: var(--bi-on-accent) !important;
+}
+.semi-sidesheet .talent-panel .talent-toolbar > button.semi-button.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) {
+border-color: var(--bi-accent-deep) !important;
+background: var(--bi-accent-deep) !important;
+}
+.bi-shell .source-workspace .table-preview-toolbar .table-preview-actions > button.semi-button.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) .semi-button-content,
+.bi-shell .source-workspace .table-preview-toolbar .table-preview-actions > button.semi-button.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) .semi-button-content *,
+.bi-shell .source-workspace .table-pagination > button.semi-button.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) .semi-button-content,
+.bi-shell .source-workspace .table-pagination > button.semi-button.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) .semi-button-content *,
+.semi-sidesheet .talent-panel .talent-toolbar > button.semi-button.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) .semi-button-content,
+.semi-sidesheet .talent-panel .talent-toolbar > button.semi-button.semi-button-primary.semi-button-light:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) .semi-button-content * {
+color: var(--bi-on-accent) !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .widget-card,
+.bi-shell .recommendation-card,
+.bi-shell .data-source-card,
+.bi-shell .connector-config-card {
+border-color: var(--bi-border-soft) !important;
+border-radius: var(--bi-radius-md) !important;
+background: var(--bi-surface) !important;
+box-shadow: none !important;
+}
+.bi-shell .widget-card:hover,
+.bi-shell .recommendation-card:hover,
+.bi-shell .data-source-card:hover,
+.bi-shell .connector-config-card:hover {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-surface) !important;
+box-shadow: none !important;
+}
+.bi-shell .widget-card.selected {
+border-color: var(--bi-accent) !important;
+box-shadow: 0 0 0 2px color-mix(in srgb, var(--bi-accent) 12%, transparent) !important;
+}
+.bi-shell .layout-widget-shell.agent-highlighted-widget .widget-card {
+border-color: var(--bi-accent) !important;
+box-shadow: 0 0 0 3px color-mix(in srgb, var(--bi-accent) 22%, transparent), 0 14px 30px color-mix(in srgb, var(--bi-shadow-color) 10%, transparent) !important;
+}
+.bi-shell .widget-head h3,
+.bi-shell .recommendation-card strong,
+.bi-shell .canvas-empty-state strong,
+.bi-shell .filter-empty strong,
+.bi-shell .field-config-empty strong,
+.bi-shell .relationship-empty strong,
+.bi-shell .recommendation-empty strong,
+.bi-shell .asset-empty strong,
+.bi-shell .inspector-empty strong {
+color: var(--bi-text) !important;
+font-family: var(--bi-font-sans) !important;
+}
+.bi-shell .widget-head h3 {
+font-size: 14px !important;
+line-height: 1.35 !important;
+font-weight: 700 !important;
+}
+.bi-shell .widget-head p,
+.bi-shell .recommendation-card em,
+.bi-shell .canvas-empty-state > span,
+.bi-shell .filter-empty,
+.bi-shell .field-config-empty,
+.bi-shell .relationship-empty,
+.bi-shell .recommendation-empty,
+.bi-shell .asset-empty,
+.bi-shell .inspector-empty,
+.bi-shell .view-filter-empty,
+.bi-shell .widget-filter-empty,
+.bi-shell .field-picker-empty {
+color: var(--bi-muted) !important;
+font-size: 12px !important;
+line-height: 1.5 !important;
+}
+.bi-shell .canvas-empty-state,
+.bi-shell .filter-empty,
+.bi-shell .field-config-empty,
+.bi-shell .relationship-empty,
+.bi-shell .recommendation-empty,
+.bi-shell .asset-empty,
+.bi-shell .inspector-empty,
+.bi-shell .view-filter-empty,
+.bi-shell .widget-filter-empty,
+.bi-shell .field-picker-empty,
+.bi-shell .import-empty-match {
+border-color: var(--bi-border) !important;
+border-radius: var(--bi-radius-md) !important;
+background: var(--bi-panel) !important;
+box-shadow: none !important;
+}
+.bi-shell .canvas-empty-state > svg,
+.bi-shell .filter-empty svg,
+.bi-shell .relationship-empty svg,
+.bi-shell .inspector-empty svg,
+.bi-shell .asset-empty svg {
+color: var(--bi-accent) !important;
+}
+.bi-shell .canvas-empty-recommendations button,
+.bi-shell .canvas-empty-quick-add button,
+.bi-shell .layer-item,
+.bi-shell .field-picker-options button,
+.bi-shell .option-grid button,
+.bi-shell .slicer-mode-grid button,
+.bi-shell .quick-date-buttons button,
+.bi-shell .filter-field-trigger {
+min-height: 34px !important;
+border-color: var(--bi-border-soft) !important;
+}
+.bi-shell .canvas-empty-recommendations button:hover,
+.bi-shell .canvas-empty-quick-add button:hover,
+.bi-shell .layer-item:hover,
+.bi-shell .layer-item.active,
+.bi-shell .field-picker-options button:hover,
+.bi-shell .field-picker-options button.active,
+.bi-shell .option-grid button:hover,
+.bi-shell .option-grid button.active,
+.bi-shell .slicer-mode-grid button:hover,
+.bi-shell .slicer-mode-grid button.active,
+.bi-shell .quick-date-buttons button:hover,
+.bi-shell .filter-field-trigger:hover {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+box-shadow: none !important;
+}
+.bi-shell .canvas-empty-recommendations button > span {
+border-radius: var(--bi-radius-sm) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.bi-shell .chart-mapping-row .drilldown-chip,
+.bi-shell .chart-mapping-row .linkage-chip,
+.bi-shell .metric-foot em,
+.bi-shell .field-picker-current,
+.bi-shell .filter-value-chips span {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.bi-shell .chart-canvas,
+.bi-shell .metric-widget strong {
+color: var(--bi-text) !important;
+}
+.bi-shell .full-table-wrap,
+.bi-shell .mini-table-wrap,
+.bi-shell .compact-table-wrap,
+.bi-shell .relationship-preview-table,
+.bi-shell .drilldown-table-wrap {
+border: 1px solid var(--bi-border-soft) !important;
+border-radius: var(--bi-radius-md) !important;
+background: var(--bi-surface) !important;
+box-shadow: none !important;
+overflow: auto !important;
+overscroll-behavior: contain !important;
+scrollbar-gutter: stable !important;
+}
+.bi-shell .source-workspace > .full-table-wrap {
+margin: 0 14px 14px !important;
+min-height: 260px !important;
+flex: 1 1 auto !important;
+}
+.bi-shell .mini-table,
+.bi-shell .full-table,
+.bi-shell .compact-table,
+.bi-shell .relationship-preview-table table {
+width: 100% !important;
+border-collapse: separate !important;
+border-spacing: 0 !important;
+color: var(--bi-text) !important;
+font-family: var(--bi-font-sans) !important;
+font-size: 12px !important;
+line-height: 1.45 !important;
+}
+.bi-shell .mini-table th,
+.bi-shell .mini-table td,
+.bi-shell .full-table th,
+.bi-shell .full-table td,
+.bi-shell .compact-table th,
+.bi-shell .compact-table td,
+.bi-shell .relationship-preview-table th,
+.bi-shell .relationship-preview-table td {
+height: 34px !important;
+min-height: 34px !important;
+padding: 7px 10px !important;
+border-right: 1px solid var(--bi-border-soft) !important;
+border-bottom: 1px solid var(--bi-border-soft) !important;
+color: var(--bi-text) !important;
+background: var(--bi-surface) !important;
+vertical-align: middle !important;
+overflow: hidden !important;
+text-overflow: ellipsis !important;
+white-space: nowrap !important;
+}
+.bi-shell .mini-table th:last-child,
+.bi-shell .mini-table td:last-child,
+.bi-shell .full-table th:last-child,
+.bi-shell .full-table td:last-child,
+.bi-shell .compact-table th:last-child,
+.bi-shell .compact-table td:last-child,
+.bi-shell .relationship-preview-table th:last-child,
+.bi-shell .relationship-preview-table td:last-child {
+border-right-color: transparent !important;
+}
+.bi-shell .mini-table thead th,
+.bi-shell .full-table thead th,
+.bi-shell .compact-table thead th,
+.bi-shell .relationship-preview-table thead th,
+.bi-shell .mini-table th,
+.bi-shell .full-table th,
+.bi-shell .compact-table th,
+.bi-shell .relationship-preview-table th {
+position: sticky !important;
+top: 0 !important;
+z-index: 2 !important;
+color: var(--bi-text) !important;
+background: var(--bi-panel) !important;
+font-size: 12px !important;
+font-weight: 700 !important;
+}
+.bi-shell .mini-table tbody tr:hover td,
+.bi-shell .full-table tbody tr:hover td,
+.bi-shell .compact-table tbody tr:hover td,
+.bi-shell .relationship-preview-table tbody tr:hover td {
+background: var(--bi-accent-soft) !important;
+}
+.bi-shell .table-sort-header,
+.bi-shell .drilldown-sort-button {
+line-height: 1.35 !important;
+}
+.bi-shell .table-sort-header span,
+.bi-shell .drilldown-sort-button span,
+.bi-shell .table-sort-header em,
+.bi-shell .drilldown-sort-button em {
+font-size: 12px !important;
+line-height: 1.35 !important;
+}
+.bi-shell .table-preview-toolbar {
+border-bottom-color: var(--bi-border-soft) !important;
+}
+.bi-shell .table-preview-toolbar span,
+.bi-shell .table-pagination,
+.bi-shell .table-pagination > span,
+.bi-shell .table-pagination > em {
+color: var(--bi-muted) !important;
+font-size: 12px !important;
+line-height: 1.45 !important;
+}
+.bi-shell .table-pagination .semi-button,
+.bi-shell .table-preview-actions .semi-button {
+min-height: 30px !important;
+height: 30px !important;
+border-radius: var(--bi-radius-sm) !important;
+align-items: center !important;
+justify-content: center !important;
+}
+.bi-shell .table-widget .chart-canvas {
+min-height: 0 !important;
+}
+.bi-shell .job-log-table {
+border: 1px solid var(--bi-border-soft) !important;
+border-radius: var(--bi-radius-md) !important;
+background: var(--bi-surface) !important;
+overflow: hidden !important;
+}
+.bi-shell .job-log-row {
+min-height: 38px !important;
+border-bottom-color: var(--bi-border-soft) !important;
+color: var(--bi-text) !important;
+font-size: 12px;
+}
+.bi-shell .job-log-row.head {
+color: var(--bi-text) !important;
+background: var(--bi-panel) !important;
+font-weight: 700;
+}
+.bi-shell .job-log-row:hover:not(.head) {
+background: var(--bi-accent-soft) !important;
+}
+.bi-shell .semi-input-wrapper,
+.bi-shell .semi-select,
+.bi-shell .filter-field-trigger,
+.bi-shell .filter-value-static,
+.semi-sidesheet .semi-input-wrapper,
+.semi-sidesheet .semi-select,
+.semi-sidesheet .filter-field-trigger,
+.semi-sidesheet .filter-value-static,
+.semi-modal .semi-input-wrapper,
+.semi-modal .semi-select,
+.semi-modal .filter-field-trigger,
+.semi-modal .filter-value-static {
+min-height: 34px !important;
+border: 1px solid var(--bi-border) !important;
+border-radius: var(--bi-radius-sm) !important;
+background: var(--bi-surface) !important;
+color: var(--bi-text) !important;
+box-shadow: none !important;
+}
+.bi-shell .semi-input-wrapper,
+.bi-shell .semi-select,
+.semi-sidesheet .semi-input-wrapper,
+.semi-sidesheet .semi-select,
+.semi-modal .semi-input-wrapper,
+.semi-modal .semi-select {
+display: inline-flex !important;
+align-items: center !important;
+}
+.bi-shell .semi-input,
+.bi-shell .semi-input-textarea,
+.bi-shell .semi-select-selection,
+.bi-shell .semi-select-selection-text,
+.semi-sidesheet .semi-input,
+.semi-sidesheet .semi-input-textarea,
+.semi-sidesheet .semi-select-selection,
+.semi-sidesheet .semi-select-selection-text,
+.semi-modal .semi-input,
+.semi-modal .semi-input-textarea,
+.semi-modal .semi-select-selection,
+.semi-modal .semi-select-selection-text {
+min-height: 0 !important;
+color: var(--bi-text) !important;
+font: 500 13px/1.35 var(--bi-font-sans) !important;
+}
+.bi-shell .semi-select-selection,
+.semi-sidesheet .semi-select-selection,
+.semi-modal .semi-select-selection {
+align-items: center !important;
+}
+.bi-shell .semi-input-prefix,
+.bi-shell .semi-input-suffix,
+.bi-shell .semi-select-prefix,
+.bi-shell .semi-select-suffix,
+.bi-shell .semi-select-arrow,
+.semi-sidesheet .semi-input-prefix,
+.semi-sidesheet .semi-input-suffix,
+.semi-sidesheet .semi-select-prefix,
+.semi-sidesheet .semi-select-suffix,
+.semi-sidesheet .semi-select-arrow,
+.semi-modal .semi-input-prefix,
+.semi-modal .semi-input-suffix,
+.semi-modal .semi-select-prefix,
+.semi-modal .semi-select-suffix,
+.semi-modal .semi-select-arrow {
+min-height: 32px !important;
+display: inline-flex !important;
+align-items: center !important;
+color: var(--bi-muted) !important;
+}
+.bi-shell .semi-input::placeholder,
+.bi-shell .semi-input-textarea::placeholder,
+.bi-shell input::placeholder,
+.bi-shell textarea::placeholder,
+.semi-sidesheet .semi-input::placeholder,
+.semi-sidesheet .semi-input-textarea::placeholder,
+.semi-sidesheet input::placeholder,
+.semi-sidesheet textarea::placeholder,
+.semi-modal .semi-input::placeholder,
+.semi-modal .semi-input-textarea::placeholder,
+.semi-modal input::placeholder,
+.semi-modal textarea::placeholder {
+color: var(--bi-muted) !important;
+opacity: 1 !important;
+}
+.bi-shell .semi-input-wrapper:hover:not(.semi-input-wrapper-disabled),
+.bi-shell .semi-select:hover:not(.semi-select-disabled),
+.bi-shell .filter-field-trigger:hover,
+.semi-sidesheet .semi-input-wrapper:hover:not(.semi-input-wrapper-disabled),
+.semi-sidesheet .semi-select:hover:not(.semi-select-disabled),
+.semi-sidesheet .filter-field-trigger:hover,
+.semi-modal .semi-input-wrapper:hover:not(.semi-input-wrapper-disabled),
+.semi-modal .semi-select:hover:not(.semi-select-disabled),
+.semi-modal .filter-field-trigger:hover {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-surface) !important;
+}
+.bi-shell .semi-input-wrapper-focus,
+.bi-shell .semi-select-focus,
+.bi-shell .filter-field-trigger:focus-visible,
+.bi-shell .filter-field-trigger:focus-within,
+.semi-sidesheet .semi-input-wrapper-focus,
+.semi-sidesheet .semi-select-focus,
+.semi-sidesheet .filter-field-trigger:focus-visible,
+.semi-sidesheet .filter-field-trigger:focus-within,
+.semi-modal .semi-input-wrapper-focus,
+.semi-modal .semi-select-focus,
+.semi-modal .filter-field-trigger:focus-visible,
+.semi-modal .filter-field-trigger:focus-within {
+border-color: var(--bi-accent) !important;
+box-shadow: 0 0 0 3px color-mix(in srgb, var(--bi-accent) 16%, transparent) !important;
+}
+.bi-shell .semi-input-wrapper-disabled,
+.bi-shell .semi-select-disabled,
+.semi-sidesheet .semi-input-wrapper-disabled,
+.semi-sidesheet .semi-select-disabled,
+.semi-modal .semi-input-wrapper-disabled,
+.semi-modal .semi-select-disabled {
+border-color: var(--bi-border-soft) !important;
+background: var(--bi-panel) !important;
+color: var(--bi-muted) !important;
+cursor: not-allowed !important;
+}
+.bi-shell .filter-range-editor {
+min-height: 34px !important;
+align-items: center !important;
+}
+.bi-shell .filter-range-editor input,
+.bi-shell .slicer-range input,
+.bi-shell .text-content-editor,
+.semi-sidesheet input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.semi-sidesheet textarea:not(.config-code-textarea),
+.semi-sidesheet select,
+.semi-modal input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.semi-modal textarea:not(.config-code-textarea),
+.semi-modal select {
+min-height: 34px !important;
+border: 1px solid var(--bi-border) !important;
+border-radius: var(--bi-radius-sm) !important;
+background: var(--bi-surface) !important;
+color: var(--bi-text) !important;
+font: 500 13px/1.45 var(--bi-font-sans) !important;
+box-shadow: none !important;
+}
+.bi-shell .filter-range-editor input:hover,
+.bi-shell .slicer-range input:hover,
+.bi-shell .text-content-editor:hover,
+.semi-sidesheet input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):hover,
+.semi-sidesheet textarea:not(.config-code-textarea):hover,
+.semi-sidesheet select:hover,
+.semi-modal input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):hover,
+.semi-modal textarea:not(.config-code-textarea):hover,
+.semi-modal select:hover {
+border-color: var(--bi-accent-border) !important;
+}
+.bi-shell .filter-range-editor input:focus,
+.bi-shell .slicer-range input:focus,
+.bi-shell .text-content-editor:focus,
+.semi-sidesheet input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,
+.semi-sidesheet textarea:not(.config-code-textarea):focus,
+.semi-sidesheet select:focus,
+.semi-modal input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,
+.semi-modal textarea:not(.config-code-textarea):focus,
+.semi-modal select:focus {
+outline: none !important;
+border-color: var(--bi-accent) !important;
+box-shadow: 0 0 0 3px color-mix(in srgb, var(--bi-accent) 16%, transparent) !important;
+}
+.bi-shell .text-content-editor,
+.semi-sidesheet textarea:not(.config-code-textarea),
+.semi-modal textarea:not(.config-code-textarea) {
+min-height: 96px !important;
+padding: 9px 10px !important;
+resize: vertical !important;
+}
+.semi-select-option {
+min-height: 32px !important;
+margin: 0 !important;
+padding: 6px 10px !important;
+border-radius: var(--bi-radius-sm) !important;
+color: var(--bi-text) !important;
+font: 500 13px/1.35 var(--bi-font-sans) !important;
+}
+.app-modal-backdrop {
+padding: 18px !important;
+background: color-mix(in srgb, var(--bi-shadow-color) 34%, transparent) !important;
+}
+.app-modal,
+.semi-modal-content {
+border: 1px solid var(--bi-border) !important;
+border-radius: var(--bi-radius-lg) !important;
+background: var(--bi-surface) !important;
+box-shadow: 0 18px 42px color-mix(in srgb, var(--bi-shadow-color) 18%, transparent) !important;
+overflow: hidden !important;
+}
+.app-modal-head,
+.semi-modal-header {
+min-height: 58px !important;
+padding: 14px 16px !important;
+display: flex !important;
+align-items: center !important;
+border-bottom: 1px solid var(--bi-border-soft) !important;
+background: var(--bi-surface) !important;
+}
+.app-modal-head strong,
+.semi-modal-title {
+color: var(--bi-text) !important;
+font: 700 16px/1.35 var(--bi-font-sans) !important;
+}
+.app-modal-head span,
+.app-modal-meta span,
+.app-modal-meta em,
+.app-modal-field > span,
+.semi-modal-body,
+.semi-sidesheet-body {
+color: var(--bi-muted) !important;
+font: 500 12px/1.5 var(--bi-font-sans) !important;
+}
+.app-modal-body,
+.semi-modal-body {
+padding: 16px !important;
+gap: 12px !important;
+overflow-x: hidden !important;
+}
+.app-modal-actions,
+.semi-modal-footer,
+.semi-sidesheet-footer {
+min-height: 58px !important;
+padding: 12px 16px !important;
+display: flex !important;
+align-items: center !important;
+justify-content: flex-end !important;
+flex-wrap: wrap !important;
+gap: 8px !important;
+border-top: 1px solid var(--bi-border-soft) !important;
+background: var(--bi-surface) !important;
+}
+.app-modal-actions .semi-button,
+.semi-modal-footer .semi-button,
+.semi-sidesheet-footer .semi-button {
+min-height: 32px !important;
+height: 32px !important;
+border-radius: var(--bi-radius-sm) !important;
+align-items: center !important;
+justify-content: center !important;
+}
+.app-modal-meta,
+.app-modal-warning,
+.sheet-banner,
+.douyin-qr-stage,
+.upload-box {
+border-radius: var(--bi-radius-md) !important;
+box-shadow: none !important;
+}
+.app-modal-meta {
+border-color: var(--bi-border-soft) !important;
+background: var(--bi-panel) !important;
+}
+.app-modal-warning,
+.sheet-banner.compact-warning {
+border-color: var(--bi-warning-border) !important;
+background: var(--bi-warning-soft) !important;
+color: var(--bi-warning) !important;
+}
+.app-modal-meta.danger {
+border-color: var(--bi-danger-border) !important;
+background: var(--bi-danger-soft) !important;
+}
+.semi-sidesheet-content {
+border-left: 1px solid var(--bi-border) !important;
+background: var(--bi-surface) !important;
+box-shadow: -16px 0 36px color-mix(in srgb, var(--bi-shadow-color) 12%, transparent) !important;
+}
+.semi-sidesheet-header {
+min-height: 58px !important;
+padding: 14px 18px !important;
+border-bottom: 1px solid var(--bi-border-soft) !important;
+background: var(--bi-surface) !important;
+}
+.semi-sidesheet-title {
+color: var(--bi-text) !important;
+font: 700 16px/1.35 var(--bi-font-sans) !important;
+}
+.semi-sidesheet-body {
+padding: 16px 18px !important;
+overflow-x: hidden !important;
+}
+.semi-sidesheet-close,
+.semi-sidesheet .semi-sidesheet-close,
+.app-modal-head .semi-button,
+.app-modal-head button {
+width: var(--bi-icon-button-sm) !important;
+min-width: var(--bi-icon-button-sm) !important;
+height: var(--bi-icon-button-sm) !important;
+min-height: var(--bi-icon-button-sm) !important;
+border-color: transparent !important;
+border-radius: var(--bi-radius-sm) !important;
+background: transparent !important;
+color: var(--bi-muted) !important;
+box-shadow: none !important;
+}
+.semi-sidesheet-close:hover,
+.semi-sidesheet .semi-sidesheet-close:hover,
+.app-modal-head .semi-button:hover,
+.app-modal-head button:hover {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.upload-box {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-surface) !important;
+color: var(--bi-text) !important;
+}
+@container bi-viewport (max-width: 640px) {
+.app-modal,
+.app-modal.compact,
+.app-modal.douyin-auth-modal,
+.semi-sidesheet-content {
+width: calc(var(--bi-viewport-width) - 24px) !important;
+max-width: calc(var(--bi-viewport-width) - 24px) !important;
+}
+.douyin-bridge-form-grid {
+grid-template-columns: minmax(0, 1fr);
+}
+.douyin-bridge-form-grid .semi-button {
+width: 100%;
+}
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions,
+.bi-shell .asset-panel .asset-list .asset-item:hover .asset-item-actions,
+.bi-shell .asset-panel .asset-list .asset-item.active .asset-item-actions {
+background: transparent !important;
+box-shadow: none !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions button,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions .semi-button,
+.bi-shell .asset-panel .asset-list .asset-item:hover .asset-item-actions button,
+.bi-shell .asset-panel .asset-list .asset-item:hover .asset-item-actions .semi-button,
+.bi-shell .asset-panel .asset-list .asset-item.active .asset-item-actions button,
+.bi-shell .asset-panel .asset-list .asset-item.active .asset-item-actions .semi-button,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions button:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions .semi-button:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions button:active,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions .semi-button:active {
+width: 28px !important;
+min-width: 28px !important;
+height: 28px !important;
+min-height: 28px !important;
+padding: 0 !important;
+border: 1px solid transparent !important;
+border-radius: var(--bi-radius-sm) !important;
+background: transparent !important;
+background-image: none !important;
+box-shadow: none !important;
+transform: none !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions button:not(.danger):not(.semi-button-danger),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions .semi-button:not(.semi-button-danger) {
+color: var(--bi-muted) !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions button:not(.danger):not(.semi-button-danger):is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions .semi-button:not(.semi-button-danger):is(:hover, :focus-visible) {
+color: var(--bi-accent-deep) !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions button.danger,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions button.semi-button-danger,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions .semi-button-danger,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions button.danger:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions button.semi-button-danger:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions .semi-button-danger:is(:hover, :focus-visible) {
+color: var(--bi-danger) !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions button:focus-visible,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions .semi-button:focus-visible {
+outline: 2px solid var(--bi-accent-border) !important;
+outline-offset: 1px !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions button::before,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions button::after,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions .semi-button::before,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions .semi-button::after {
+background: transparent !important;
+background-image: none !important;
+box-shadow: none !important;
+}
+.bi-shell .semi-tag,
+.semi-modal .semi-tag,
+.semi-sidesheet .semi-tag {
+min-height: 22px !important;
+height: 22px !important;
+padding: 0 8px !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: center !important;
+gap: 4px !important;
+border: 1px solid var(--bi-accent-border) !important;
+border-radius: 999px !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+box-shadow: none !important;
+font: 650 12px/1 var(--bi-font-sans) !important;
+letter-spacing: 0 !important;
+white-space: nowrap !important;
+}
+.bi-shell .semi-tag *,
+.semi-modal .semi-tag *,
+.semi-sidesheet .semi-tag *,
+.bi-shell .semi-tag svg,
+.semi-modal .semi-tag svg,
+.semi-sidesheet .semi-tag svg {
+color: currentColor !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .semi-tag-green,
+.bi-shell .semi-tag-light-green,
+.semi-modal .semi-tag-green,
+.semi-modal .semi-tag-light-green,
+.semi-sidesheet .semi-tag-green,
+.semi-sidesheet .semi-tag-light-green {
+border-color: var(--bi-success-border) !important;
+background: var(--bi-success-soft) !important;
+color: var(--bi-success) !important;
+}
+.bi-shell .semi-tag-orange,
+.bi-shell .semi-tag-yellow,
+.bi-shell .semi-tag-light-orange,
+.bi-shell .semi-tag-light-yellow,
+.semi-modal .semi-tag-orange,
+.semi-modal .semi-tag-yellow,
+.semi-modal .semi-tag-light-orange,
+.semi-modal .semi-tag-light-yellow,
+.semi-sidesheet .semi-tag-orange,
+.semi-sidesheet .semi-tag-yellow,
+.semi-sidesheet .semi-tag-light-orange,
+.semi-sidesheet .semi-tag-light-yellow {
+border-color: var(--bi-warning-border) !important;
+background: var(--bi-warning-soft) !important;
+color: var(--bi-warning) !important;
+}
+.bi-shell .semi-tag-red,
+.bi-shell .semi-tag-light-red,
+.semi-modal .semi-tag-red,
+.semi-modal .semi-tag-light-red,
+.semi-sidesheet .semi-tag-red,
+.semi-sidesheet .semi-tag-light-red {
+border-color: var(--bi-danger-border) !important;
+background: var(--bi-danger-soft) !important;
+color: var(--bi-danger) !important;
+}
+.bi-shell .semi-tag-purple,
+.bi-shell .semi-tag-light-purple,
+.bi-shell .semi-tag-blue,
+.bi-shell .semi-tag-light-blue,
+.bi-shell .semi-tag-grey,
+.bi-shell .semi-tag-light-grey,
+.semi-modal .semi-tag-purple,
+.semi-modal .semi-tag-light-purple,
+.semi-modal .semi-tag-blue,
+.semi-modal .semi-tag-light-blue,
+.semi-modal .semi-tag-grey,
+.semi-modal .semi-tag-light-grey,
+.semi-sidesheet .semi-tag-purple,
+.semi-sidesheet .semi-tag-light-purple,
+.semi-sidesheet .semi-tag-blue,
+.semi-sidesheet .semi-tag-light-blue,
+.semi-sidesheet .semi-tag-grey,
+.semi-sidesheet .semi-tag-light-grey {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.semi-tooltip,
+.semi-tooltip-wrapper,
+.semi-popover,
+.semi-popover-wrapper,
+.semi-dropdown,
+.semi-dropdown-wrapper,
+.semi-select-dropdown,
+.semi-datepicker,
+.semi-datepicker-panel {
+font-family: var(--bi-font-sans) !important;
+}
+.semi-popover,
+.semi-dropdown,
+.semi-select-dropdown,
+.semi-datepicker,
+.semi-datepicker-panel {
+border: 1px solid var(--bi-border) !important;
+border-radius: var(--bi-radius-md) !important;
+background: var(--bi-surface) !important;
+box-shadow: 0 12px 26px color-mix(in srgb, var(--bi-shadow-color) 12%, transparent) !important;
+overflow: hidden !important;
+}
+.semi-tooltip {
+border-radius: var(--bi-radius-sm) !important;
+background: var(--bi-text) !important;
+color: var(--bi-on-accent) !important;
+box-shadow: 0 8px 18px color-mix(in srgb, var(--bi-shadow-color) 16%, transparent) !important;
+font: 600 12px/1.4 var(--bi-font-sans) !important;
+}
+.semi-dropdown-menu,
+.semi-dropdown-menu-item,
+.semi-dropdown-item {
+color: var(--bi-text) !important;
+font: 600 13px/1.35 var(--bi-font-sans) !important;
+}
+.semi-dropdown-menu {
+padding: 4px !important;
+}
+.semi-dropdown-menu-item,
+.semi-dropdown-item {
+min-height: 32px !important;
+margin: 2px 0 !important;
+padding: 0 10px !important;
+display: flex !important;
+align-items: center !important;
+gap: 8px !important;
+border-radius: var(--bi-radius-sm) !important;
+background: transparent !important;
+}
+.semi-dropdown-menu-item:hover,
+.semi-dropdown-menu-item-active,
+.semi-dropdown-item:hover,
+.semi-dropdown-item-active {
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.semi-datepicker input,
+.semi-datepicker .semi-input,
+.semi-datepicker .semi-input-wrapper {
+font: 600 13px/1.4 var(--bi-font-sans) !important;
+}
+.semi-datepicker-day,
+.semi-datepicker-month,
+.semi-datepicker-year {
+border-radius: var(--bi-radius-sm) !important;
+color: var(--bi-text) !important;
+}
+.semi-datepicker-day:hover,
+.semi-datepicker-month:hover,
+.semi-datepicker-year:hover {
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.semi-datepicker-day-selected,
+.semi-datepicker-month-selected,
+.semi-datepicker-year-selected {
+background: var(--bi-accent) !important;
+color: var(--bi-on-accent) !important;
+}
+.bi-shell input[type="checkbox"],
+.bi-shell input[type="radio"],
+.semi-modal input[type="checkbox"],
+.semi-modal input[type="radio"],
+.semi-sidesheet input[type="checkbox"],
+.semi-sidesheet input[type="radio"] {
+width: 16px !important;
+height: 16px !important;
+min-width: 16px !important;
+margin: 0 6px 0 0 !important;
+accent-color: var(--bi-accent) !important;
+vertical-align: -3px !important;
+}
+.bi-shell label:has(input[type="checkbox"]),
+.bi-shell label:has(input[type="radio"]),
+.semi-modal label:has(input[type="checkbox"]),
+.semi-modal label:has(input[type="radio"]),
+.semi-sidesheet label:has(input[type="checkbox"]),
+.semi-sidesheet label:has(input[type="radio"]) {
+min-height: 28px !important;
+display: inline-flex !important;
+align-items: center !important;
+gap: 2px !important;
+color: var(--bi-text) !important;
+font: 600 13px/1.4 var(--bi-font-sans) !important;
+}
+.bi-shell input[type="checkbox"]:focus-visible,
+.bi-shell input[type="radio"]:focus-visible,
+.semi-modal input[type="checkbox"]:focus-visible,
+.semi-modal input[type="radio"]:focus-visible,
+.semi-sidesheet input[type="checkbox"]:focus-visible,
+.semi-sidesheet input[type="radio"]:focus-visible {
+outline: 3px solid color-mix(in srgb, var(--bi-accent) 18%, transparent) !important;
+outline-offset: 2px !important;
+}
+.bi-shell .bi-topbar,
+.bi-shell .workspace-toolbar,
+.bi-shell .asset-header,
+.bi-shell .table-preview-toolbar,
+.bi-shell .field-config-toolbar,
+.bi-shell .drilldown-tools,
+.bi-shell .job-log-filters {
+font-family: var(--bi-font-sans) !important;
+}
+.bi-shell .bi-topbar {
+min-height: 60px !important;
+padding: 10px 16px !important;
+display: flex !important;
+align-items: center !important;
+justify-content: space-between !important;
+gap: 12px !important;
+border-bottom: 1px solid var(--bi-border-soft);
+box-shadow: none;
+}
+.bi-shell .topbar-kicker,
+.bi-shell .asset-header span,
+.bi-shell .toolbar-title span,
+.bi-shell .inspector-label {
+color: var(--bi-muted) !important;
+font: 650 12px/1.35 var(--bi-font-sans) !important;
+letter-spacing: 0 !important;
+text-transform: none !important;
+}
+.bi-shell .topbar-kicker {
+display: inline-flex !important;
+align-items: center !important;
+gap: 6px;
+min-height: 18px !important;
+}
+.bi-shell .topbar-kicker i {
+color: var(--bi-faint) !important;
+font-style: normal !important;
+}
+.bi-shell .bi-topbar strong,
+.bi-shell .asset-header strong,
+.bi-shell .toolbar-title h1,
+.bi-shell .table-preview-toolbar strong {
+margin: 0 !important;
+color: var(--bi-text) !important;
+font-family: var(--bi-font-sans) !important;
+font-weight: 750 !important;
+letter-spacing: 0 !important;
+}
+.bi-shell .bi-topbar strong {
+margin-top: 2px !important;
+font-size: 18px !important;
+line-height: 1.25 !important;
+}
+.bi-shell .toolbar-title h1 {
+font-size: 18px !important;
+line-height: 1.3 !important;
+}
+.bi-shell .asset-header strong,
+.bi-shell .table-preview-toolbar strong {
+font-size: 15px !important;
+line-height: 1.35 !important;
+}
+.bi-shell .topbar-actions,
+.bi-shell .toolbar-actions,
+.bi-shell .table-preview-actions,
+.bi-shell .field-config-toolbar,
+.bi-shell .job-log-actions,
+.bi-shell .canvas-empty-actions {
+display: flex !important;
+align-items: center !important;
+flex-wrap: wrap !important;
+gap: 8px !important;
+}
+.bi-shell .topbar-actions {
+justify-content: flex-end !important;
+}
+.bi-shell .topbar-actions .semi-button,
+.bi-shell .toolbar-actions .semi-button,
+.bi-shell .table-preview-actions .semi-button,
+.bi-shell .field-config-toolbar .semi-button,
+.bi-shell .job-log-actions .semi-button,
+.bi-shell .canvas-empty-actions .semi-button,
+.bi-shell .toolbar-action-button {
+min-height: 32px !important;
+height: 32px !important;
+padding: 0 11px !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: center !important;
+gap: 6px !important;
+border-radius: var(--bi-radius-sm) !important;
+border-color: var(--bi-border) !important;
+background: var(--bi-surface) !important;
+color: var(--bi-text) !important;
+box-shadow: none !important;
+font: 700 12.5px/1 var(--bi-font-sans) !important;
+letter-spacing: 0 !important;
+transform: none !important;
+}
+.bi-shell .topbar-actions .semi-button *,
+.bi-shell .toolbar-actions .semi-button *,
+.bi-shell .table-preview-actions .semi-button *,
+.bi-shell .field-config-toolbar .semi-button *,
+.bi-shell .job-log-actions .semi-button *,
+.bi-shell .canvas-empty-actions .semi-button *,
+.bi-shell .toolbar-action-button * {
+color: currentColor !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .topbar-actions .semi-button:hover,
+.bi-shell .toolbar-actions .semi-button:hover,
+.bi-shell .table-preview-actions .semi-button:hover,
+.bi-shell .field-config-toolbar .semi-button:hover,
+.bi-shell .job-log-actions .semi-button:hover,
+.bi-shell .canvas-empty-actions .semi-button:hover,
+.bi-shell .toolbar-action-button:hover {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+box-shadow: none !important;
+}
+.bi-shell .topbar-actions .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.bi-shell .toolbar-actions .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.bi-shell .table-preview-actions .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.bi-shell .field-config-toolbar .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.bi-shell .canvas-empty-actions .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.bi-shell .toolbar-action-button.primary:not(:disabled) {
+border-color: var(--bi-accent) !important;
+background: var(--bi-accent) !important;
+color: var(--bi-on-accent) !important;
+}
+.bi-shell .topbar-actions .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):hover,
+.bi-shell .toolbar-actions .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):hover,
+.bi-shell .table-preview-actions .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):hover,
+.bi-shell .field-config-toolbar .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):hover,
+.bi-shell .canvas-empty-actions .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):hover,
+.bi-shell .toolbar-action-button.primary:not(:disabled):hover {
+border-color: var(--bi-accent-strong) !important;
+background: var(--bi-accent-strong) !important;
+color: var(--bi-on-accent) !important;
+}
+.bi-shell .toolbar-action-button:has(svg):not(:has(span)),
+.bi-shell .topbar-actions .semi-button-icon-only,
+.bi-shell .toolbar-actions .semi-button-icon-only,
+.bi-shell .table-preview-actions .semi-button-icon-only {
+width: var(--bi-icon-button) !important;
+min-width: var(--bi-icon-button) !important;
+padding: 0 !important;
+}
+.bi-shell .rail-button {
+width: 48px !important;
+min-height: 52px !important;
+padding: 6px 4px !important;
+display: grid !important;
+place-items: center !important;
+align-content: center !important;
+gap: 3px !important;
+border: 1px solid transparent !important;
+border-radius: var(--bi-radius-md) !important;
+box-shadow: none !important;
+}
+.bi-shell .rail-button svg {
+width: 18px !important;
+height: 18px !important;
+}
+.bi-shell .rail-button span {
+color: currentColor !important;
+font: 650 11px/1.2 var(--bi-font-sans) !important;
+}
+.bi-shell .rail-button:hover,
+.bi-shell .rail-button.active {
+border-color: var(--bi-accent-border) !important;
+}
+.bi-shell .inspector-tabs {
+min-height: 38px !important;
+display: flex !important;
+align-items: center !important;
+gap: 4px !important;
+padding: 4px !important;
+border-bottom: 1px solid var(--bi-border-soft);
+background: var(--bi-surface) !important;
+}
+.bi-shell .inspector-tabs button {
+min-height: 30px !important;
+height: 30px !important;
+padding: 0 10px !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: center !important;
+gap: 5px !important;
+border: 1px solid transparent !important;
+border-radius: var(--bi-radius-sm) !important;
+background: transparent !important;
+color: var(--bi-muted) !important;
+box-shadow: none !important;
+font: 700 12.5px/1 var(--bi-font-sans) !important;
+}
+.bi-shell .inspector-tabs button:hover,
+.bi-shell .inspector-tabs button.active,
+.bi-shell .inspector-tabs .active {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+box-shadow: none !important;
+}
+.bi-shell .mini-table thead th,
+.bi-shell .full-table thead th,
+.bi-shell .compact-table thead th,
+.bi-shell .relationship-preview-table thead th {
+height: 36px !important;
+color: var(--bi-text) !important;
+background: var(--bi-panel) !important;
+font: 750 12px/1.35 var(--bi-font-sans) !important;
+}
+.bi-shell .table-sort-header,
+.bi-shell .drilldown-sort-button {
+width: 100% !important;
+min-height: 24px !important;
+padding: 0 !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: flex-start !important;
+gap: 5px !important;
+border: 0 !important;
+border-radius: var(--bi-radius-sm) !important;
+background: transparent !important;
+color: inherit !important;
+box-shadow: none !important;
+font: inherit !important;
+text-align: left !important;
+}
+.bi-shell .table-sort-header:hover,
+.bi-shell .table-sort-header.active,
+.bi-shell .drilldown-sort-button:hover,
+.bi-shell .drilldown-sort-button.active {
+background: transparent !important;
+color: var(--bi-accent-deep) !important;
+}
+.bi-shell .table-sort-header em,
+.bi-shell .drilldown-sort-button em {
+margin-left: auto !important;
+color: currentColor !important;
+font-style: normal !important;
+font-weight: 800 !important;
+}
+@container bi-viewport (max-width: 760px) {
+.bi-shell .bi-topbar {
+align-items: stretch !important;
+flex-direction: column !important;
+}
+.bi-shell .topbar-actions {
+justify-content: flex-start !important;
+overflow: visible !important;
+flex-wrap: wrap !important;
+padding-bottom: 2px;
+}
+.bi-shell .topbar-actions .semi-button,
+.bi-shell .toolbar-actions .semi-button,
+.bi-shell .toolbar-action-button {
+flex: 0 0 auto !important;
+}
+}
+.bi-shell .component-palette button,
+.bi-shell .recommendation-card,
+.bi-shell .layer-item,
+.bi-shell .field-picker-options button,
+.bi-shell .option-grid button,
+.bi-shell .slicer-mode-grid button,
+.bi-shell .import-match-list button,
+.bi-shell .conflict-rule-list button,
+.bi-shell .import-mode-grid button,
+.bi-shell .quick-date-buttons button,
+.bi-shell .filter-strip > button,
+.bi-shell .filter-pill,
+.bi-shell .filter-impact-pill,
+.bi-shell .canvas-tools button,
+.bi-shell .canvas-empty-recommendations button,
+.bi-shell .canvas-empty-quick-add button,
+.bi-shell .inspector-notice button,
+.bi-shell .config-row button {
+border: 1px solid var(--bi-border-soft) !important;
+border-radius: var(--bi-radius-sm) !important;
+background: var(--bi-surface) !important;
+color: var(--bi-text) !important;
+box-shadow: none !important;
+font-family: var(--bi-font-sans) !important;
+letter-spacing: 0 !important;
+transform: none !important;
+}
+.bi-shell .quick-date-buttons button,
+.bi-shell .filter-strip > button,
+.bi-shell .filter-pill,
+.bi-shell .filter-impact-pill,
+.bi-shell .canvas-tools button,
+.bi-shell .inspector-notice button,
+.bi-shell .config-row button {
+min-height: 32px !important;
+height: 32px !important;
+padding: 0 10px !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: center !important;
+gap: 6px !important;
+font-size: 12.5px !important;
+font-weight: 700 !important;
+line-height: 1 !important;
+}
+.bi-shell .component-palette button,
+.bi-shell .recommendation-card,
+.bi-shell .layer-item,
+.bi-shell .field-picker-options button,
+.bi-shell .option-grid button,
+.bi-shell .slicer-mode-grid button,
+.bi-shell .import-match-list button,
+.bi-shell .conflict-rule-list button,
+.bi-shell .import-mode-grid button,
+.bi-shell .canvas-empty-recommendations button,
+.bi-shell .canvas-empty-quick-add button {
+font-size: 12.5px !important;
+font-weight: 650 !important;
+}
+.bi-shell .component-palette button:hover,
+.bi-shell .component-palette button.active,
+.bi-shell .recommendation-card:hover,
+.bi-shell .layer-item:hover,
+.bi-shell .layer-item.active,
+.bi-shell .field-picker-options button:hover,
+.bi-shell .field-picker-options button.active,
+.bi-shell .option-grid button:hover,
+.bi-shell .option-grid button.active,
+.bi-shell .slicer-mode-grid button:hover,
+.bi-shell .slicer-mode-grid button.active,
+.bi-shell .import-match-list button:hover:not(:disabled),
+.bi-shell .import-match-list button.active,
+.bi-shell .conflict-rule-list button:hover:not(:disabled),
+.bi-shell .conflict-rule-list button.active,
+.bi-shell .import-mode-grid button:hover:not(:disabled),
+.bi-shell .import-mode-grid button.active,
+.bi-shell .quick-date-buttons button:hover:not(:disabled),
+.bi-shell .filter-strip > button:hover,
+.bi-shell .filter-pill:hover,
+.bi-shell .filter-impact-pill:hover,
+.bi-shell .canvas-tools button:hover,
+.bi-shell .canvas-empty-recommendations button:hover,
+.bi-shell .canvas-empty-quick-add button:hover,
+.bi-shell .inspector-notice button:hover,
+.bi-shell .config-row button:hover {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+box-shadow: none !important;
+}
+.bi-shell .component-palette button:focus-visible,
+.bi-shell .recommendation-card:focus-visible,
+.bi-shell .layer-item:focus-visible,
+.bi-shell .field-picker-options button:focus-visible,
+.bi-shell .option-grid button:focus-visible,
+.bi-shell .slicer-mode-grid button:focus-visible,
+.bi-shell .import-match-list button:focus-visible,
+.bi-shell .conflict-rule-list button:focus-visible,
+.bi-shell .import-mode-grid button:focus-visible,
+.bi-shell .quick-date-buttons button:focus-visible,
+.bi-shell .filter-strip > button:focus-visible,
+.bi-shell .filter-pill:focus-visible,
+.bi-shell .filter-impact-pill:focus-visible,
+.bi-shell .canvas-tools button:focus-visible,
+.bi-shell .canvas-empty-recommendations button:focus-visible,
+.bi-shell .canvas-empty-quick-add button:focus-visible,
+.bi-shell .inspector-notice button:focus-visible,
+.bi-shell .config-row button:focus-visible {
+outline: 3px solid color-mix(in srgb, var(--bi-accent) 18%, transparent) !important;
+outline-offset: 2px !important;
+}
+.bi-shell .component-palette button *,
+.bi-shell .recommendation-card *,
+.bi-shell .layer-item *,
+.bi-shell .field-picker-options button *,
+.bi-shell .option-grid button *,
+.bi-shell .slicer-mode-grid button *,
+.bi-shell .import-match-list button *,
+.bi-shell .conflict-rule-list button *,
+.bi-shell .import-mode-grid button *,
+.bi-shell .quick-date-buttons button *,
+.bi-shell .filter-strip > button *,
+.bi-shell .filter-pill *,
+.bi-shell .filter-impact-pill *,
+.bi-shell .canvas-tools button *,
+.bi-shell .canvas-empty-recommendations button *,
+.bi-shell .canvas-empty-quick-add button *,
+.bi-shell .inspector-notice button *,
+.bi-shell .config-row button * {
+color: currentColor !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .component-palette button em,
+.bi-shell .recommendation-card em,
+.bi-shell .canvas-empty-recommendations button em,
+.bi-shell .import-match-list button span,
+.bi-shell .conflict-rule-list button span,
+.bi-shell .import-mode-grid button span,
+.bi-shell .field-picker-options button em {
+font-weight: 600 !important;
+}
+.bi-shell .component-palette button:hover em,
+.bi-shell .recommendation-card:hover em,
+.bi-shell .canvas-empty-recommendations button:hover em,
+.bi-shell .import-match-list button:hover span,
+.bi-shell .conflict-rule-list button:hover span,
+.bi-shell .import-mode-grid button:hover span,
+.bi-shell .field-picker-options button:hover em {
+color: var(--bi-accent-deep) !important;
+}
+.bi-shell .filter-pill.warning,
+.bi-shell .filter-impact-pill.warning,
+.bi-shell .app-modal-warning,
+.bi-shell .filter-rule-warning,
+.bi-shell .import-warning,
+.bi-shell .sheet-banner.compact-warning,
+.bi-shell .inspector-notice.warning {
+border-color: var(--bi-warning-border) !important;
+background: var(--bi-warning-soft) !important;
+color: var(--bi-warning) !important;
+}
+.bi-shell .sheet-banner,
+.bi-shell .import-retry-banner,
+.bi-shell .analysis-template-hint,
+.bi-shell .filter-invalid-banner,
+.bi-shell .inspector-notice,
+.bi-shell .recommendation-source,
+.bi-shell .import-rule-preview-actions,
+.bi-shell .status-hero,
+.bi-shell .status-section,
+.bi-shell .status-note-list div,
+.bi-shell .status-table-list div {
+border-radius: var(--bi-radius-md) !important;
+box-shadow: none !important;
+font-family: var(--bi-font-sans) !important;
+}
+.bi-shell .sheet-banner,
+.bi-shell .import-retry-banner,
+.bi-shell .analysis-template-hint,
+.bi-shell .inspector-notice,
+.bi-shell .recommendation-source,
+.bi-shell .import-rule-preview-actions {
+border-color: var(--bi-border-soft) !important;
+background: var(--bi-panel) !important;
+color: var(--bi-muted) !important;
+}
+.bi-shell .filter-invalid-banner {
+border-color: var(--bi-warning-border) !important;
+background: var(--bi-warning-soft) !important;
+color: var(--bi-warning) !important;
+}
+.bi-shell .import-warning.danger,
+.bi-shell .app-modal-meta.danger,
+.bi-shell .status-hero.danger,
+.bi-shell .status-table-list div.danger,
+.bi-shell .status-note-list div.danger {
+border-color: var(--bi-danger-border) !important;
+background: var(--bi-danger-soft) !important;
+color: var(--bi-danger) !important;
+}
+.bi-shell .widget-card {
+border-radius: var(--bi-radius-md) !important;
+box-shadow: none !important;
+font-family: var(--bi-font-sans) !important;
+}
+.bi-shell .widget-card:hover {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-surface) !important;
+box-shadow: none !important;
+}
+
+.bi-shell .canvas-frame.preview-mode > :is(.filter-strip, .canvas-statusbar) {
+  border-width: 0 0 1px !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.bi-shell .canvas-frame.preview-mode > .canvas-statusbar { border-bottom: 0 !important; }
+.bi-shell .canvas-frame.preview-mode .text-widget .text-block {
+border: 0 !important;
+background: var(--bi-panel) !important;
+}
+.bi-shell .widget-head {
+min-height: 36px !important;
+align-items: flex-start !important;
+gap: 10px;
+}
+.bi-shell .widget-head h3 {
+margin: 0 !important;
+color: var(--bi-text) !important;
+font: 750 14px/1.35 var(--bi-font-sans) !important;
+letter-spacing: 0 !important;
+}
+.bi-shell .widget-head p {
+margin: 3px 0 0 !important;
+color: var(--bi-muted) !important;
+font: 500 12px/1.45 var(--bi-font-sans) !important;
+}
+.bi-shell .metric-widget strong {
+margin-top: 16px !important;
+color: var(--bi-text) !important;
+font-family: var(--bi-font-number) !important;
+font-size: clamp(24px, calc(var(--bi-viewport-width) * .048), 34px) !important;
+font-weight: 780 !important;
+line-height: 1.08 !important;
+letter-spacing: 0 !important;
+font-variant-numeric: tabular-nums !important;
+}
+.bi-shell .status-summary-grid strong,
+.bi-shell .relationship-metrics strong {
+font-family: var(--bi-font-number) !important;
+font-variant-numeric: tabular-nums !important;
+}
+.bi-shell .metric-foot {
+margin-top: auto;
+min-height: 28px !important;
+display: flex !important;
+align-items: center !important;
+justify-content: space-between !important;
+gap: 8px;
+color: var(--bi-muted) !important;
+font: 600 12px/1.4 var(--bi-font-sans) !important;
+}
+.bi-shell .metric-foot em,
+.bi-shell .chart-mapping-row span,
+.bi-shell .save-state-pill,
+.bi-shell .canvas-statusbar span {
+min-height: 22px !important;
+padding: 0 8px !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: center !important;
+gap: 4px !important;
+border: 1px solid var(--bi-border-soft) !important;
+border-radius: 999px !important;
+background: var(--bi-panel) !important;
+color: var(--bi-muted) !important;
+font: 650 11.5px/1 var(--bi-font-sans) !important;
+font-style: normal !important;
+white-space: nowrap !important;
+}
+.bi-shell .metric-foot em,
+.bi-shell .chart-mapping-row .linkage-chip,
+.bi-shell .chart-mapping-row .drilldown-chip {
+border-color: var(--bi-accent-border) !important;
+background: var(--bi-accent-soft) !important;
+color: var(--bi-accent-deep) !important;
+}
+.bi-shell .save-state-pill.dirty,
+.bi-shell .canvas-statusbar .save-state-pill.dirty {
+border-color: var(--bi-warning-border) !important;
+background: var(--bi-warning-soft) !important;
+color: color-mix(in srgb, var(--bi-warning) 76%, var(--bi-text)) !important;
+}
+.bi-shell .metric-foot em {
+min-height: 28px !important;
+padding: 0 10px !important;
+border-radius: 7px !important;
+}
+.bi-shell .chart-mapping-row {
+min-height: 26px !important;
+margin-top: 8px;
+gap: 6px;
+}
+.bi-shell .chart-canvas {
+min-height: 184px !important;
+padding: 2px 0 0;
+border-radius: var(--bi-radius-sm);
+background: var(--bi-surface);
+overflow: hidden !important;
+}
+.bi-shell .chart-canvas.interactive:hover {
+background: var(--bi-surface);
+}
+.bi-shell .chart-canvas:focus-visible {
+outline: none !important;
+box-shadow: inset 0 0 0 3px var(--bi-accent), 0 0 0 3px var(--bi-accent-soft);
+}
+.bi-shell .canvas-statusbar {
+min-height: 36px !important;
+margin: 12px auto 0;
+padding: 7px 10px;
+display: flex !important;
+align-items: center !important;
+flex-wrap: wrap !important;
+gap: 8px;
+border: 1px solid var(--bi-border);
+border-radius: var(--bi-radius-md);
+box-shadow: none;
+}
+.bi-shell .missing-source-widget {
+border-color: var(--bi-danger-border);
+background: var(--bi-danger-soft);
+}
+.bi-shell .missing-source-state {
+border: 1px solid var(--bi-danger-border);
+border-radius: var(--bi-radius-md);
+background: var(--bi-danger-soft);
+color: var(--bi-danger) !important;
+box-shadow: none;
+}
+.bi-shell .missing-source-state strong {
+color: var(--bi-danger) !important;
+font: 750 14px/1.4 var(--bi-font-sans) !important;
+}
+.bi-shell .missing-source-state span,
+.bi-shell .missing-source-state em {
+color: var(--bi-danger) !important;
+font: 600 12px/1.5 var(--bi-font-sans) !important;
+}
+.bi-shell .widget-configuration-issue {
+margin-top: 12px;
+padding: 12px;
+display: grid;
+gap: 7px;
+border: 1px solid var(--bi-danger-border);
+border-radius: var(--bi-radius-md);
+background: var(--bi-danger-soft);
+box-shadow: none;
+}
+.bi-shell .widget-configuration-issue.inspector {
+margin: 0 0 12px;
+}
+.bi-shell .widget-configuration-issue-title {
+display: flex;
+align-items: center;
+flex-wrap: wrap;
+gap: 6px;
+color: var(--bi-danger) !important;
+}
+.bi-shell .widget-configuration-issue-title svg {
+flex: 0 0 auto;
+color: currentColor !important;
+fill: currentColor !important;
+}
+.bi-shell .widget-configuration-issue-title span {
+padding: 2px 6px;
+border: 1px solid var(--bi-danger-border);
+border-radius: var(--bi-radius-sm);
+background: var(--bi-surface);
+color: var(--bi-danger) !important;
+font: 750 11px/1.3 var(--bi-font-sans) !important;
+}
+.bi-shell .widget-configuration-issue-title strong {
+color: var(--bi-danger) !important;
+font: 750 13px/1.4 var(--bi-font-sans) !important;
+}
+.bi-shell .widget-configuration-issue p,
+.bi-shell .widget-configuration-issue em {
+margin: 0;
+color: color-mix(in srgb, var(--bi-danger) 78%, var(--bi-text)) !important;
+font: 600 12px/1.55 var(--bi-font-sans) !important;
+}
+.bi-shell .widget-configuration-issue em {
+padding-top: 7px;
+border-top: 1px solid var(--bi-danger-border);
+font-style: normal;
+}
+.bi-shell,
+#app-dialog-root,
+.semi-modal,
+.semi-sidesheet,
+.semi-popover,
+.semi-dropdown,
+.semi-select-dropdown,
+.semi-datepicker {
+scrollbar-color: var(--bi-accent-border) transparent !important;
+scrollbar-width: thin !important;
+}
+.bi-shell *::-webkit-scrollbar,
+#app-dialog-root *::-webkit-scrollbar,
+.semi-modal *::-webkit-scrollbar,
+.semi-sidesheet *::-webkit-scrollbar,
+.semi-popover *::-webkit-scrollbar,
+.semi-dropdown *::-webkit-scrollbar,
+.semi-select-dropdown *::-webkit-scrollbar,
+.semi-datepicker *::-webkit-scrollbar {
+width: 8px !important;
+height: 8px !important;
+}
+.bi-shell *::-webkit-scrollbar-track,
+#app-dialog-root *::-webkit-scrollbar-track,
+.semi-modal *::-webkit-scrollbar-track,
+.semi-sidesheet *::-webkit-scrollbar-track,
+.semi-popover *::-webkit-scrollbar-track,
+.semi-dropdown *::-webkit-scrollbar-track,
+.semi-select-dropdown *::-webkit-scrollbar-track,
+.semi-datepicker *::-webkit-scrollbar-track {
+background: transparent !important;
+}
+.bi-shell *::-webkit-scrollbar-thumb,
+#app-dialog-root *::-webkit-scrollbar-thumb,
+.semi-modal *::-webkit-scrollbar-thumb,
+.semi-sidesheet *::-webkit-scrollbar-thumb,
+.semi-popover *::-webkit-scrollbar-thumb,
+.semi-dropdown *::-webkit-scrollbar-thumb,
+.semi-select-dropdown *::-webkit-scrollbar-thumb,
+.semi-datepicker *::-webkit-scrollbar-thumb {
+border: 2px solid transparent !important;
+border-radius: 999px !important;
+background: var(--bi-accent-border) !important;
+background-clip: padding-box !important;
+}
+.bi-shell *::-webkit-scrollbar-thumb:hover,
+#app-dialog-root *::-webkit-scrollbar-thumb:hover,
+.semi-modal *::-webkit-scrollbar-thumb:hover,
+.semi-sidesheet *::-webkit-scrollbar-thumb:hover,
+.semi-popover *::-webkit-scrollbar-thumb:hover,
+.semi-dropdown *::-webkit-scrollbar-thumb:hover,
+.semi-select-dropdown *::-webkit-scrollbar-thumb:hover,
+.semi-datepicker *::-webkit-scrollbar-thumb:hover {
+background: var(--bi-accent-border) !important;
+background-clip: padding-box !important;
+}
+.workspace-access-recovery { padding: 24px; }
+.workspace-access-card {
+width: min(520px, 100%); padding: 24px; display: grid; gap: 16px; border: 1px solid var(--bi-border);
+border-radius: var(--bi-radius-lg); background: var(--bi-surface); box-shadow: var(--bi-shadow-lg); text-align: left;
+}
+.workspace-access-card > svg { color: var(--bi-primary); font-size: 28px; }
+.workspace-access-card h1 { margin: 4px 0 8px; }
+.workspace-access-card p, .workspace-access-list button span { margin: 0; color: var(--bi-muted); }
+.workspace-access-card form, .workspace-access-list { display: grid; gap: 8px; }
+.workspace-access-list button { padding: 12px; display: grid; gap: 3px; border: 1px solid var(--bi-border); border-radius: var(--bi-radius-md); background: var(--bi-surface-soft); color: var(--bi-text); text-align: left; }
+.workspace-access-list button.active { border-color: var(--bi-primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--bi-primary) 18%, transparent); }
+.bi-shell .loading-screen {
+min-height: var(--bi-viewport-height) !important;
+display: grid !important;
+place-items: center !important;
+align-content: center !important;
+gap: 12px;
+color: var(--bi-muted) !important;
+background: var(--bi-bg);
+font: 650 13px/1.45 var(--bi-font-sans) !important;
+}
+.bi-shell .dashboard-grid .react-grid-item.react-draggable-dragging,
+.bi-shell .dashboard-grid .react-grid-item.resizing {
+z-index: 8 !important;
+transition: none !important;
+}
+.bi-shell .dashboard-grid .react-grid-item.react-draggable-dragging .widget-card,
+.bi-shell .dashboard-grid .react-grid-item.resizing .widget-card {
+border-color: var(--bi-accent) !important;
+box-shadow: 0 0 0 2px color-mix(in srgb, var(--bi-accent) 14%, transparent) !important;
+}
+.bi-shell .dashboard-grid .react-grid-placeholder {
+border: 1px dashed var(--bi-accent) !important;
+border-radius: var(--bi-radius-md) !important;
+background: color-mix(in srgb, var(--bi-accent) 10%, transparent) !important;
+opacity: 1 !important;
+}
+.bi-shell .react-resizable-handle {
+width: 18px !important;
+height: 18px !important;
+right: 5px !important;
+bottom: 5px !important;
+padding: 0 3px 3px 0;
+opacity: 0 !important;
+border-radius: var(--bi-radius-sm) !important;
+background: color-mix(in srgb, var(--bi-surface) 92%, transparent) !important;
+border: 1px solid var(--bi-accent-border) !important;
+box-shadow: none !important;
+transition: opacity 140ms ease, background-color 140ms ease !important;
+}
+.bi-shell .react-resizable-handle::after {
+right: 4px !important;
+bottom: 4px !important;
+width: 7px !important;
+height: 7px !important;
+border-right: 2px solid var(--bi-accent-deep) !important;
+border-bottom: 2px solid var(--bi-accent-deep) !important;
+}
+.bi-shell .editable:hover .react-resizable-handle,
+.bi-shell .selected .react-resizable-handle,
+.bi-shell .react-grid-item:hover .react-resizable-handle,
+.bi-shell .react-grid-item.resizing .react-resizable-handle {
+opacity: 1 !important;
+}
+.bi-shell .react-resizable-handle:hover {
+background: var(--bi-accent-soft) !important;
+}
+.bi-shell .semi-button-disabled,
+.bi-shell .semi-button:disabled,
+.bi-shell button:disabled,
+.semi-modal .semi-button-disabled,
+.semi-modal .semi-button:disabled,
+.semi-modal button:disabled,
+.semi-sidesheet .semi-button-disabled,
+.semi-sidesheet .semi-button:disabled,
+.semi-sidesheet button:disabled {
+opacity: 1 !important;
+border-color: var(--bi-border-soft) !important;
+background: var(--bi-panel) !important;
+color: var(--bi-muted) !important;
+box-shadow: none !important;
+cursor: not-allowed !important;
+transform: none !important;
+}
+.bi-shell .semi-button-disabled *,
+.bi-shell .semi-button:disabled *,
+.bi-shell button:disabled *,
+.semi-modal .semi-button-disabled *,
+.semi-modal .semi-button:disabled *,
+.semi-modal button:disabled *,
+.semi-sidesheet .semi-button-disabled *,
+.semi-sidesheet .semi-button:disabled *,
+.semi-sidesheet button:disabled * {
+color: currentColor !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell :focus-visible,
+.semi-modal :focus-visible,
+.semi-sidesheet :focus-visible {
+outline-color: color-mix(in srgb, var(--bi-accent) 34%, transparent) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+.bi-shell *,
+.semi-modal *,
+.semi-sidesheet * {
+scroll-behavior: auto !important;
+}
+.relationship-model-canvas .react-flow__edge-path,
+.relationship-model-canvas .react-flow__node,
+.dashboard-grid .react-grid-item {
+transition: none !important;
+animation: none !important;
+}
+}
+.bi-shell .asset-item span,
+.bi-shell .asset-empty span,
+.bi-shell .sheet-banner,
+.bi-shell .job-asset span,
+.bi-shell .recommendation-card em,
+.bi-shell .component-palette button em,
+.bi-shell .canvas-empty-recommendations button em,
+.bi-shell .field-picker-options button em,
+.bi-shell .import-match-list button span,
+.bi-shell .conflict-rule-list button span,
+.bi-shell .import-mode-grid button span {
+color: var(--bi-muted-strong) !important;
+}
+.bi-shell .semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.bi-shell .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled),
+.bi-shell .toolbar-action-button.primary:not(:disabled) {
+color: var(--bi-on-accent) !important;
+}
+.bi-shell .semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) *,
+.bi-shell .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) *,
+.bi-shell .toolbar-action-button.primary:not(:disabled) *,
+.bi-shell .semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) svg,
+.bi-shell .semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) svg,
+.bi-shell .toolbar-action-button.primary:not(:disabled) svg {
+color: var(--bi-on-accent) !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .field-block > span,
+.bi-shell .relationship-card-head span,
+.bi-shell .relationship-list-head span,
+.bi-shell .connector-item span,
+.bi-shell .relationship-empty span,
+.bi-shell .relationship-preview-head span,
+.bi-shell .relationship-metrics article > span,
+.bi-shell .table-preview-toolbar > div > span,
+.bi-shell .table-preview-toolbar > div > em,
+.bi-shell .drilldown-tools > span,
+.bi-shell .job-asset span {
+color: var(--bi-muted-strong) !important;
+}
+.bi-shell .table-preview-actions > .semi-button:not(.semi-button-disabled):not(.semi-button-danger),
+.bi-shell .table-pagination > .semi-button:last-child:not(.semi-button-disabled),
+.bi-shell .connector-workspace .toolbar-actions > .semi-button:nth-child(n+3):not(.semi-button-disabled):not(.semi-button-danger),
+.bi-shell .talent-toolbar > .semi-button-primary:not(.semi-button-disabled),
+.bi-shell .talent-savebar > .semi-button-solid:not(.semi-button-disabled),
+.bi-shell .relationship-result > .semi-button:not(.semi-button-disabled) {
+border-color: var(--bi-accent) !important;
+background: var(--bi-accent) !important;
+color: var(--bi-on-accent) !important;
+}
+.bi-shell .table-preview-actions > .semi-button:not(.semi-button-disabled):not(.semi-button-danger) *,
+.bi-shell .table-pagination > .semi-button:last-child:not(.semi-button-disabled) *,
+.bi-shell .connector-workspace .toolbar-actions > .semi-button:nth-child(n+3):not(.semi-button-disabled):not(.semi-button-danger) *,
+.bi-shell .talent-toolbar > .semi-button-primary:not(.semi-button-disabled) *,
+.bi-shell .talent-savebar > .semi-button-solid:not(.semi-button-disabled) *,
+.bi-shell .relationship-result > .semi-button:not(.semi-button-disabled) * {
+color: var(--bi-on-accent) !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-primary,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-solid,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-light,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-borderless,
+.bi-shell .asset-panel .asset-list .asset-item:hover .asset-item-actions > button,
+.bi-shell .asset-panel .asset-list .asset-item:hover .asset-item-actions > .semi-button,
+.bi-shell .asset-panel .asset-list .asset-item.active .asset-item-actions > button,
+.bi-shell .asset-panel .asset-list .asset-item.active .asset-item-actions > .semi-button,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button:active,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button:active {
+width: 28px !important;
+min-width: 28px !important;
+height: 28px !important;
+min-height: 28px !important;
+padding: 0 !important;
+display: inline-flex !important;
+align-items: center !important;
+justify-content: center !important;
+border: 1px solid transparent !important;
+border-radius: var(--bi-radius-sm) !important;
+background: transparent !important;
+background-image: none !important;
+box-shadow: none !important;
+transform: none !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button:not(.danger):not(.semi-button-danger),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button:not(.semi-button-danger) {
+color: var(--bi-muted) !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button:not(.danger):not(.semi-button-danger):is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button:not(.semi-button-danger):is(:hover, :focus-visible) {
+color: var(--bi-accent-deep) !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button.danger,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button.semi-button-danger,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-danger,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button.danger:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button.semi-button-danger:is(:hover, :focus-visible),
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button-danger:is(:hover, :focus-visible) {
+color: var(--bi-danger) !important;
+}
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button *,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button *,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > button svg,
+.bi-shell .asset-panel .asset-list .asset-item .asset-item-actions > .semi-button svg {
+color: currentColor !important;
+fill: none !important;
+stroke: currentColor !important;
+}
+.bi-shell .semi-button-primary:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled),
+.bi-shell button.semi-button-primary:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled),
+.bi-shell .semi-button-primary.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled),
+.bi-shell button.semi-button-primary.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled),
+.bi-shell .semi-button-solid:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled),
+.bi-shell button.semi-button-solid:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) {
+border-color: var(--bi-accent-strong) !important;
+background: var(--bi-accent-strong) !important;
+background-image: none !important;
+color: var(--bi-on-accent) !important;
+box-shadow: none !important;
+transform: none !important;
+transition:
+background-color 160ms ease,
+border-color 160ms ease,
+color 160ms ease !important;
+}
+.bi-shell .semi-button-primary:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):is(:hover, :focus-visible),
+.bi-shell button.semi-button-primary:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):is(:hover, :focus-visible),
+.bi-shell .semi-button-primary.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):is(:hover, :focus-visible),
+.bi-shell button.semi-button-primary.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):is(:hover, :focus-visible),
+.bi-shell .semi-button-solid:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):is(:hover, :focus-visible),
+.bi-shell button.semi-button-solid:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):is(:hover, :focus-visible) {
+border-color: var(--bi-accent-deep) !important;
+background: var(--bi-accent-deep) !important;
+background-image: none !important;
+color: var(--bi-on-accent) !important;
+box-shadow: none !important;
+transform: none !important;
+}
+.bi-shell .semi-button-primary:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):active,
+.bi-shell button.semi-button-primary:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):active,
+.bi-shell .semi-button-primary.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):active,
+.bi-shell button.semi-button-primary.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):active,
+.bi-shell .semi-button-solid:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):active,
+.bi-shell button.semi-button-solid:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):active {
+border-color: var(--bi-accent-deep) !important;
+background: var(--bi-accent-deep) !important;
+box-shadow: none !important;
+transform: none !important;
+}
+.bi-shell .semi-button-primary:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) *,
+.bi-shell button.semi-button-primary:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) *,
+.bi-shell .semi-button-primary.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) *,
+.bi-shell button.semi-button-primary.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) *,
+.bi-shell .semi-button-solid:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) *,
+.bi-shell button.semi-button-solid:not(.semi-button-light):not(.semi-button-borderless):not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled) * {
+color: var(--bi-on-accent) !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}

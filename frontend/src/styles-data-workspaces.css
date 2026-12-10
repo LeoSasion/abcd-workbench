@@ -1,0 +1,468 @@
+.data-workspace-header {
+  flex: 0 0 auto;
+  min-height: 66px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--bi-border-soft);
+  background: var(--bi-surface);
+}
+
+.data-workspace-header .toolbar-title {
+  min-width: 0;
+}
+
+.data-workspace-header .toolbar-title p {
+  max-width: 70ch;
+  margin: 3px 0 0;
+  color: var(--bi-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.data-workspace-header .toolbar-actions {
+  align-items: center;
+}
+
+.bi-shell .relationship-page-header .relationship-talent-toggle:not(.semi-button-disabled) {
+  border-color: var(--bi-accent-border) !important;
+  background: var(--bi-surface) !important;
+  color: var(--bi-text) !important;
+}
+
+.bi-shell .relationship-page-header .relationship-talent-toggle:not(.semi-button-disabled) * {
+  color: currentColor !important;
+}
+
+.bi-shell .relationship-page-header .relationship-talent-toggle:not(.semi-button-disabled):hover {
+  border-color: var(--bi-accent) !important;
+  background: var(--bi-accent-soft) !important;
+  color: var(--bi-accent-deep) !important;
+}
+
+.data-summary-strip {
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 58px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(112px, 0.7fr)) minmax(240px, 1.6fr);
+  margin: 10px 16px 0;
+  overflow: hidden;
+  border: 1px solid var(--bi-border);
+  border-radius: 8px;
+  background: var(--bi-surface);
+}
+
+.data-summary-strip > div {
+  min-width: 0;
+  padding: 8px 12px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  gap: 2px 8px;
+  border-right: 1px solid var(--bi-border-soft);
+}
+
+.data-summary-strip > div:last-child {
+  border-right: 0;
+}
+
+.data-summary-strip span,
+.data-summary-strip em {
+  color: var(--bi-muted);
+  font-size: 11.5px;
+  font-style: normal;
+  line-height: 1.35;
+}
+
+.data-summary-strip strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--bi-text);
+  font-size: 17px;
+  font-weight: 750;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.data-summary-strip > div > span {
+  grid-column: 1 / -1;
+}
+
+.data-summary-strip > div.success strong {
+  color: var(--bi-success);
+}
+
+.data-summary-strip > div.warning strong {
+  color: var(--bi-warning-strong);
+}
+
+.data-summary-strip > div.danger {
+  background: var(--bi-danger-soft);
+}
+
+.data-summary-strip > div.danger strong {
+  color: var(--bi-danger);
+}
+
+
+/* Jobs: compact status, scannable rows, evidence on demand. */
+.jobs-workspace {
+  height: 100%;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: var(--bi-bg);
+}
+
+.job-summary-strip {
+  grid-template-columns: repeat(4, minmax(110px, 0.65fr)) minmax(260px, 1.7fr);
+}
+
+.data-summary-strip > .job-latest-context {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.job-latest-context strong,
+.job-latest-context em {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-log-filters {
+  flex: 0 0 auto;
+  margin: 10px 16px 8px;
+  padding: 8px 10px;
+}
+
+.job-log-table {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0 16px 16px;
+  display: block;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--bi-surface);
+}
+
+.bi-shell .job-log-row,
+.bi-shell .job-log-row.head {
+  min-height: 66px;
+  grid-template-columns: 132px minmax(210px, 1.25fr) minmax(112px, 0.58fr) minmax(92px, 0.45fr) minmax(190px, 0.9fr) 190px !important;
+  align-items: center;
+  gap: 0 12px !important;
+  padding: 8px 10px;
+}
+
+.job-log-row.head {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  min-height: 38px;
+  background: var(--bi-panel);
+}
+
+.job-log-row.failed {
+  background: var(--bi-danger-soft);
+}
+
+.job-log-row > span > em {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bi-shell .job-log-actions {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px !important;
+  flex-wrap: nowrap !important;
+}
+
+.bi-shell .job-log-actions .semi-button {
+  width: auto;
+  min-width: 0;
+}
+
+.job-log-detail {
+  padding: 10px 12px 12px 154px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  border-bottom: 1px solid var(--bi-border-soft);
+  background: var(--bi-panel);
+}
+
+.job-log-detail > div {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--bi-border-soft);
+  border-radius: 7px;
+  background: var(--bi-surface);
+}
+
+.job-log-detail > div > span,
+.job-log-detail > div > strong {
+  display: block;
+}
+
+.job-log-detail > div > span {
+  color: var(--bi-muted);
+  font-size: 11px;
+}
+
+.job-log-detail > div > strong {
+  margin-top: 4px;
+  color: var(--bi-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.job-log-detail > div > strong.warning {
+  color: var(--bi-warning-strong);
+}
+
+.job-log-detail > div.danger {
+  border-color: var(--bi-danger-border);
+  background: var(--bi-danger-soft);
+}
+
+.job-log-detail .job-followup-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.job-log-detail .job-followup-actions > div {
+  display: flex;
+  gap: 6px;
+}
+
+/* Relationships: canvas is primary; technical evidence is progressive. */
+.connector-workspace {
+  min-height: 0;
+  background: var(--bi-bg);
+}
+
+.connector-workspace > .relationship-map-card {
+  flex: 0 0 auto;
+  margin: 10px 12px 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.relationship-map-head {
+  min-height: 48px;
+  margin: 0;
+  padding: 8px 10px 8px 12px;
+  border-bottom: 1px solid var(--bi-border-soft);
+}
+
+.relationship-graph {
+  min-height: clamp(320px, calc(var(--bi-viewport-height) * .42), 420px);
+}
+
+.relationship-edge-detail {
+  max-height: clamp(320px, calc(var(--bi-viewport-height) * .42), 420px);
+  overflow-x: hidden;
+}
+
+.relationship-scope-summary span,
+.relationship-composite-mappings p,
+.relationship-edge-usage span,
+.relationship-edge-usage em,
+.relationship-edge-usage .semi-button-content {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.relationship-edge-usage .semi-button { box-sizing: border-box; min-width: 0; max-width: 100%; }
+
+.relationship-technical-disclosure {
+  margin-top: 6px;
+  padding: 5px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid var(--bi-border-soft);
+}
+
+.relationship-technical-disclosure strong,
+.relationship-technical-disclosure span {
+  display: block;
+}
+
+.relationship-technical-disclosure strong {
+  color: var(--bi-text);
+  font-size: 12px;
+}
+
+.relationship-technical-disclosure span {
+  margin-top: 2px;
+  color: var(--bi-muted);
+  font-size: 11px;
+}
+
+.relationship-technical-detail {
+  padding-top: 2px;
+}
+
+.data-summary-strip.relationship-trial-summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.data-summary-strip.relationship-trial-summary > div:last-child {
+  grid-column: auto;
+  border-top: 0;
+}
+
+@container bi-viewport (max-width: 900px) {
+  .relationship-trial-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .relationship-trial-head > div:last-child {
+    justify-content: space-between;
+  }
+
+  .data-summary-strip.relationship-trial-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .data-summary-strip.relationship-trial-summary > div:last-child {
+    border-top: 1px solid var(--bi-border-soft);
+  }
+}
+
+@container bi-viewport (max-width: 1200px) {
+  .data-summary-strip {
+    grid-template-columns: repeat(4, minmax(100px, 1fr));
+  }
+
+  .data-summary-strip > div:last-child {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--bi-border-soft);
+  }
+
+  .job-log-filters {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .job-log-filters > div:first-child,
+  .job-log-filters > .semi-input-wrapper {
+    grid-column: 1 / -1;
+  }
+
+  .bi-shell .job-log-row,
+  .bi-shell .job-log-row.head {
+    grid-template-columns: 122px minmax(180px, 1fr) 108px 86px minmax(160px, 0.8fr) 178px !important;
+    gap: 0 8px !important;
+  }
+
+  .job-log-detail {
+    padding-left: 132px;
+  }
+
+  .relationship-edge-detail {
+    max-height: none;
+  }
+}
+
+@container bi-viewport (max-width: 1000px) {
+  .data-workspace-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .data-workspace-header .toolbar-actions {
+    justify-content: flex-start;
+  }
+}
+
+@container bi-viewport (max-width: 1100px) {
+  .jobs-workspace {
+    overflow: auto;
+  }
+
+  .job-log-table {
+    flex: 0 0 auto;
+    min-height: 420px;
+    overflow: visible;
+  }
+
+  .job-log-row.head {
+    display: none;
+  }
+
+  .bi-shell .job-log-row:not(.head) {
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr) auto !important;
+    grid-template-areas:
+      "file status"
+      "time actions"
+      "mode change";
+    align-items: center;
+    gap: 7px 12px;
+    padding: 10px;
+  }
+
+  .job-log-row > span:nth-child(1) { grid-area: time !important; }
+  .job-log-row > span:nth-child(2) { grid-area: file !important; }
+  .job-log-row > span:nth-child(3) { grid-area: mode !important; }
+  .job-log-row > span:nth-child(4) { grid-area: status !important; }
+  .job-log-row > span:nth-child(5) { grid-area: change !important; }
+  .job-log-row > span:nth-child(6) { grid-area: actions !important; }
+
+  .job-log-detail {
+    padding: 10px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container bi-viewport (max-width: 700px) {
+  .import-entry-tabs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .data-summary-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .data-summary-strip > div:nth-child(even) {
+    border-right: 0;
+  }
+
+  .data-summary-strip > .job-latest-context {
+    grid-column: 1 / -1;
+  }
+
+  .job-log-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .job-log-filters > .job-status-filter-control,
+  .job-log-filters > .job-table-filter-control,
+  .job-log-filters > .semi-input-wrapper,
+  .job-log-filters > .semi-button {
+    width: 100%;
+    grid-column: 1 / -1;
+  }
+
+  .job-log-detail .job-followup-actions {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .job-log-detail .job-followup-actions > div {
+    flex-wrap: wrap;
+  }
+}

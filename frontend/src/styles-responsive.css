@@ -1,0 +1,83 @@
+
+@container bi-viewport (max-width: 1180px) {
+.bi-topbar { align-items: flex-start; }
+.topbar-actions .bi-info-tag { display: none; }
+.workspace-toolbar { align-items: flex-start; }
+.workspace-toolbar .toolbar-actions { flex-wrap: wrap; justify-content: flex-end; }
+.job-log-row.head { display: none !important; }
+.bi-shell .job-log-row:not(.head) {
+grid-template-columns: 108px minmax(150px, 1fr) 92px minmax(210px, 1.25fr) 104px !important;
+}
+.job-log-row:not(.head) > span:nth-child(4) { grid-column: 3; grid-row: 2; }
+.job-log-row:not(.head) > span:nth-child(5) { grid-column: 4; grid-row: 1 / span 2; }
+.job-log-row:not(.head) > span:nth-child(6) { grid-column: 5; grid-row: 1 / span 2; }
+}
+
+@container bi-viewport (max-width: 900px) {
+.bi-topbar { min-height: auto; flex-direction: column; gap: 8px; }
+.topbar-actions { width: 100%; display: flex; flex-wrap: wrap; }
+.workspace-toolbar { flex-direction: column; }
+.workspace-toolbar .toolbar-actions { width: 100%; justify-content: flex-start; }
+.workspace-toolbar .topbar-more-menu > div {
+left: 0;
+right: auto;
+width: 178px;
+max-width: calc(var(--bi-viewport-width) - 24px);
+}
+.job-log-filters { grid-template-columns: 1fr !important; }
+.bi-shell .job-log-row:not(.head) { display: grid; grid-template-columns: 1fr auto !important; }
+.job-log-row:not(.head) > span { grid-column: 1 / -1 !important; grid-row: auto !important; }
+.job-log-row:not(.head) > .job-log-actions { grid-column: 1 / -1 !important; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.agent-history-table,
+.agent-history-table tbody,
+.agent-history-table tr,
+.agent-history-table td { display: block; width: 100%; }
+.agent-history-table thead { display: none; }
+.agent-history-table tr { padding: 10px; border-bottom: 1px solid var(--bi-border-soft); }
+.agent-history-table td { min-width: 0 !important; max-width: none !important; padding: 4px 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+.relationship-model-canvas .react-flow__edge-text { transition: none; }
+}
+
+@container bi-viewport (max-width: 760px) {
+.semi-toast-wrapper {
+top: auto !important;
+bottom: 16px !important;
+max-width: calc(100vw - 24px);
+}
+}
+
+@container bi-viewport (max-width: 520px) {
+.workspace-switcher-popover {
+left: 60px; width: calc(var(--bi-viewport-width) - 70px); bottom: 8px; max-height: calc(var(--bi-viewport-height) - 16px);
+}
+}
+
+.rail-mobile-more { display: none; }
+@container bi-viewport (max-width: 860px) {
+.bi-shell .left-rail { gap: 4px !important; overflow-x: hidden !important; }
+.bi-shell .left-rail .rail-mobile-secondary { display: none !important; }
+.bi-shell .rail-mobile-more { position: relative; display: block; flex: 0 0 auto; }
+.bi-shell .rail-mobile-more > summary {
+width: 58px; min-height: 46px; padding: 5px 7px; display: grid; grid-auto-flow: column;
+place-items: center; gap: 5px; border-radius: 8px; color: color-mix(in srgb, var(--bi-on-accent) 82%, transparent);
+background: var(--bi-rail-mid); font-size: 11.5px; font-weight: 700; list-style: none; cursor: pointer;
+}
+.bi-shell .rail-mobile-more > summary::-webkit-details-marker { display: none; }
+.bi-shell .rail-mobile-more[open] > summary { color: var(--bi-on-accent); background: var(--bi-rail-active); }
+.bi-shell .rail-mobile-more > div {
+position: fixed; z-index: 1500; top: 56px; right: 54px; width: 154px; padding: 6px; display: grid; gap: 3px;
+border: 1px solid var(--bi-border); border-radius: 7px; background: var(--bi-panel); box-shadow: var(--bi-shadow-md);
+}
+.bi-shell .rail-mobile-more:not([open]) > div { display: none !important; }
+.bi-shell .rail-mobile-more > div button {
+min-height: 38px; padding: 0 10px; display: flex; align-items: center; gap: 8px; border: 0; border-radius: 6px;
+color: var(--bi-text) !important; background: transparent !important; cursor: pointer;
+}
+.bi-shell .rail-mobile-more > div button * { color: currentColor !important; fill: currentColor !important; stroke: currentColor !important; }
+.bi-shell .rail-mobile-more > div button:hover,
+.bi-shell .rail-mobile-more > div button.active { color: var(--bi-accent-deep) !important; background: var(--bi-accent-soft) !important; }
+.bi-shell .workspace-switcher-shell { margin: 0 0 0 auto !important; padding: 0 !important; flex: 0 0 42px; }
+}

@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "base": {
+    "keywordGroups": {
+      "time": ["时间", "日期", "月份", "年月", "date", "time", "created", "updated"],
+      "duration": ["时长", "耗时", "duration"],
+      "amount": ["金额", "价格", "费用", "收入", "支出", "成本", "余额", "price"],
+      "quantity": ["数量", "行数", "条数", "次数", "人数", "天数", "count", "qty", "num"],
+      "identifier": ["id", "编号", "序列号", "编码"],
+      "dimension": ["类型", "类别", "分类", "名称", "方式", "地区", "省", "市", "区"],
+      "status": ["状态", "是否", "标记", "旗帜"],
+      "ratio": ["比例", "占比", "比率", "率", "rate", "ratio"],
+      "businessIdentifier": ["客户id", "用户id", "人员id"],
+      "pii": ["电话", "手机号", "手机", "联系人", "地址", "收件人"],
+      "uniqueIdentifier": [],
+      "dimensionMeasureExceptions": ["类型", "类别", "分类", "状态", "名称", "方式"],
+      "relationshipCandidate": ["id", "编号", "编码"]
+    },
+    "tagRules": [
+      {"keyword": "来源", "tag": "source"}
+    ],
+    "relationNameReplacements": {
+      "编号": "号",
+      "编码": "id"
+    },
+    "relationshipKeywords": [],
+    "relationshipCandidateTags": [],
+    "relationshipAffinityRules": []
+  }
+}

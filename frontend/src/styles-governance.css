@@ -1,0 +1,121 @@
+.dashboard-version-panel,
+.dashboard-version-list {
+display: grid;
+gap: 10px;
+}
+.dashboard-version-head,
+.dashboard-version-list article {
+align-items: center;
+display: grid;
+}
+.dashboard-version-head {
+color: var(--bi-muted);
+grid-template-columns: minmax(0, 1fr) auto;
+font-size: 12px;
+}
+.dashboard-version-list article {
+border-bottom: 1px solid var(--bi-border-soft);
+gap: 4px 12px;
+grid-template-columns: minmax(0, 1fr) auto;
+padding: 10px 0;
+}
+.dashboard-version-list article > div,
+.dashboard-version-list article > span,
+.dashboard-version-list article > time {
+min-width: 0;
+}
+.dashboard-version-list article > div {
+align-items: center;
+display: flex;
+gap: 6px;
+}
+.dashboard-version-list article > span,
+.dashboard-version-list article > time {
+color: var(--bi-muted);
+font-size: 12px;
+grid-column: 1;
+}
+.dashboard-version-list article > .semi-button {
+grid-column: 2;
+grid-row: 1 / span 3;
+}
+.relationship-history-panel,
+.relationship-history-panel > article {
+display: grid;
+gap: 10px;
+}
+.relationship-history-head,
+.relationship-history-item > div:first-child {
+align-items: center;
+display: flex;
+gap: 8px;
+justify-content: space-between;
+}
+.relationship-history-head,
+.relationship-history-item time,
+.relationship-history-item em {
+color: var(--bi-muted);
+font-size: 12px;
+}
+.relationship-history-item {
+border-bottom: 1px solid var(--bi-border-soft);
+padding: 12px 0;
+}
+.relationship-history-item time {
+margin-left: auto;
+}
+.relationship-history-metrics {
+display: grid;
+gap: 8px;
+grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.relationship-history-metrics span {
+background: var(--bi-panel-muted);
+border: 1px solid var(--bi-border-soft);
+padding: 8px;
+}
+.relationship-history-metrics strong {
+display: block;
+margin-top: 4px;
+}
+.workspace-member-panel,
+.workspace-member-list {
+display: grid;
+gap: 10px;
+}
+.workspace-member-form {
+display: grid;
+gap: 8px;
+grid-template-columns: 1fr 1fr 120px auto;
+}
+.workspace-member-list article {
+align-items: center;
+border-bottom: 1px solid var(--bi-border-soft);
+display: grid;
+gap: 4px 12px;
+grid-template-columns: minmax(0, 1fr) auto;
+padding: 10px 0;
+}
+.workspace-member-list article.disabled {
+opacity: .65;
+}
+.workspace-member-list article > div:first-child {
+align-items: center;
+display: flex;
+gap: 6px;
+}
+.workspace-member-list article > span {
+color: var(--bi-muted);
+font-size: 12px;
+grid-column: 1;
+}
+.workspace-member-list article > div:last-child {
+grid-column: 2;
+grid-row: 1 / span 2;
+}
+@container bi-viewport (max-width: 720px) {
+.workspace-member-form,
+.relationship-history-metrics {
+grid-template-columns: 1fr;
+}
+}

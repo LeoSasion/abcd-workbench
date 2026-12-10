@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "relationshipRecipes": [
+    {
+      "recipeKey": "order-refund-success",
+      "name": "订单与退款成功售后复合关系",
+      "description": "按订单、商品和商家 SKU 三字段匹配，并在连接前限定退款成功和预聚合退款金额。",
+      "capability": "refund-analysis",
+      "leftEntityKey": "order-line",
+      "rightEntityKey": "refund-line",
+      "mappings": [
+        {"leftRole": "order-id", "rightRole": "order-id"},
+        {"leftRole": "product-id", "rightRole": "product-id"},
+        {"leftRole": "merchant-sku", "rightRole": "merchant-sku"}
+      ],
+      "rightFilter": {"role": "refund-status", "operator": "contains", "value": "退款成功"},
+      "preAggregation": {
+        "measures": [
+          {"role": "refund-product-amount", "label": "商品退款额", "aggregation": "sum", "required": true},
+          {"role": "refund-shipping-amount", "label": "运费退款额", "aggregation": "sum", "required": false},
+          {"role": "refund-tax-amount", "label": "税费退款额", "aggregation": "sum", "required": false}
+        ],
+        "fillUnmatchedWith": 0
+      },
+      "attributionRole": "attribution-dimension",
+      "joinType": "left",
+      "combinator": "AND"
+    }
+  ]
+}

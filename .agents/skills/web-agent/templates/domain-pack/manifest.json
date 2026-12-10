@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "packKey": "example-domain",
+  "name": "示例领域",
+  "version": "0.1.0",
+  "description": "描述该领域增强包解决的业务语义问题。",
+  "sort": 100,
+  "capabilities": [
+    "semantic-vocabulary",
+    "agent-guidance",
+    "semantic-entities",
+    "metric-recipes",
+    "relationship-recipes",
+    "analysis-recipes"
+  ],
+  "resources": {
+    "vocabulary": "vocabulary.json",
+    "guidance": "guidance.md",
+    "entities": "entities.json",
+    "metrics": "metrics.json",
+    "relationshipRecipes": "relationship_recipes.json",
+    "analysisRecipes": "analysis_recipes.json"
+  }
+}

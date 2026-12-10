@@ -1,0 +1,345 @@
+body.is-panel-resizing,
+body.is-panel-resizing * {
+cursor: col-resize !important;
+user-select: none !important;
+}
+.bi-shell {
+--rail-width: 56px;
+--asset-panel-width: 264px;
+--asset-panel-grid-width: var(--asset-panel-width);
+--inspector-panel-width: 336px;
+}
+.bi-shell.asset-panel-collapsed {
+--asset-panel-grid-width: 0px;
+}
+@container bi-viewport (min-width: 861px) {
+.bi-shell {
+position: relative;
+display: grid !important;
+grid-template-columns: var(--rail-width) var(--asset-panel-grid-width) minmax(0, 1fr) !important;
+}
+.bi-shell .left-rail {
+grid-column: 1;
+width: var(--rail-width);
+height: var(--bi-viewport-height) !important;
+min-height: var(--bi-viewport-height);
+display: flex !important;
+flex-direction: column !important;
+align-items: center !important;
+justify-content: flex-start !important;
+gap: 8px;
+overflow-x: hidden !important;
+overflow-y: auto;
+}
+.bi-shell .left-rail .rail-brand {
+flex: 0 0 auto;
+margin: 0 auto 10px !important;
+}
+.bi-shell .left-rail .rail-button {
+width: 48px !important;
+min-width: 0 !important;
+grid-auto-flow: row !important;
+grid-template-columns: none !important;
+flex: 0 0 auto;
+}
+.bi-shell .asset-panel {
+grid-column: 2;
+width: var(--asset-panel-width);
+height: var(--bi-viewport-height);
+overflow: hidden;
+}
+.bi-shell .asset-panel .asset-list {
+max-height: none;
+}
+.bi-shell .bi-main {
+grid-column: 3;
+}
+}
+.panel-edge-toggle {
+position: absolute;
+z-index: 72;
+width: 28px !important;
+min-width: 28px;
+height: 28px;
+min-height: 28px;
+padding: 0;
+display: inline-flex;
+align-items: center;
+justify-content: center;
+border: 1px solid color-mix(in srgb, var(--bi-accent) 42%, transparent);
+border-radius: 999px;
+color: var(--bi-accent-deep);
+background: color-mix(in srgb, var(--bi-surface) 98%, transparent);
+box-shadow: 0 1px 3px color-mix(in srgb, var(--bi-shadow-color) 12%, transparent);
+cursor: pointer;
+line-height: 1;
+transform: translateY(-50%);
+}
+.panel-edge-toggle:is(:hover, :focus-visible) {
+border-color: var(--bi-accent-strong);
+background: var(--bi-accent-soft);
+box-shadow: 0 1px 4px color-mix(in srgb, var(--bi-accent) 18%, transparent);
+outline: none;
+}
+.panel-toggle-glyph {
+width: 0 !important;
+height: 0 !important;
+display: block !important;
+border-top: 4px solid transparent;
+border-bottom: 4px solid transparent;
+color: transparent !important;
+font-size: 0 !important;
+line-height: 0 !important;
+}
+.panel-resize-handle {
+position: absolute;
+z-index: 68;
+width: 9px;
+cursor: col-resize;
+}
+.panel-resize-handle::after {
+content: "";
+position: absolute;
+top: 0;
+bottom: 0;
+left: 4px;
+width: 1px;
+background: transparent;
+}
+.panel-resize-handle:hover::after,
+body.is-panel-resizing .panel-resize-handle::after {
+background: color-mix(in srgb, var(--bi-accent) 48%, transparent);
+}
+.asset-panel-toggle {
+top: 50%;
+left: calc(var(--rail-width) + var(--asset-panel-grid-width) - 14px);
+}
+.asset-panel-toggle .panel-toggle-glyph {
+border-right: 6px solid var(--bi-accent-deep);
+}
+.bi-shell.asset-panel-collapsed .asset-panel-toggle {
+left: calc(var(--rail-width) - 1px);
+width: 28px !important;
+min-width: 28px;
+border-left: 0;
+border-radius: 0 999px 999px 0;
+}
+.bi-shell.asset-panel-collapsed .asset-panel-toggle .panel-toggle-glyph {
+border-right: 0;
+border-left: 6px solid var(--bi-accent-deep);
+}
+.asset-panel-resize-handle {
+top: 0;
+bottom: 0;
+left: calc(var(--rail-width) + var(--asset-panel-grid-width) - 5px);
+}
+.editor-content {
+--inspector-panel-width: 360px;
+position: relative;
+grid-template-columns: minmax(0, 1fr) var(--inspector-panel-width) !important;
+}
+.editor-content.preview-content,
+.editor-content.inspector-collapsed {
+grid-template-columns: minmax(0, 1fr) !important;
+}
+.editor-content .inspector-panel {
+width: 100% !important;
+min-width: 0;
+}
+.inspector-panel-toggle {
+top: 50%;
+right: calc(var(--inspector-panel-width) - 14px);
+}
+.inspector-panel-toggle .panel-toggle-glyph {
+border-left: 6px solid var(--bi-accent-deep);
+}
+.editor-content.inspector-collapsed .inspector-panel-toggle {
+right: -1px;
+width: 28px !important;
+min-width: 28px;
+border-right: 0;
+border-radius: 999px 0 0 999px;
+}
+.editor-content.inspector-collapsed .inspector-panel-toggle .panel-toggle-glyph {
+border-left: 0;
+border-right: 6px solid var(--bi-accent-deep);
+}
+.inspector-resize-handle {
+top: 0;
+bottom: 0;
+right: calc(var(--inspector-panel-width) - 5px);
+}
+.bi-shell .canvas-column,
+.bi-shell .canvas-frame,
+.bi-shell .dashboard-grid-stage {
+min-width: 0;
+}
+.bi-shell .filter-strip,
+.bi-shell .canvas-statusbar,
+.bi-shell .dashboard-grid-stage,
+.bi-shell .dashboard-grid {
+width: 100% !important;
+max-width: none !important;
+margin-left: 0 !important;
+margin-right: 0 !important;
+}
+.bi-shell .canvas-frame {
+padding-left: clamp(10px, calc(var(--bi-viewport-width) * .012), 18px);
+padding-right: clamp(10px, calc(var(--bi-viewport-width) * .012), 18px);
+}
+@container bi-viewport (max-width: 860px) {
+.panel-resize-handle {
+display: none;
+}
+.asset-panel-toggle {
+position: fixed;
+top: 78px;
+left: 14px;
+transform: none;
+}
+.bi-shell.asset-panel-collapsed .asset-panel-toggle {
+left: 14px;
+width: 28px !important;
+min-width: 28px;
+border-left: 1px solid color-mix(in srgb, var(--bi-accent) 42%, transparent);
+border-radius: 999px;
+}
+.inspector-panel-toggle,
+.editor-content.inspector-collapsed .inspector-panel-toggle {
+top: 14px;
+right: 14px;
+width: 28px !important;
+min-width: 28px;
+border-right: 1px solid color-mix(in srgb, var(--bi-accent) 42%, transparent);
+border-radius: 999px;
+transform: none;
+}
+.editor-content .inspector-panel {
+width: auto !important;
+}
+}
+.bi-shell .toolbar-action-button.active:not(.primary) {
+border-color: var(--bi-accent-border) !important;
+color: var(--bi-accent-deep) !important;
+background: var(--bi-accent-soft) !important;
+}
+.bi-shell .toolbar-action-button.active:not(.primary) * {
+color: currentColor !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .canvas-frame.canvas-width-stretch {
+padding-left: 8px !important;
+padding-right: 8px !important;
+}
+.bi-shell .canvas-frame.canvas-width-stretch .filter-strip,
+.bi-shell .canvas-frame.canvas-width-stretch .canvas-statusbar,
+.bi-shell .canvas-frame.canvas-width-stretch .dashboard-grid-stage,
+.bi-shell .canvas-frame.canvas-width-stretch .dashboard-grid {
+width: 100% !important;
+max-width: none !important;
+margin-left: 0 !important;
+margin-right: 0 !important;
+}
+.bi-shell .canvas-frame.canvas-width-center {
+padding-left: clamp(12px, calc(var(--bi-viewport-width) * .014), 24px) !important;
+padding-right: clamp(12px, calc(var(--bi-viewport-width) * .014), 24px) !important;
+}
+.bi-shell .canvas-frame.canvas-width-center .filter-strip,
+.bi-shell .canvas-frame.canvas-width-center .canvas-statusbar,
+.bi-shell .canvas-frame.canvas-width-center .dashboard-grid-stage,
+.bi-shell .canvas-frame.canvas-width-center .dashboard-grid {
+width: min(100%, 1320px) !important;
+max-width: 1320px !important;
+margin-left: auto !important;
+margin-right: auto !important;
+}
+@container bi-viewport (max-width: 860px) {
+.bi-shell .canvas-frame.canvas-width-stretch,
+.bi-shell .canvas-frame.canvas-width-center {
+padding-left: 10px !important;
+padding-right: 10px !important;
+}
+.bi-shell .canvas-frame.canvas-width-center .filter-strip,
+.bi-shell .canvas-frame.canvas-width-center .canvas-statusbar,
+.bi-shell .canvas-frame.canvas-width-center .dashboard-grid-stage,
+.bi-shell .canvas-frame.canvas-width-center .dashboard-grid {
+width: 100% !important;
+max-width: none !important;
+}
+}
+:root {
+--bi-rail-top: #155f76;
+--bi-rail-mid: #1b5063;
+--bi-rail-bottom: #1c3846;
+--bi-rail-active: #174b5c;
+}
+html[data-bi-theme-mode],
+html[data-bi-theme-mode] body,
+html[data-bi-theme-mode] #root {
+color: var(--bi-text);
+background: var(--bi-bg);
+}
+.bi-shell {
+background: var(--bi-bg) !important;
+color: var(--bi-text);
+}
+.bi-shell .left-rail {
+background: linear-gradient(180deg, var(--bi-rail-top) 0%, var(--bi-rail-mid) 48%, var(--bi-rail-bottom) 100%) !important;
+color: color-mix(in srgb, var(--bi-on-accent) 82%, transparent) !important;
+}
+.bi-shell .rail-brand {
+border-color: color-mix(in srgb, var(--bi-on-accent) 14%, transparent) !important;
+color: var(--bi-on-accent) !important;
+background: color-mix(in srgb, var(--bi-rail-active) 84%, white 8%) !important;
+}
+.bi-shell .rail-button,
+.bi-shell .left-rail .rail-button:not(.active) {
+color: color-mix(in srgb, var(--bi-on-accent) 82%, transparent) !important;
+background: var(--bi-rail-mid) !important;
+}
+.bi-shell .rail-button *,
+.bi-shell .left-rail .rail-button:not(.active) *,
+.bi-shell .rail-button svg,
+.bi-shell .left-rail .rail-button:not(.active) svg {
+color: currentColor !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .rail-button:hover,
+.bi-shell .rail-button.active {
+color: var(--bi-on-accent) !important;
+background: var(--bi-rail-active) !important;
+box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bi-on-accent) 10%, transparent) !important;
+}
+.bi-shell .rail-button:hover *,
+.bi-shell .rail-button.active * {
+color: currentColor !important;
+fill: currentColor !important;
+stroke: currentColor !important;
+}
+.bi-shell .asset-panel,
+.bi-shell .bi-topbar,
+.bi-shell .filter-strip,
+.bi-shell .canvas-statusbar,
+.bi-shell .inspector-panel,
+.semi-sidesheet .semi-sidesheet-content {
+border-color: var(--bi-border) !important;
+background: var(--bi-surface) !important;
+color: var(--bi-text) !important;
+}
+.bi-shell .dashboard-grid-stage,
+.bi-shell .canvas-frame,
+.bi-shell .bi-main {
+background: var(--bi-bg) !important;
+}
+.bi-shell .widget-card,
+.bi-shell .field-block,
+.bi-shell .connector-item,
+.bi-shell .job-asset,
+.semi-sidesheet .settings-section,
+.semi-sidesheet .settings-theme-row {
+border-color: var(--bi-border) !important;
+background: var(--bi-surface) !important;
+color: var(--bi-text) !important;
+}

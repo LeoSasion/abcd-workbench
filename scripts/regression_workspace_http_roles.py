@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import dashboard_server
+import local_http
 import douyin_bridge
 import runtime_dependencies as runtime_dependencies_module
 import storage_engine as storage_engine_module
@@ -483,8 +484,8 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
                 connection.close()
 
         def slow_json_timeout_request(path: str) -> tuple[int, dict]:
-            original_idle_timeout = dashboard_server.HTTP_REQUEST_IO_IDLE_TIMEOUT_SECONDS
-            dashboard_server.HTTP_REQUEST_IO_IDLE_TIMEOUT_SECONDS = 0.2
+            original_idle_timeout = local_http.HTTP_REQUEST_IO_IDLE_TIMEOUT_SECONDS
+            local_http.HTTP_REQUEST_IO_IDLE_TIMEOUT_SECONDS = 0.2
             connection = socket.create_connection(("127.0.0.1", server.server_port), timeout=5)
             try:
                 request_head = (
@@ -504,7 +505,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
                 status = int(head.split(b" ", 2)[1])
                 return status, json.loads(body.decode("utf-8") or "{}")
             finally:
-                dashboard_server.HTTP_REQUEST_IO_IDLE_TIMEOUT_SECONDS = original_idle_timeout
+                local_http.HTTP_REQUEST_IO_IDLE_TIMEOUT_SECONDS = original_idle_timeout
                 connection.close()
 
         status, invalid_host = raw_request(
@@ -533,6 +534,16 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
         assert status == 403 and invalid_origin["code"] == "CROSS_ORIGIN_REQUEST_REJECTED", invalid_origin
 
         valid_origin = f"http://127.0.0.1:{server.server_port}"
+        # Host is an authority. Only Origin can include a trailing slash.
+        status, _ = raw_request("GET", "/api/user-workspaces", headers={"Origin": valid_origin + "/"})
+        assert status == 200
+        for host in ("localhost/", "localhost:bad", "user@localhost"):
+            status, rejection = raw_request("GET", "/api/user-workspaces", headers={"Host": host})
+            assert status == 403 and rejection["code"] == "LOCAL_SERVICE_HOST_REQUIRED", rejection
+        for origin in (valid_origin + "/other", valid_origin.replace("http:", "https:"), "http://127.0.0.1"):
+            status, rejection = raw_request("GET", "/api/user-workspaces", headers={"Origin": origin})
+            assert status == 403 and rejection["code"] == "CROSS_ORIGIN_REQUEST_REJECTED", rejection
+
         status, duplicate_origin = repeated_header_request(
             "POST",
             "/api/user-workspaces",
@@ -585,7 +596,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
             "/api/user-workspaces",
             headers={
                 "Content-Type": "application/json",
-                "Content-Length": str(dashboard_server.MAX_JSON_BODY_BYTES + 1),
+                "Content-Length": str(local_http.MAX_JSON_BODY_BYTES + 1),
             },
         )
         assert status == 413 and oversized_json["code"] == "REQUEST_JSON_BODY_TOO_LARGE", oversized_json
@@ -595,7 +606,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
             "/api/import-uploads",
             headers={
                 "Content-Type": "application/octet-stream",
-                "Content-Length": str(dashboard_server.MAX_UPLOAD_BODY_BYTES + 1),
+                "Content-Length": str(local_http.MAX_UPLOAD_BODY_BYTES + 1),
                 "X-BI-User-Workspace-Key": "user-main",
                 "X-BI-Workspace-Key": "main",
             },
@@ -647,7 +658,6 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
             "Content-Length": "2",
         })
         timeout_handler.rfile = TimeoutBody()
-        timeout_handler._json_body_cache = dashboard_server._JSON_BODY_UNSET
         timeout_handler._request_body_error_sent = False
         timeout_handler.close_connection = False
         timeout_responses: list[tuple[int, dict]] = []
@@ -836,12 +846,12 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
             ),
             unread_body_scope_rejection(
                 "application/json",
-                dashboard_server.MAX_JSON_BODY_BYTES + 1,
+                local_http.MAX_JSON_BODY_BYTES + 1,
                 {},
             ),
             unread_body_scope_rejection(
                 "multipart/form-data; boundary=unread-scope-regression",
-                dashboard_server.MAX_UPLOAD_BODY_BYTES + 1,
+                local_http.MAX_UPLOAD_BODY_BYTES + 1,
                 {"X-BI-Workspace-Key": "main"},
             ),
         ])

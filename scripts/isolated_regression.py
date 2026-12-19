@@ -21,6 +21,11 @@ TEMP = ROOT / "tmp"
 ADDITIONS = {
     "browser_runtime.py",
     "dashboard_save.py",
+    "dashboard_filters.py",
+    "dashboard_pages.py",
+    "dashboard_widget_config.py",
+    "local_http.py",
+    "talent_sync_service.py",
     "douyin_bridge.py",
     "frontend/src/useDashboardWidgetActions.ts",
     "docs/architecture/overview.md",

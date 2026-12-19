@@ -126,6 +126,11 @@ def normalize_asset_origin(value: Any) -> str:
     return text if text in VALID_ASSET_ORIGINS else "manual"
 
 
+def asset_creation_metadata(origin: Any, agent_managed: Any) -> tuple[str, int]:
+    created_by = normalize_asset_origin(origin)
+    return created_by, int(bool(agent_managed) or created_by == "agent")
+
+
 def ensure_asset_metadata_columns(connection: sqlite3.Connection) -> set[str]:
     """Normalize asset metadata and return the tables whose provenance is ready."""
     prepared_tables: set[str] = set()

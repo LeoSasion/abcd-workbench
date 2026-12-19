@@ -10,7 +10,7 @@ import time
 import uuid
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime
-from functools import cache, partial
+from functools import cache, cached_property, partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,6 +25,7 @@ from connector_sync import (
     ConnectorCapabilityError,
     assert_connector_save_allowed,
     delete_connector_settings,
+    connector_sync_audit_details,
     connector_sync_result_for_request,
     complete_connector_sync_postprocess,
     ensure_connector_table,
@@ -57,7 +58,7 @@ from bi_metadata import (
     read_latest_table_field_config_row,
     read_table_field_config_rows,
     read_table_view_module_row,
-    normalize_asset_origin,
+    asset_creation_metadata,
     plan_recommended_index,
     public_llm_status,
     prune_inferred_metric_definitions,
@@ -79,7 +80,6 @@ from calculated_fields import (
 )
 from export_dashboard_data import build_payload, write_payload_files
 from field_equivalence_store import definitions_changed
-from formula_engine import FormulaError, parse_and_validate_formula
 from import_dashboard_data import (
     ImportValidationError,
     read_import_policy_row,
@@ -140,7 +140,6 @@ from portable_config import (
 from web_agent.context import activate_web_agent_context
 from semantic_units import require_formula_units
 from settings_registry import load_settings_state, save_setting_overrides, setting_overrides_intent_digest
-from chart_capabilities import load_chart_capabilities, validate_chart_request
 from product_hardening import (
     AUDIT_EVENT_TABLE,
     AuditEventSpec,
@@ -232,6 +231,21 @@ from web_agent.operation_handlers import (
     load_web_agent_operation_context,
 )
 from system_status_service import build_system_status
+from dashboard_filters import (
+    classify_dashboard_filters,
+    dashboard_widget_table_keys,
+    filter_columns_by_table,
+    filter_field_sources,
+    remove_filter_rules,
+)
+from dashboard_pages import (
+    clone_dashboard_widget_config,
+    copy_dashboard,
+    load_dashboard_state,
+    new_dashboard_state,
+    read_existing_dashboard_state,
+    save_dashboard_state,
+)
 from dashboard_schema import (
     can_delete_dashboard,
     dashboard_exists,
@@ -240,15 +254,12 @@ from dashboard_schema import (
     rolling_filter_value,
     insert_dashboard_config,
     insert_dashboard_widget,
-    insert_dashboard_widgets,
     read_dashboard_catalog,
     read_dashboard_config_catalog_rows,
     read_dashboard_config_row,
-    read_dashboard_snapshot_widget_rows,
     read_dashboard_widget_catalog_rows,
     read_dashboard_widget_row,
     update_dashboard_config_json,
-    upsert_dashboard_config,
 )
 from source_lifecycle import (
     SourceLifecycleError,
@@ -260,9 +271,22 @@ from source_lifecycle import (
 from analysis_matching import (
     configured_field_types,
     infer_table_field_roles,
-    is_business_dimension_id,
     is_date_like_column,
     is_identifier_column,
+)
+from dashboard_widget_config import (
+    VALID_RELATIONSHIP_WIDGET_TYPES,
+    VALID_TIME_GRAINS,
+    VALID_WIDGET_AGGREGATIONS,
+    VALID_WIDGET_TYPES,
+    WidgetConfigError,
+    build_widget_title_from_config,
+    default_widget_layout,
+    recommend_widget_configs,
+    resolve_widget_fields,
+    retarget_widget_config_to_table,
+    retarget_widget_fields,
+    validate_widget_fields,
 )
 from dashboard_widget_catalog import (
     apply_relationship_widget_link_plan,
@@ -296,23 +320,6 @@ VALID_FILTER_OPERATORS = {
     "=", "equals", "!=", "notEquals", "not-equals", "contains", "in",
     "gt", "gte", "lt", "lte", "between", "empty", "notEmpty", "not-empty",
 }
-CHART_CAPABILITY_REGISTRY = load_chart_capabilities()
-VALID_WIDGET_TYPES = {
-    str(item.get("type") or "")
-    for item in CHART_CAPABILITY_REGISTRY.get("capabilities") or []
-    if isinstance(item, dict)
-    and item.get("type")
-    and not (isinstance(item.get("constraints"), dict) and item["constraints"].get("savedViewOnly") is True)
-}
-VALID_RELATIONSHIP_WIDGET_TYPES = {
-    str(item.get("type") or "")
-    for item in CHART_CAPABILITY_REGISTRY.get("capabilities") or []
-    if isinstance(item, dict)
-    and isinstance(item.get("constraints"), dict)
-    and item["constraints"].get("supportsRelationship") is True
-}
-VALID_WIDGET_AGGREGATIONS = {"count", "count-distinct", "sum", "avg", "max", "min"}
-VALID_TIME_GRAINS = {"day", "month", "quarter", "year"}
 DASHBOARD_FILTER_OPERATORS = {"contains", "equals", "in", "between", "notEquals", "gt", "gte", "lt", "lte", "empty", "notEmpty"}
 VALID_COLOR_PALETTES = {"default", "fresh", "warm", "contrast", "mono"}
 VALID_BAR_ORIENTATIONS = {"vertical", "horizontal"}
@@ -734,8 +741,6 @@ def cli_recovery_snapshot_receipt(snapshot: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-
-
 def read_json_file(path: Path) -> Any:
     with path.open("r", encoding="utf-8") as handle:
         return json.load(handle)
@@ -773,16 +778,6 @@ def print_payload(payload: Any, as_json: bool = False) -> None:
             print(f"{key}: {value}")
         return
     print(payload)
-
-
-
-
-
-
-
-
-
-
 
 
 def resolve_table_key(connection: sqlite3.Connection, value: str) -> str:
@@ -1012,36 +1007,6 @@ def validate_column(columns: list[str], field: str, label: str = "字段") -> st
     return field
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def infer_widget_dimension(widget_type: str, columns: list[str], dimensions: list[str]) -> str:
-    date_columns = [column for column in columns if is_date_like_column(column)]
-    non_date_dimensions = [column for column in dimensions if not is_date_like_column(column)]
-    if widget_type == "line":
-        return (date_columns or dimensions or columns or [""])[0]
-    if widget_type in {"bar", "pie", "slicer"}:
-        return (non_date_dimensions or dimensions or columns or [""])[0]
-    return (dimensions or columns or [""])[0]
-
-
 def power_shell_arg(value: str) -> str:
     if value == "":
         return "''"
@@ -1100,21 +1065,6 @@ def add_widget_command(
     return " ".join(parts)
 
 
-def default_widget_layout(widget_type: str, widget_id: str, index: int) -> dict[str, int | str]:
-    fallback_y = (index // 2) * 6
-    if widget_type == "metric":
-        return {"i": widget_id, "x": (index * 3) % 12, "y": fallback_y, "w": 3, "h": 4, "minW": 2, "minH": 4}
-    if widget_type == "slicer":
-        return {"i": widget_id, "x": (index * 4) % 12, "y": fallback_y, "w": 4, "h": 5, "minW": 3, "minH": 4}
-    if widget_type == "table":
-        return {"i": widget_id, "x": 0, "y": fallback_y + 3, "w": 8, "h": 8, "minW": 5, "minH": 6}
-    if widget_type == "text":
-        return {"i": widget_id, "x": (index * 4) % 12, "y": fallback_y, "w": 4, "h": 4, "minW": 3, "minH": 3}
-    return {"i": widget_id, "x": (index * 6) % 12, "y": fallback_y, "w": 6, "h": 7, "minW": 4, "minH": 5}
-
-
-
-
 def normalize_connector_key(value: str) -> str:
     text = value.strip()
     if not text:
@@ -1131,10 +1081,6 @@ def _decode_connector_json_object(value: Any) -> dict[str, Any]:
 def load_connectors(connection: sqlite3.Connection) -> list[dict[str, Any]]:
     ensure_connector_table(connection)
     return read_connector_catalog(connection, decode_json_object=_decode_connector_json_object)
-
-
-
-
 
 
 def find_saved_relationship_by_signature(
@@ -1178,20 +1124,6 @@ def normalize_relation_mappings(
     return mappings
 
 
-def load_dashboard_state(connection: sqlite3.Connection, dashboard_key: str = "default") -> dict[str, Any]:
-    ensure_dashboard_tables(connection)
-    row = read_dashboard_config_row(connection, dashboard_key)
-    if not row:
-        return {"schemaVersion": 1, "name": "默认仪表盘" if dashboard_key == "default" else dashboard_key, "sort": 10, "filters": []}
-    state = decode_json_or_default(row["配置JSON"], {})
-    if not isinstance(state, dict):
-        state = {}
-    state["schemaVersion"] = 1
-    if not isinstance(state.get("filters"), list):
-        state["filters"] = []
-    return state
-
-
 def resolve_dashboard_key(connection: sqlite3.Connection, value: str) -> str:
     ensure_dashboard_tables(connection)
     text = str(value or "").strip()
@@ -1215,19 +1147,6 @@ def resolve_dashboard_key(connection: sqlite3.Connection, value: str) -> str:
     raise CliError(f"未找到仪表盘：{text}")
 
 
-def save_dashboard_state(connection: sqlite3.Connection, state: dict[str, Any], dashboard_key: str = "default") -> None:
-    ensure_dashboard_tables(connection)
-    timestamp = datetime.now().isoformat(timespec="seconds")
-    state["schemaVersion"] = 1
-    state.setdefault("name", "默认仪表盘" if dashboard_key == "default" else dashboard_key)
-    state.setdefault("sort", 10)
-    if not isinstance(state.get("filters"), list):
-        state["filters"] = []
-    upsert_dashboard_config(
-        connection, dashboard_key, json.dumps(state, ensure_ascii=False, separators=(",", ":")), timestamp,
-    )
-
-
 def encode_dashboard_filter_value(operator: str, raw_value: str) -> str:
     if operator in {"empty", "notEmpty"}:
         return ""
@@ -1244,39 +1163,10 @@ def encode_dashboard_filter_value(operator: str, raw_value: str) -> str:
     return raw_value
 
 
-def dashboard_widget_table_keys(connection: sqlite3.Connection, dashboard_key: str) -> list[str]:
-    if not table_exists(connection, DASHBOARD_WIDGET_TABLE):
-        return []
-    keys: list[str] = []
-    rows = connection.execute(
-        f'SELECT "数据源键", "配置JSON" FROM {quote_identifier(DASHBOARD_WIDGET_TABLE)} WHERE "仪表盘键" = ? AND "启用" = 1 ORDER BY "排序", "id"',
-        (dashboard_key,),
-    ).fetchall()
-    for row in rows:
-        config = decode_json_or_default(row["配置JSON"], {})
-        relationship = config.get("relationship") if isinstance(config, dict) and isinstance(config.get("relationship"), dict) else {}
-        for candidate in [row["数据源键"], relationship.get("leftTableKey"), relationship.get("rightTableKey")]:
-            table_key = str(candidate or "").strip()
-            if table_key and table_key not in keys and table_exists(connection, table_key):
-                keys.append(table_key)
-    return keys
-
-
 def resolve_dashboard_filter_table_keys(connection: sqlite3.Connection, dashboard_key: str, requested_table: str = "") -> list[str]:
     if requested_table:
         return [resolve_table_key(connection, requested_table)]
     return dashboard_widget_table_keys(connection, dashboard_key)
-
-
-def validate_dashboard_filter_field(connection: sqlite3.Connection, table_keys: list[str], field: str) -> None:
-    columns = {
-        column
-        for table_key in table_keys
-        for column in analysis_field_names(connection, table_key)
-    }
-    if not table_keys:
-        raise CliError("当前看板还没有数据组件；请用 --table 明确筛选字段所属数据源。")
-    validate_column(sorted(columns), field, "筛选字段")
 
 
 def resolve_dashboard_filter_source_table_key(
@@ -1286,15 +1176,13 @@ def resolve_dashboard_filter_source_table_key(
     field: str,
 ) -> str:
     table_keys = resolve_dashboard_filter_table_keys(connection, dashboard_key, requested_table)
-    candidates = [
-        table_key
-        for table_key in table_keys
-        if field in analysis_field_names(connection, table_key)
-    ]
+    if not table_keys:
+        raise CliError("当前看板还没有数据组件；请用 --table 明确筛选字段所属数据源。")
+    candidates = filter_field_sources(filter_columns_by_table(connection, table_keys), field)
     if len(candidates) == 1:
         return candidates[0]
     if not candidates:
-        validate_dashboard_filter_field(connection, table_keys, field)
+        raise CliError(f"筛选字段不存在：{field}")
     raise CliError(f"筛选字段“{field}”同时存在于多个数据源；请用 --table 明确指定来源。")
 
 
@@ -1311,65 +1199,6 @@ def _display_rolling_filters(connection, filters):
             rule["value"] = rolling_filter_value(rule["rollingDays"], today)
         except ValueError as error:
             raise CliError(str(error)) from error
-
-
-def dashboard_filter_status(
-    connection: sqlite3.Connection,
-    state: dict[str, Any],
-    table_keys: list[str],
-    *,
-    restrict_to_table_keys: bool = False,
-) -> dict[str, Any]:
-    columns_by_table = {
-        table_key: set(analysis_field_names(connection, table_key))
-        for table_key in table_keys
-    }
-    columns = sorted({column for table_columns_set in columns_by_table.values() for column in table_columns_set})
-    filters = [
-        {
-            "id": str(item.get("id", "")),
-            "field": str(item.get("field", "")),
-            "operator": str(item.get("operator", "")),
-            "value": item.get("value", ""),
-            "enabled": item.get("enabled", True) is not False,
-            "sourceTableKey": str(item.get("sourceTableKey", "")),
-            "origin": str(item.get("origin", "filter-center")),
-            **({"rollingDays": item["rollingDays"]} if "rollingDays" in item else {}),
-            "targetMode": str(item.get("targetMode", "compatible")),
-            "targetWidgetIds": item.get("targetWidgetIds", []),
-        }
-        for item in state.get("filters", [])
-        if isinstance(item, dict)
-    ]
-    _display_rolling_filters(connection, filters)
-    for item in filters:
-        if item["sourceTableKey"] or restrict_to_table_keys:
-            continue
-        candidates = [table_key for table_key, table_columns_set in columns_by_table.items() if item["field"] in table_columns_set]
-        if len(candidates) == 1:
-            item["sourceTableKey"] = candidates[0]
-    scoped_filters = (
-        [item for item in filters if item["sourceTableKey"] in columns_by_table]
-        if restrict_to_table_keys
-        else filters
-    )
-    applicable = [
-        item for item in scoped_filters
-        if item["enabled"]
-        and item["field"]
-        and item["sourceTableKey"] in columns_by_table
-        and item["field"] in columns_by_table[item["sourceTableKey"]]
-    ]
-    stale = [item for item in scoped_filters if item["enabled"] and item not in applicable]
-    disabled = [item for item in filters if not item["enabled"]]
-    return {
-        "tableKeys": table_keys,
-        "columns": columns,
-        "filters": filters,
-        "applicableFilters": applicable,
-        "staleFilters": stale,
-        "disabledFilters": disabled,
-    }
 
 
 def parse_filter(raw: str) -> tuple[str, str, list[str]]:
@@ -2482,12 +2311,7 @@ def command_copy_view(args: argparse.Namespace) -> None:
                 "sourceViewKey": str(args.view),
                 "view": replay_view,
             }
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({
-        **result,
-        "payloadRefreshed": payload_refreshed,
-        "audit": outcome.receipt(),
-    }, args.json)
+    print_refreshed_mutation(args, outcome, result)
 
 
 def command_list_dashboards(args: argparse.Namespace) -> None:
@@ -2594,9 +2418,7 @@ def normalize_dashboard_key(value: str) -> str:
 
 
 def asset_metadata_for_args(args: argparse.Namespace) -> tuple[str, int]:
-    origin = normalize_asset_origin(getattr(args, "origin", "manual"))
-    agent_managed = bool(getattr(args, "agent_managed", False) or origin == "agent")
-    return origin, 1 if agent_managed else 0
+    return asset_creation_metadata(getattr(args, "origin", "manual"), getattr(args, "agent_managed", False))
 
 
 def command_add_dashboard(args: argparse.Namespace) -> None:
@@ -2612,13 +2434,7 @@ def command_add_dashboard(args: argparse.Namespace) -> None:
         ensure_dashboard_tables(connection)
         if dashboard_exists(connection, dashboard_key):
             raise CliError(f"仪表盘 ID 已存在：{dashboard_key}")
-        state = {
-            "schemaVersion": 1,
-            "name": args.name,
-            "sort": next_sort(connection, DASHBOARD_CONFIG_TABLE, "id"),
-            "canvasWidthMode": "stretch",
-            "filters": [],
-        }
+        state = new_dashboard_state(connection, args.name)
         timestamp = datetime.now().isoformat(timespec="seconds")
         insert_dashboard_config(
             connection,
@@ -2643,58 +2459,7 @@ def command_add_dashboard(args: argparse.Namespace) -> None:
             details={"name": args.name, "origin": created_by, "agentManaged": bool(agent_managed)},
             mutation=mutation,
         )
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({
-        **(outcome.value or {"addedDashboard": dashboard_key, "name": args.name}),
-        "payloadRefreshed": payload_refreshed,
-        "audit": outcome.receipt(),
-    }, args.json)
-
-
-def clone_dashboard_filter_rules(filters: Any, seed: str) -> list[dict[str, Any]]:
-    if not isinstance(filters, list):
-        return []
-    cloned: list[dict[str, Any]] = []
-    for index, item in enumerate(filters):
-        if not isinstance(item, dict):
-            continue
-        next_item = dict(item)
-        next_item["id"] = f"filter-copy-{seed}-{index + 1}"
-        cloned.append(next_item)
-    return cloned
-
-
-def clone_dashboard_widget_config(
-    config: Any,
-    seed: str,
-    widget_index: int,
-    next_module_key: str,
-    keep_filters: bool = True,
-    shift_layout: bool = False,
-) -> dict[str, Any]:
-    next_config = dict(config) if isinstance(config, dict) else {}
-    layout = next_config.get("layout")
-    if isinstance(layout, dict):
-        next_layout = dict(layout)
-        next_layout["i"] = next_module_key
-        if shift_layout:
-            try:
-                x = int(next_layout.get("x", 0) or 0)
-                y = int(next_layout.get("y", 0) or 0)
-                w = int(next_layout.get("w", 4) or 4)
-                if x + w + 1 <= 12:
-                    next_layout["x"] = x + 1
-                else:
-                    next_layout["y"] = y + 1
-            except (TypeError, ValueError):
-                pass
-        next_config["layout"] = next_layout
-    next_config["filters"] = (
-        clone_dashboard_filter_rules(next_config.get("filters"), f"{seed}-widget-{widget_index + 1}")
-        if keep_filters
-        else []
-    )
-    return next_config
+    print_refreshed_mutation(args, outcome, outcome.value or {"addedDashboard": dashboard_key, "name": args.name})
 
 
 def command_copy_dashboard(args: argparse.Namespace) -> None:
@@ -2720,64 +2485,16 @@ def command_copy_dashboard(args: argparse.Namespace) -> None:
         if dashboard_exists(connection, target_dashboard_key):
             raise CliError(f"目标仪表盘 ID 已存在：{target_dashboard_key}")
 
-        source_state = decode_json_or_default(source_row["配置JSON"], {})
-        if not isinstance(source_state, dict):
-            source_state = {}
-        seed = uuid.uuid5(uuid.NAMESPACE_URL, request_key).hex[:10]
-        timestamp = datetime.now().isoformat(timespec="seconds")
-        target_state = dict(source_state)
-        target_state["schemaVersion"] = 1
-        target_state["name"] = target_name
-        target_state["sort"] = next_sort(connection, DASHBOARD_CONFIG_TABLE, "id")
-        target_state["filters"] = clone_dashboard_filter_rules(source_state.get("filters"), seed)
-        target_state.pop("defaultTableKey", None)
-
-        module_rows = read_dashboard_snapshot_widget_rows(connection, source_dashboard_key)
-        copied_modules = []
-        copied_ids = {}
-        for index, row in enumerate(module_rows):
-            chart_type = str(row["图表类型"] or "widget").strip() or "widget"
-            next_module_key = f"{chart_type}-copy-{seed}-{index + 1}"
-            copied_ids[row["模块键"]] = next_module_key
-            config = clone_dashboard_widget_config(decode_json_or_default(row["配置JSON"], {}), seed, index, next_module_key)
-            copied_modules.append(
-                (
-                    target_dashboard_key,
-                    next_module_key,
-                    row["标题"],
-                    row["图表类型"],
-                    row["数据源键"],
-                    json.dumps(config, ensure_ascii=False, separators=(",", ":")),
-                    int(row["启用"]),
-                    row["排序"],
-                    timestamp,
-                    timestamp,
-                )
-            )
-
-        for rule in target_state["filters"]:
-            if rule.get("sourceWidgetId"):
-                rule["sourceWidgetId"] = copied_ids.get(str(rule["sourceWidgetId"]), "")
-            if isinstance(rule.get("targetWidgetIds"), list):
-                rule["targetWidgetIds"] = [copied_ids[key] for key in rule["targetWidgetIds"]
-                                           if isinstance(key, str) and key in copied_ids]
-        insert_dashboard_config(
+        return copy_dashboard(
             connection,
-            target_dashboard_key,
-            json.dumps(target_state, ensure_ascii=False, separators=(",", ":")),
-            timestamp,
+            source_dashboard_key=source_dashboard_key,
+            source_config=source_row["配置JSON"],
+            target_dashboard_key=target_dashboard_key,
+            target_name=target_name,
+            seed=uuid.uuid5(uuid.NAMESPACE_URL, request_key).hex[:10],
             created_by=created_by,
             agent_managed=agent_managed,
         )
-        if copied_modules:
-            insert_dashboard_widgets(connection, copied_modules)
-        return {
-            "copiedDashboard": target_dashboard_key,
-            "sourceDashboard": source_dashboard_key,
-            "name": target_name,
-            "widgets": len(copied_modules),
-            "filters": len(target_state.get("filters", [])),
-        }
 
     with closing(open_connection(args.db)) as connection:
         outcome = cli_audited_mutation(
@@ -2812,12 +2529,7 @@ def command_copy_dashboard(args: argparse.Namespace) -> None:
                 "widgets": int(widget_count or 0),
                 "filters": len(state.get("filters", [])) if isinstance(state, dict) and isinstance(state.get("filters"), list) else 0,
             }
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({
-        **result,
-        "payloadRefreshed": payload_refreshed,
-        "audit": outcome.receipt(),
-    }, args.json)
+    print_refreshed_mutation(args, outcome, result)
 
 
 def command_rename_dashboard(args: argparse.Namespace) -> None:
@@ -2853,12 +2565,7 @@ def command_rename_dashboard(args: argparse.Namespace) -> None:
             details={"name": args.name},
             mutation=mutation,
         )
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({
-        **(outcome.value or {"renamedDashboard": dashboard_key, "name": args.name}),
-        "payloadRefreshed": payload_refreshed,
-        "audit": outcome.receipt(),
-    }, args.json)
+    print_refreshed_mutation(args, outcome, outcome.value or {"renamedDashboard": dashboard_key, "name": args.name})
 
 
 def command_retarget_dashboard_widgets(args: argparse.Namespace) -> None:
@@ -2991,12 +2698,7 @@ def command_retarget_dashboard_widgets(args: argparse.Namespace) -> None:
             "skippedWidgets": [],
             "staleGlobalFilters": [],
         }
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({
-        **result,
-        "payloadRefreshed": payload_refreshed,
-        "audit": outcome.receipt(),
-    }, args.json)
+    print_refreshed_mutation(args, outcome, result)
 
 
 def command_remove_dashboard(args: argparse.Namespace) -> None:
@@ -3026,28 +2728,42 @@ def command_remove_dashboard(args: argparse.Namespace) -> None:
             details={},
             mutation=mutation,
         )
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({
-        **(outcome.value or {"removedDashboard": dashboard_key, "name": dashboard_key}),
-        "payloadRefreshed": payload_refreshed,
-        "audit": outcome.receipt(),
-    }, args.json)
+    print_refreshed_mutation(args, outcome, outcome.value or {"removedDashboard": dashboard_key, "name": dashboard_key})
+
+
+def _require_dashboard_state(connection: sqlite3.Connection, dashboard_key: str) -> dict[str, Any]:
+    state = read_existing_dashboard_state(connection, dashboard_key)
+    if state is None:
+        raise CliError(f"未找到仪表盘：{dashboard_key}")
+    return state
+
+
+def dashboard_filter_status(
+    connection: sqlite3.Connection,
+    state: dict[str, Any],
+    table_keys: list[str],
+    *,
+    restrict_to_table_keys: bool = False,
+) -> dict[str, Any]:
+    status = classify_dashboard_filters(connection, state, table_keys, restrict_to_table_keys=restrict_to_table_keys)
+    _display_rolling_filters(connection, status["filters"])
+    return status
+
+
+def _read_dashboard_filters(
+    connection: sqlite3.Connection, dashboard_key: str, requested_table: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    state = _require_dashboard_state(connection, dashboard_key)
+    table_keys = resolve_dashboard_filter_table_keys(connection, dashboard_key, requested_table)
+    status = dashboard_filter_status(connection, state, table_keys, restrict_to_table_keys=bool(requested_table))
+    return state, status
 
 
 def command_list_filters(args: argparse.Namespace) -> None:
     with open_connection(args.db) as connection:
         dashboard_key = normalize_dashboard_key(args.dashboard)
-        ensure_dashboard_tables(connection)
-        if not dashboard_exists(connection, dashboard_key):
-            raise CliError(f"未找到仪表盘：{dashboard_key}")
-        state = load_dashboard_state(connection, dashboard_key)
-        table_keys = resolve_dashboard_filter_table_keys(connection, dashboard_key, args.table)
-        status = dashboard_filter_status(
-            connection,
-            state,
-            table_keys,
-            restrict_to_table_keys=bool(args.table),
-        )
+        _, status = _read_dashboard_filters(connection, dashboard_key, args.table)
+        table_keys = status["tableKeys"]
         resolve_table_name = _table_display_name_resolver(connection)
         table_names = [resolve_table_name(table_key) for table_key in table_keys]
     print_payload(
@@ -3076,11 +2792,8 @@ def command_add_filter(args: argparse.Namespace) -> None:
     )
 
     def mutation(connection: sqlite3.Connection) -> dict[str, Any]:
-        ensure_dashboard_tables(connection)
-        if not dashboard_exists(connection, dashboard_key):
-            raise CliError(f"未找到仪表盘：{dashboard_key}")
+        state = _require_dashboard_state(connection, dashboard_key)
         source_table_key = resolve_dashboard_filter_source_table_key(connection, dashboard_key, args.table, args.field)
-        state = load_dashboard_state(connection, dashboard_key)
         filters = [item for item in state.get("filters", []) if isinstance(item, dict)]
         if any(str(item.get("id", "")) == filter_id for item in filters):
             raise CliError(f"筛选器 ID 已存在：{filter_id}")
@@ -3138,18 +2851,14 @@ def command_add_filter(args: argparse.Namespace) -> None:
                 "operator": replay_filter.get("operator", args.operator),
                 "value": replay_filter.get("value", encode_dashboard_filter_value(args.operator, args.value)),
             }
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({**result, "payloadRefreshed": payload_refreshed, "audit": outcome.receipt()}, args.json)
+    print_refreshed_mutation(args, outcome, result)
 
 
 def command_set_filter(args: argparse.Namespace) -> None:
     dashboard_key = normalize_dashboard_key(args.dashboard)
 
     def mutation(connection: sqlite3.Connection) -> dict[str, Any]:
-        ensure_dashboard_tables(connection)
-        if not dashboard_exists(connection, dashboard_key):
-            raise CliError(f"未找到仪表盘：{dashboard_key}")
-        state = load_dashboard_state(connection, dashboard_key)
+        state = _require_dashboard_state(connection, dashboard_key)
         filters = [item for item in state.get("filters", []) if isinstance(item, dict)]
         target = next((item for item in filters if str(item.get("id", "")) == args.filter_id), None)
         if target is None:
@@ -3218,8 +2927,7 @@ def command_set_filter(args: argparse.Namespace) -> None:
         if isinstance(result.get("filter"), dict):
             result["filter"] = dict(result["filter"])
             _display_rolling_filters(connection, [result["filter"]])
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({**result, "payloadRefreshed": payload_refreshed, "audit": outcome.receipt()}, args.json)
+    print_refreshed_mutation(args, outcome, result)
 
 
 def command_remove_filter(args: argparse.Namespace) -> None:
@@ -3228,10 +2936,7 @@ def command_remove_filter(args: argparse.Namespace) -> None:
     dashboard_key = normalize_dashboard_key(args.dashboard)
 
     def mutation(connection: sqlite3.Connection) -> dict[str, Any]:
-        ensure_dashboard_tables(connection)
-        if not dashboard_exists(connection, dashboard_key):
-            raise CliError(f"未找到仪表盘：{dashboard_key}")
-        state = load_dashboard_state(connection, dashboard_key)
+        state = _require_dashboard_state(connection, dashboard_key)
         filters = [item for item in state.get("filters", []) if isinstance(item, dict)]
         next_filters = [item for item in filters if str(item.get("id", "")) != args.filter_id]
         if len(next_filters) == len(filters):
@@ -3252,12 +2957,7 @@ def command_remove_filter(args: argparse.Namespace) -> None:
             details={"dashboardKey": dashboard_key},
             mutation=mutation,
         )
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({
-        **(outcome.value or {"dashboard": dashboard_key, "removedFilter": args.filter_id}),
-        "payloadRefreshed": payload_refreshed,
-        "audit": outcome.receipt(),
-    }, args.json)
+    print_refreshed_mutation(args, outcome, outcome.value or {"dashboard": dashboard_key, "removedFilter": args.filter_id})
 
 
 def command_remove_stale_filters(args: argparse.Namespace) -> None:
@@ -3266,20 +2966,9 @@ def command_remove_stale_filters(args: argparse.Namespace) -> None:
     dashboard_key = normalize_dashboard_key(args.dashboard)
 
     def mutation(connection: sqlite3.Connection) -> dict[str, Any]:
-        ensure_dashboard_tables(connection)
-        if not dashboard_exists(connection, dashboard_key):
-            raise CliError(f"未找到仪表盘：{dashboard_key}")
-        state = load_dashboard_state(connection, dashboard_key)
-        table_keys = resolve_dashboard_filter_table_keys(connection, dashboard_key, args.table)
-        status = dashboard_filter_status(
-            connection,
-            state,
-            table_keys,
-            restrict_to_table_keys=bool(args.table),
-        )
-        stale_ids = {item["id"] for item in status["staleFilters"] if item["id"]}
-        filters = [item for item in state.get("filters", []) if isinstance(item, dict)]
-        state["filters"] = [item for item in filters if str(item.get("id", "")) not in stale_ids]
+        state, status = _read_dashboard_filters(connection, dashboard_key, args.table)
+        table_keys = status["tableKeys"]
+        remove_filter_rules(state, status["staleFilters"])
         save_dashboard_state(connection, state, dashboard_key)
         resolve_table_name = _table_display_name_resolver(connection)
         return {
@@ -3311,8 +3000,7 @@ def command_remove_stale_filters(args: argparse.Namespace) -> None:
             "removedCount": 0,
             "remainingFilters": len(load_dashboard_state(connection, dashboard_key).get("filters", [])),
         }
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({**result, "payloadRefreshed": payload_refreshed, "audit": outcome.receipt()}, args.json)
+    print_refreshed_mutation(args, outcome, result)
 
 
 def command_clear_filters(args: argparse.Namespace) -> None:
@@ -3324,32 +3012,11 @@ def command_clear_filters(args: argparse.Namespace) -> None:
     dashboard_key = normalize_dashboard_key(args.dashboard)
 
     def mutation(connection: sqlite3.Connection) -> dict[str, Any]:
-        ensure_dashboard_tables(connection)
-        if not dashboard_exists(connection, dashboard_key):
-            raise CliError(f"未找到仪表盘：{dashboard_key}")
-        state = load_dashboard_state(connection, dashboard_key)
-        table_keys = resolve_dashboard_filter_table_keys(connection, dashboard_key, args.table)
-        status = dashboard_filter_status(
-            connection,
-            state,
-            table_keys,
-            restrict_to_table_keys=bool(args.table),
-        )
-        if scope == "all":
-            remove_ids = {item["id"] for item in status["filters"] if item["id"]}
-        elif scope == "applicable":
-            remove_ids = {item["id"] for item in status["applicableFilters"] if item["id"]}
-        elif scope == "stale":
-            remove_ids = {item["id"] for item in status["staleFilters"] if item["id"]}
-        else:
-            remove_ids = {item["id"] for item in status["disabledFilters"] if item["id"]}
-        filters = [item for item in state.get("filters", []) if isinstance(item, dict)]
-        removed_filters = [
-            item
-            for item in status["filters"]
-            if item["id"] in remove_ids
-        ]
-        state["filters"] = [item for item in filters if str(item.get("id", "")) not in remove_ids]
+        state, status = _read_dashboard_filters(connection, dashboard_key, args.table)
+        table_keys = status["tableKeys"]
+        selected = status["filters" if scope == "all" else f"{scope}Filters"]
+        remove_ids = remove_filter_rules(state, selected)
+        removed_filters = [item for item in status["filters"] if item["id"] in remove_ids]
         save_dashboard_state(connection, state, dashboard_key)
         table_key = table_keys[0] if len(table_keys) == 1 else ""
         resolve_table_name = _table_display_name_resolver(connection)
@@ -3389,8 +3056,7 @@ def command_clear_filters(args: argparse.Namespace) -> None:
             "removedCount": 0,
             "remainingFilters": len(load_dashboard_state(connection, dashboard_key).get("filters", [])),
         }
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({**result, "payloadRefreshed": payload_refreshed, "audit": outcome.receipt()}, args.json)
+    print_refreshed_mutation(args, outcome, result)
 
 
 def command_list_relationships(args: argparse.Namespace) -> None:
@@ -3641,14 +3307,7 @@ def command_sync_connector(args: argparse.Namespace) -> None:
                 object_type="connector",
                 object_key=connector_key,
                 action="sync",
-                details={
-                    "connectorType": connector["type"],
-                    "importMode": import_mode,
-                    **({
-                        "recoverySnapshotKey": recovery_snapshot["snapshotKey"],
-                        "recoverySnapshotDigest": recovery_snapshot["manifestSha256"],
-                    } if recovery_snapshot else {}),
-                },
+                details=connector_sync_audit_details(connector["type"], import_mode, recovery_snapshot),
                 mutation=lambda target: run_connector_sync(
                     connector_key,
                     connection=target,
@@ -4530,6 +4189,44 @@ def command_query_table(args: argparse.Namespace) -> None:
     print_payload({"tableQuery": result}, args.json)
 
 
+class _WidgetSource:
+    """同一命令写入前按需读取一次字段和导航，不跨连接或写入复用。"""
+
+    def __init__(
+        self,
+        connection: sqlite3.Connection,
+        table_key: str,
+        *,
+        view: dict[str, Any] | None = None,
+        navigation: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.connection = connection
+        self.table_key = table_key
+        self.view = view
+        self.navigation = navigation
+
+    @cached_property
+    def all_columns(self) -> list[str]:
+        return table_data_columns(self.connection, self.table_key) if self.table_key else []
+
+    @cached_property
+    def columns(self) -> list[str]:
+        return view_columns_from_config(self.view, self.all_columns) if self.view else self.all_columns
+
+    @cached_property
+    def metric_columns(self) -> list[str]:
+        return analysis_field_names(self.connection, self.table_key, self.all_columns) if self.table_key else []
+
+    @cached_property
+    def field_roles(self) -> tuple[list[str], list[str]]:
+        return infer_table_field_roles(self.connection, self.table_key, self.columns) if self.table_key else ([], [])
+
+    def display_name(self, *, fallback: str | None = None) -> str:
+        if self.navigation is None:
+            self.navigation = load_navigation(self.connection)
+        return table_display_name(self.connection, self.table_key, navigation=self.navigation, fallback=fallback)
+
+
 def build_widget_recommendation_payload(
     connection: sqlite3.Connection,
     table_key: str,
@@ -4537,14 +4234,18 @@ def build_widget_recommendation_payload(
     *,
     navigation: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    columns = table_data_columns(connection, table_key)
-    if not columns:
+    return _widget_recommendations(_WidgetSource(connection, table_key, navigation=navigation), limit)
+
+
+def _widget_recommendations(source: _WidgetSource, limit: int) -> dict[str, Any]:
+    connection, table_key = source.connection, source.table_key
+    if not source.columns:
         raise CliError(f"数据表没有可分析字段：{table_key}")
-    table_name = table_display_name(connection, table_key, navigation=navigation)
-    measures, dimensions = infer_table_field_roles(connection, table_key, columns)
+    table_name = source.display_name()
+    measures, dimensions = source.field_roles
     date_dimensions = [column for column in dimensions if is_date_like_column(column)]
     dimension_summaries = []
-    for column in dimensions[: min(len(dimensions), 12)]:
+    for column in dimensions[:12]:
         distinct_count = capped_distinct_count(connection, table_key, column, 501)
         dimension_summaries.append(
             {
@@ -4555,148 +4256,14 @@ def build_widget_recommendation_payload(
             }
         )
 
-    recommendations: list[dict[str, Any]] = []
-
-    def add_recommendation(
-        widget_type: str,
-        title: str,
-        reason: str,
-        dimension: str = "",
-        measure: str = "",
-        aggregation: str = "count",
-        top_n: int | None = 12,
-        value_format: str = "",
-    ) -> None:
-        if len(recommendations) >= limit:
-            return
-        recommendations.append(
-            {
-                "type": widget_type,
-                "title": title,
-                "dimension": dimension,
-                "measure": measure,
-                "aggregation": aggregation,
-                "topN": top_n,
-                "valueFormat": value_format or "auto",
-                "reason": reason,
-                "command": add_widget_command(
-                    widget_type,
-                    table_key,
-                    title,
-                    dimension=dimension,
-                    measure=measure,
-                    aggregation=aggregation,
-                    top_n=top_n,
-                    value_format=value_format,
-                ),
-            }
+    recommendations = recommend_widget_configs(table_name, measures, date_dimensions, dimension_summaries, limit)
+    for item in recommendations:
+        item["command"] = add_widget_command(
+            item["type"], table_key, item["title"],
+            dimension=item["dimension"], measure=item["measure"], aggregation=item["aggregation"],
+            top_n=item["topN"], value_format=item["valueFormat"],
         )
-
-    add_recommendation(
-        "metric",
-        "记录数",
-        "先放一个总记录数，方便确认当前看板筛选后还剩多少明细。",
-        aggregation="count",
-        top_n=None,
-        value_format="plain",
-    )
-
-    for measure in measures[:3]:
-        add_recommendation(
-            "metric",
-            f"{measure} 汇总",
-            "数值字段适合做指标卡，快速查看总额或总量。",
-            measure=measure,
-            aggregation="sum",
-            top_n=None,
-            value_format="auto",
-        )
-
-    primary_measure = measures[0] if measures else ""
-    low_cardinality_dimensions = [
-        item["field"]
-        for item in dimension_summaries
-        if 1 < int(item["distinctCountCapped"]) <= 30
-        and (not item["isIdentifier"] or is_business_dimension_id(str(item["field"])))
-        and not item["isDateLike"]
-    ]
-    broad_dimensions = [
-        item["field"]
-        for item in dimension_summaries
-        if int(item["distinctCountCapped"]) > 1
-        and (not item["isIdentifier"] or is_business_dimension_id(str(item["field"])))
-        and not item["isDateLike"]
-    ]
-    if not broad_dimensions:
-        broad_dimensions = [
-            item["field"]
-            for item in dimension_summaries
-            if int(item["distinctCountCapped"]) > 1
-            and (not item["isIdentifier"] or is_business_dimension_id(str(item["field"])))
-        ]
-
-    if primary_measure:
-        if date_dimensions:
-            add_recommendation(
-                "line",
-                f"{date_dimensions[0]} {primary_measure}趋势",
-                "时间字段适合做趋势图，用来观察金额或数量随时间变化。",
-                dimension=date_dimensions[0],
-                measure=primary_measure,
-                aggregation="sum",
-                top_n=30,
-            )
-        for dimension in broad_dimensions[:3]:
-            add_recommendation(
-                "bar",
-                f"{dimension} {primary_measure}排行",
-                "分类字段加数值字段适合做排行图，用来发现贡献最高的类别。",
-                dimension=dimension,
-                measure=primary_measure,
-                aggregation="sum",
-                top_n=12,
-            )
-        for dimension in low_cardinality_dimensions[:2]:
-            add_recommendation(
-                "pie",
-                f"{dimension} {primary_measure}构成",
-                "分类数量不多时适合做构成图，看各类别占比。",
-                dimension=dimension,
-                measure=primary_measure,
-                aggregation="sum",
-                top_n=10,
-            )
-    else:
-        for dimension in broad_dimensions[:3]:
-            add_recommendation(
-                "bar",
-                f"{dimension} 记录数排行",
-                "没有可靠数值指标时，先按分类统计记录数。",
-                dimension=dimension,
-                aggregation="count",
-                top_n=12,
-                value_format="plain",
-            )
-
-    for dimension in low_cardinality_dimensions[:2]:
-        add_recommendation(
-            "slicer",
-            f"{dimension} 筛选器",
-            "常用分类字段适合作为切片器，方便查看时快速筛选其他图表。",
-            dimension=dimension,
-            aggregation="count",
-            top_n=8,
-            value_format="plain",
-        )
-
-    add_recommendation(
-        "table",
-        f"{table_name} 明细",
-        "明细表方便从汇总结果下钻回原始记录。",
-        aggregation="count",
-        top_n=None,
-    )
-
+        item["valueFormat"] = item["valueFormat"] or "auto"
     return {
         "tableKey": table_key,
         "tableName": table_name,
@@ -4707,7 +4274,7 @@ def build_widget_recommendation_payload(
             "dateDimensions": date_dimensions[:6],
             "dimensionSummaries": dimension_summaries,
         },
-        "recommendations": recommendations[:limit],
+        "recommendations": recommendations,
     }
 
 
@@ -4795,18 +4362,6 @@ def dashboard_widget_count(connection: sqlite3.Connection, dashboard_key: str) -
     )
 
 
-
-
-
-
-
-
-
-
-
-
-
-
 def command_add_recommended_widgets(args: argparse.Namespace) -> None:
     request_key = cli_audit_request_key(args, "dashboard-add-recommended-widgets")
     with closing(open_connection(args.db)) as connection:
@@ -4815,8 +4370,9 @@ def command_add_recommended_widgets(args: argparse.Namespace) -> None:
         if not args.table:
             raise CliError("请用 --table 明确要加入推荐组件的数据源。")
         table_key = resolve_table_key(connection, args.table)
-        recommendation_payload = build_widget_recommendation_payload(connection, table_key, args.limit)
-        recommendations = recommendation_payload["recommendations"][: args.limit]
+        source = _WidgetSource(connection, table_key)
+        recommendation_payload = _widget_recommendations(source, args.limit)
+        recommendations = recommendation_payload["recommendations"]
         planned_widgets = []
         skipped_widgets = []
         existing_fingerprints = {
@@ -4838,10 +4394,9 @@ def command_add_recommended_widgets(args: argparse.Namespace) -> None:
             )
             candidate_widget_ids.append(widget_id)
             widget_args = recommendation_to_widget_args(recommendation)
-            title, source_key, config = build_widget_config(
-                connection,
+            title, source_key, config = _new_widget_config(
+                source,
                 widget_type,
-                table_key,
                 widget_id,
                 base_index + len(planned_widgets),
                 widget_args,
@@ -4961,6 +4516,13 @@ def refresh_payload_files(db_path: Path, *, force: bool = False) -> bool:
     return bool(write_payload_files(payload, force=force))
 
 
+def print_refreshed_mutation(
+    args: argparse.Namespace, outcome: AuditedMutationResult[Any], result: dict[str, Any],
+) -> None:
+    refreshed = refresh_payload_files(args.db)
+    print_payload({**result, "payloadRefreshed": refreshed, "audit": outcome.receipt()}, args.json)
+
+
 def refresh_payload_files_after_commit(
     db_path: Path,
     *,
@@ -4978,146 +4540,22 @@ def command_refresh_data(args: argparse.Namespace) -> None:
     print_payload({"refreshed": ["api/dashboard-data"] if refreshed else [], "legacyStaticExport": False}, args.json)
 
 
-def build_widget_config(
-    connection: sqlite3.Connection,
-    widget_type: str,
-    table_key: str,
-    widget_id: str,
-    widget_index: int,
-    args: argparse.Namespace,
-    view: dict[str, Any] | None = None,
-) -> tuple[str, str, dict[str, Any]]:
-    all_columns = table_data_columns(connection, table_key) if table_key else []
-    columns = view_columns_from_config(view, all_columns) if view else all_columns
-    metric_columns = analysis_field_names(connection, table_key, all_columns) if table_key else []
-    measures, dimensions = (
-        infer_table_field_roles(connection, table_key, columns) if table_key else ([], [])
-    )
-
-    dimension = "" if widget_type in {"metric", "histogram"} else args.dimension or infer_widget_dimension(widget_type, columns, dimensions)
-    secondary_dimension = str(getattr(args, "secondary_dimension", "") or "")
-    measure = args.measure or ("" if widget_type == "slicer" else measures[0] if measures else "")
-    secondary_measure = str(getattr(args, "secondary_measure", "") or "")
-    secondary_aggregation = str(getattr(args, "secondary_agg", "") or "sum")
-    histogram_bins = max(2, min(50, int(getattr(args, "histogram_bins", 12) or 12)))
-    aggregation = args.agg or ("count" if widget_type in {"slicer", "table", "text", "histogram"} else "sum" if measure else "count")
-    if aggregation not in VALID_WIDGET_AGGREGATIONS:
-        raise CliError(f"不支持的组件聚合方式：{aggregation}")
-    if aggregation == "count" and widget_type != "histogram":
-        measure = ""
-    metric_formula_text = str(getattr(args, "metric_formula", "") or "").strip()
-    metric_formula_name = str(getattr(args, "metric_name", "") or "").strip()
-    metric_formula_prompt = str(getattr(args, "metric_formula_prompt", "") or "").strip()
-    if table_key:
-        if dimension:
-            validate_column(columns, dimension, "维度字段")
-        if secondary_dimension:
-            validate_column(columns, secondary_dimension, "系列/层级维度字段")
-            if secondary_dimension == dimension:
-                raise CliError("主维度和系列/层级维度不能相同")
-        if measure:
-            validate_column(metric_columns, measure, "指标字段")
-        if secondary_measure:
-            validate_column(metric_columns, secondary_measure, "第二指标字段")
-            if secondary_measure == measure:
-                raise CliError("散点图 X/Y 指标不能相同")
-        if widget_type in {"stacked-bar", "heatmap"} and not secondary_dimension:
-            secondary_dimension = next((field for field in dimensions if field != dimension), "")
-            if not secondary_dimension:
-                raise CliError("堆叠条形图和热力图需要两个不同维度")
-        if widget_type == "scatter" and not secondary_measure:
-            secondary_measure = next((field for field in measures if field != measure), "")
-            if not measure or not secondary_measure:
-                raise CliError("散点图需要两个不同数值指标")
-        if widget_type == "histogram" and not measure:
-            raise CliError("直方图需要一个数值字段")
-        if metric_formula_text:
-            if widget_type in {"text", "table", "slicer", "scatter", "histogram"}:
-                raise CliError("文本、明细表、切片器、散点图和直方图不支持公式计算")
-            try:
-                parse_and_validate_formula(metric_formula_text, mode="aggregate", available_fields=set(metric_columns))
-            except FormulaError as error:
-                raise CliError(f"公式计算无效：{error}") from error
-            measure = ""
-    if widget_type in {"metric", "histogram"}:
-        dimension = ""
-    if widget_type in {"text", "table"} and not args.dimension:
-        dimension = ""
-    if widget_type in {"slicer", "text", "table"} and not args.measure:
-        measure = ""
-    time_grain = getattr(args, "time_grain", None)
-    if time_grain is None:
-        time_grain = "month" if widget_type == "line" and dimension and is_date_like_column(dimension) else ""
-    if time_grain and time_grain not in VALID_TIME_GRAINS:
-        raise CliError("时间粒度只支持 day/month/quarter/year")
-    dimension_count = len([field for field in (dimension, secondary_dimension) if field])
-    if widget_type in {"metric", "histogram"}:
-        dimension_count = 0
-    if widget_type == "metric":
-        measure_count = 1
-    elif widget_type == "histogram":
-        measure_count = 1 if measure else 0
-    else:
-        measure_count = len([field for field in (metric_formula_text or measure, secondary_measure) if field])
-        if not measure_count and widget_type not in {"slicer", "text", "table"}:
-            measure_count = 1
-    capability_check = validate_chart_request(
-        widget_type,
-        dimension_count=dimension_count,
-        measure_count=measure_count,
-        registry=CHART_CAPABILITY_REGISTRY,
-    )
-    if not capability_check["ok"]:
-        raise CliError("；".join(issue["message"] for issue in capability_check["issues"]))
-    widget_filters = []
-    if getattr(args, "filter", None):
-        if widget_type == "text":
-            raise CliError("文本组件不支持组件筛选")
-        widget_filters = [parse_widget_filter(item, columns) for item in args.filter]
-    title = args.title or {
-        "metric": f"{measure} 汇总" if measure and aggregation != "count" else "记录数",
-        "bar": f"{dimension} 分布" if dimension else "柱状图",
-        "line": f"{dimension} 趋势" if dimension else "折线图",
-        "pie": f"{dimension} 构成" if dimension else "饼图",
-        "table": "明细表",
-        "text": "文本",
-        "slicer": f"{dimension} 筛选器" if dimension else "切片器",
-        "stacked-bar": f"{dimension}按{secondary_dimension}构成" if dimension and secondary_dimension else "堆叠条形图",
-        "scatter": f"{measure}与{secondary_measure}关系" if measure and secondary_measure else "散点图",
-        "heatmap": f"{dimension}与{secondary_dimension}热力" if dimension and secondary_dimension else "热力图",
-        "waterfall": f"{dimension}增减贡献" if dimension else "瀑布图",
-        "treemap": f"{dimension}层级构成" if dimension else "矩形树图",
-        "histogram": f"{measure}分布" if measure else "直方图",
-    }[widget_type]
-    table_name = table_display_name(connection, table_key, fallback="")
-    subtitle = args.subtitle if args.subtitle is not None else (view["name"] if view else table_name)
-    config = {
-        "schemaVersion": 1,
-        "subtitle": subtitle,
-        "textContent": args.text_content if widget_type == "text" else "",
-        "dataMode": "view" if view else "table",
-        "viewKey": view["viewKey"] if view else "",
-        "dimension": dimension,
-        "secondaryDimension": secondary_dimension,
-        "timeGrain": time_grain,
-        "measure": measure,
-        "secondaryMeasure": secondary_measure,
-        "secondaryAggregation": secondary_aggregation,
-        "histogramBins": histogram_bins,
-        "metricFormulaText": "" if widget_type == "text" else metric_formula_text,
-        "metricFormulaName": "" if widget_type == "text" else ((metric_formula_name or title) if metric_formula_text else ""),
-        "metricFormulaDraftPrompt": "" if widget_type == "text" else metric_formula_prompt,
-        "aggregation": aggregation,
+def _widget_display_options(args: argparse.Namespace, *, filters: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """普通组件包含切片器选项和局部筛选，跨表组件只保存公共显示选项。"""
+    slicer_options = {} if filters is None else {
+        "slicerDisplay": args.slicer_display,
+        "slicerMultiSelect": args.slicer_multi_select,
+        "slicerSearchable": not args.no_slicer_search,
+        "filters": filters,
+    }
+    return {
         "sortBy": getattr(args, "sort_by", "metric"),
         "sortDirection": args.sort_direction,
         "topN": args.top_n,
         "valueFormat": args.value_format,
         "decimalPlaces": args.decimal_places,
         "tableColumnLimit": args.table_column_limit,
-        "slicerDisplay": args.slicer_display,
-        "slicerMultiSelect": args.slicer_multi_select,
-        "slicerSearchable": not args.no_slicer_search,
-        "filters": widget_filters,
+        **slicer_options,
         "showLegend": not args.hide_legend,
         "showAxis": not args.hide_axis,
         "showDataLabel": args.show_data_label,
@@ -5130,138 +4568,80 @@ def build_widget_config(
         "lineSmooth": not args.no_line_smooth,
         "areaFill": args.area_fill,
         "pieShape": args.pie_shape,
+    }
+
+
+def build_widget_config(
+    connection: sqlite3.Connection,
+    widget_type: str,
+    table_key: str,
+    widget_id: str,
+    widget_index: int,
+    args: argparse.Namespace,
+    view: dict[str, Any] | None = None,
+) -> tuple[str, str, dict[str, Any]]:
+    return _new_widget_config(_WidgetSource(connection, table_key, view=view), widget_type, widget_id, widget_index, args)
+
+
+def _new_widget_config(
+    source: _WidgetSource,
+    widget_type: str,
+    widget_id: str,
+    widget_index: int,
+    args: argparse.Namespace,
+) -> tuple[str, str, dict[str, Any]]:
+    view = source.view
+    columns = source.columns
+    metric_columns = source.metric_columns
+    measures, dimensions = source.field_roles
+    secondary_aggregation = str(getattr(args, "secondary_agg", "") or "sum")
+    histogram_bins = max(2, min(50, int(getattr(args, "histogram_bins", 12) or 12)))
+    metric_formula_text = str(getattr(args, "metric_formula", "") or "").strip()
+    metric_formula_name = str(getattr(args, "metric_name", "") or "").strip()
+    metric_formula_prompt = str(getattr(args, "metric_formula_prompt", "") or "").strip()
+    try:
+        fields = resolve_widget_fields(
+            widget_type,
+            has_source=bool(source.table_key),
+            columns=columns, metric_columns=metric_columns, measures=measures, dimensions=dimensions,
+            dimension=args.dimension, secondary_dimension=str(getattr(args, "secondary_dimension", "") or ""),
+            measure=args.measure, secondary_measure=str(getattr(args, "secondary_measure", "") or ""),
+            aggregation=args.agg, metric_formula_text=metric_formula_text, time_grain=getattr(args, "time_grain", None),
+        )
+    except WidgetConfigError as error:
+        raise CliError(str(error)) from error
+    widget_filters = []
+    if getattr(args, "filter", None):
+        if widget_type == "text":
+            raise CliError("文本组件不支持组件筛选")
+        widget_filters = [parse_widget_filter(item, columns) for item in args.filter]
+    title = args.title or build_widget_title_from_config(widget_type, fields, detailed=False)
+    table_name = source.display_name(fallback="")
+    subtitle = args.subtitle if args.subtitle is not None else (view["name"] if view else table_name)
+    config = {
+        "schemaVersion": 1,
+        "subtitle": subtitle,
+        "textContent": args.text_content if widget_type == "text" else "",
+        "dataMode": "view" if view else "table",
+        "viewKey": view["viewKey"] if view else "",
+        "dimension": fields["dimension"],
+        "secondaryDimension": fields["secondaryDimension"],
+        "timeGrain": fields["timeGrain"],
+        "measure": fields["measure"],
+        "secondaryMeasure": fields["secondaryMeasure"],
+        "secondaryAggregation": secondary_aggregation,
+        "histogramBins": histogram_bins,
+        "metricFormulaText": "" if widget_type == "text" else metric_formula_text,
+        "metricFormulaName": "" if widget_type == "text" else ((metric_formula_name or title) if metric_formula_text else ""),
+        "metricFormulaDraftPrompt": "" if widget_type == "text" else metric_formula_prompt,
+        "aggregation": fields["aggregation"],
+        **_widget_display_options(args, filters=widget_filters),
         "crossFilter": not args.no_cross_filter,
         "drillDown": False if widget_type == "slicer" else not args.no_drill_down,
         "globalFilterTarget": args.global_filter_target,
         "layout": default_widget_layout(widget_type, widget_id, widget_index),
     }
-    return title, table_key, config
-
-
-def build_widget_title_from_config(widget_type: str, config: dict[str, Any]) -> str:
-    dimension = str(config.get("dimension", "") or "")
-    secondary_dimension = str(config.get("secondaryDimension", "") or "")
-    measure = str(config.get("measure", "") or "")
-    secondary_measure = str(config.get("secondaryMeasure", "") or "")
-    aggregation = str(config.get("aggregation", "") or "")
-    if widget_type == "metric":
-        return "记录数" if aggregation == "count" or not measure else f"{measure} 汇总"
-    if widget_type == "line":
-        if dimension and measure:
-            return f"{dimension} {measure}趋势"
-        return f"{dimension} 记录趋势" if dimension else "折线图"
-    if widget_type == "bar":
-        if dimension and measure:
-            return f"{dimension} {measure}排行"
-        return f"{dimension} 分布" if dimension else "柱状图"
-    if widget_type == "pie":
-        if dimension and measure:
-            return f"{dimension} {measure}构成"
-        return f"{dimension} 构成" if dimension else "饼图"
-    if widget_type == "stacked-bar":
-        return f"{dimension}按{secondary_dimension}构成" if dimension and secondary_dimension else "堆叠条形图"
-    if widget_type == "scatter":
-        return f"{measure}与{secondary_measure}关系" if measure and secondary_measure else "散点图"
-    if widget_type == "heatmap":
-        return f"{dimension}与{secondary_dimension}热力" if dimension and secondary_dimension else "热力图"
-    if widget_type == "waterfall":
-        return f"{dimension}增减贡献" if dimension else "瀑布图"
-    if widget_type == "treemap":
-        return f"{dimension}层级构成" if dimension else "矩形树图"
-    if widget_type == "histogram":
-        return f"{measure}分布" if measure else "直方图"
-    if widget_type == "slicer":
-        return f"{dimension} 筛选器" if dimension else "切片器"
-    if widget_type == "table":
-        return "明细表"
-    if widget_type == "text":
-        return "文本"
-    return widget_type or "组件"
-
-
-def retarget_widget_config_to_table(
-    widget_type: str,
-    config: dict[str, Any],
-    *,
-    columns: list[str],
-    metric_columns: list[str],
-    measures: list[str],
-    dimensions: list[str],
-    subtitle: str,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    next_config = dict(config)
-    next_config["schemaVersion"] = 1
-    next_config["dataMode"] = "table"
-    next_config["viewKey"] = ""
-    next_config.pop("relationship", None)
-    changes: dict[str, Any] = {
-        "removedFilters": [],
-        "dimensionBefore": str(next_config.get("dimension", "") or ""),
-        "measureBefore": str(next_config.get("measure", "") or ""),
-        "aggregationBefore": str(next_config.get("aggregation", "") or ""),
-    }
-
-    if widget_type in {"metric", "histogram"}:
-        next_config["dimension"] = ""
-    elif widget_type in {"text", "table"}:
-        next_config["dimension"] = ""
-    else:
-        current_dimension = str(next_config.get("dimension", "") or "")
-        if not current_dimension or current_dimension not in columns:
-            next_config["dimension"] = infer_widget_dimension(widget_type, columns, dimensions)
-
-    current_aggregation = str(next_config.get("aggregation", "") or "")
-    current_measure = str(next_config.get("measure", "") or "")
-    if widget_type in {"slicer", "text", "table"}:
-        next_config["measure"] = ""
-        next_config.setdefault("aggregation", "count")
-    elif current_aggregation == "count" and widget_type != "histogram":
-        next_config["measure"] = ""
-        next_config["aggregation"] = "count"
-    elif not current_measure or current_measure not in metric_columns:
-        next_measure = measures[0] if measures else ""
-        next_config["measure"] = next_measure
-        next_config["aggregation"] = (
-            current_aggregation
-            if current_aggregation in VALID_WIDGET_AGGREGATIONS and current_aggregation != "count" and next_measure
-            else "sum" if next_measure else "count"
-        )
-
-    if widget_type in {"stacked-bar", "heatmap", "treemap"}:
-        current_secondary_dimension = str(next_config.get("secondaryDimension", "") or "")
-        if current_secondary_dimension not in columns or current_secondary_dimension == next_config.get("dimension"):
-            next_config["secondaryDimension"] = next(
-                (field for field in dimensions if field != next_config.get("dimension")),
-                "",
-            )
-    else:
-        next_config["secondaryDimension"] = ""
-    if widget_type == "scatter":
-        current_secondary_measure = str(next_config.get("secondaryMeasure", "") or "")
-        if current_secondary_measure not in metric_columns or current_secondary_measure == next_config.get("measure"):
-            next_config["secondaryMeasure"] = next(
-                (field for field in measures if field != next_config.get("measure")),
-                "",
-            )
-    else:
-        next_config["secondaryMeasure"] = ""
-
-    retained_filters = []
-    for item in next_config.get("filters") if isinstance(next_config.get("filters"), list) else []:
-        if not isinstance(item, dict):
-            continue
-        field = str(item.get("field", "") or "")
-        if field and field in columns:
-            retained_filters.append(item)
-        else:
-            changes["removedFilters"].append(field or "<空字段>")
-    next_config["filters"] = retained_filters
-    next_config["subtitle"] = subtitle
-    changes["dimensionAfter"] = str(next_config.get("dimension", "") or "")
-    changes["measureAfter"] = str(next_config.get("measure", "") or "")
-    changes["aggregationAfter"] = str(next_config.get("aggregation", "") or "")
-    changes["titleAfter"] = build_widget_title_from_config(widget_type, next_config)
-    return next_config, changes
+    return title, source.table_key, config
 
 
 def command_add_widget(args: argparse.Namespace) -> None:
@@ -5380,8 +4760,7 @@ def command_add_widget(args: argparse.Namespace) -> None:
                 "dataMode": str(config.get("dataMode", "table")) if isinstance(config, dict) else "table",
                 "viewKey": str(config.get("viewKey", "")) if isinstance(config, dict) else "",
             }
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({**result, "payloadRefreshed": payload_refreshed, "audit": outcome.receipt()}, args.json)
+    print_refreshed_mutation(args, outcome, result)
 
 
 def command_add_relationship_widget(args: argparse.Namespace) -> None:
@@ -5469,24 +4848,7 @@ def command_add_relationship_widget(args: argparse.Namespace) -> None:
             "dimension": group_name,
             "measure": metric_name,
             "aggregation": widget_aggregation,
-            "sortBy": args.sort_by,
-            "sortDirection": args.sort_direction,
-            "topN": args.top_n,
-            "valueFormat": args.value_format,
-            "decimalPlaces": args.decimal_places,
-            "tableColumnLimit": args.table_column_limit,
-            "showLegend": not args.hide_legend,
-            "showAxis": not args.hide_axis,
-            "showDataLabel": args.show_data_label,
-            "rankingMode": args.ranking_mode,
-            "xAxisTitle": args.x_axis_title,
-            "yAxisTitle": args.y_axis_title,
-            "legendTitle": args.legend_title,
-            "colorPalette": args.color_palette,
-            "barOrientation": args.bar_orientation,
-            "lineSmooth": not args.no_line_smooth,
-            "areaFill": args.area_fill,
-            "pieShape": args.pie_shape,
+            **_widget_display_options(args),
             "crossFilter": True,
             "drillDown": False,
             "layout": default_widget_layout(args.type, widget_id, widget_index),
@@ -5564,8 +4926,7 @@ def command_add_relationship_widget(args: argparse.Namespace) -> None:
             "dataMode": "relationship",
                 "rows": query_result["rows"][: min(len(query_result["rows"]), 5)],
             }
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({**result, "payloadRefreshed": payload_refreshed, "audit": outcome.receipt()}, args.json)
+    print_refreshed_mutation(args, outcome, result)
 
 
 def command_set_widget(args: argparse.Namespace) -> None:
@@ -5621,78 +4982,29 @@ def command_set_widget(args: argparse.Namespace) -> None:
                     active_view = resolve_view(connection, current_view_key, source_key)
                 except CliError:
                     active_view = None
-        all_columns = table_data_columns(connection, source_key) if source_key else []
-        columns = view_columns_from_config(active_view, all_columns) if active_view else all_columns
-        metric_columns = analysis_field_names(connection, source_key, all_columns) if source_key else []
+        source = _WidgetSource(connection, source_key, view=active_view)
+        columns = source.columns
+        metric_columns = source.metric_columns
         if source_changed and source_key:
-            measures, dimensions = infer_table_field_roles(connection, source_key, columns)
-            if widget_type in {"metric", "histogram"}:
-                config["dimension"] = ""
-            elif widget_type in {"text", "table"}:
-                config["dimension"] = ""
-            else:
-                current_dimension = str(config.get("dimension", "") or "")
-                if not current_dimension or current_dimension not in columns:
-                    config["dimension"] = infer_widget_dimension(widget_type, columns, dimensions)
-
-            current_aggregation = str(config.get("aggregation", "") or "")
-            current_measure = str(config.get("measure", "") or "")
-            if widget_type in {"slicer", "text", "table"}:
-                if args.measure is None:
-                    config["measure"] = ""
-                config.setdefault("aggregation", "count")
-            elif current_aggregation == "count" and widget_type != "histogram":
-                if args.measure is None:
-                    config["measure"] = ""
-                config["aggregation"] = "count"
-            elif not current_measure or current_measure not in metric_columns:
-                next_measure = measures[0] if measures else ""
-                config["measure"] = next_measure
-                config["aggregation"] = (
-                    current_aggregation
-                    if current_aggregation in VALID_WIDGET_AGGREGATIONS and current_aggregation != "count" and next_measure
-                    else "sum" if next_measure else "count"
-                )
-            if widget_type in {"stacked-bar", "heatmap", "treemap"}:
-                current_secondary_dimension = str(config.get("secondaryDimension", "") or "")
-                if current_secondary_dimension not in columns or current_secondary_dimension == config.get("dimension"):
-                    config["secondaryDimension"] = next(
-                        (field for field in dimensions if field != config.get("dimension")),
-                        "",
-                    )
-            else:
-                config["secondaryDimension"] = ""
-            if widget_type == "scatter":
-                current_secondary_measure = str(config.get("secondaryMeasure", "") or "")
-                if current_secondary_measure not in metric_columns or current_secondary_measure == config.get("measure"):
-                    config["secondaryMeasure"] = next(
-                        (field for field in measures if field != config.get("measure")),
-                        "",
-                    )
-            else:
-                config["secondaryMeasure"] = ""
+            measures, dimensions = source.field_roles
+            config = retarget_widget_fields(
+                widget_type, config, columns=columns, metric_columns=metric_columns,
+                measures=measures, dimensions=dimensions, has_measure_override=args.measure is not None,
+            )
             if active_view is None and args.subtitle is None:
-                config["subtitle"] = table_display_name(connection, source_key)
-        if args.dimension is not None:
-            if args.dimension:
-                validate_column(columns, args.dimension, "维度字段")
-            config["dimension"] = args.dimension
-        if getattr(args, "secondary_dimension", None) is not None:
-            if args.secondary_dimension:
-                validate_column(columns, args.secondary_dimension, "系列/层级维度字段")
-                if args.secondary_dimension == config.get("dimension"):
-                    raise CliError("主维度和系列/层级维度不能相同")
-            config["secondaryDimension"] = args.secondary_dimension
-        if args.measure is not None:
-            if args.measure:
-                validate_column(metric_columns, args.measure, "指标字段")
-            config["measure"] = args.measure
-        if getattr(args, "secondary_measure", None) is not None:
-            if args.secondary_measure:
-                validate_column(metric_columns, args.secondary_measure, "第二指标字段")
-                if args.secondary_measure == config.get("measure"):
-                    raise CliError("散点图 X/Y 指标不能相同")
-            config["secondaryMeasure"] = args.secondary_measure
+                config["subtitle"] = source.display_name()
+        field_options = {
+            "dimension": args.dimension,
+            "secondaryDimension": getattr(args, "secondary_dimension", None),
+            "measure": args.measure,
+            "secondaryMeasure": getattr(args, "secondary_measure", None),
+        }
+        changes = {field: value for field, value in field_options.items() if value is not None}
+        try:
+            validate_widget_fields(changes, columns=columns, metric_columns=metric_columns, current=config)
+        except WidgetConfigError as error:
+            raise CliError(str(error)) from error
+        config.update(changes)
         if args.agg is not None:
             valid_aggregations = VALID_RELATION_AGGREGATIONS if relationship_config else VALID_WIDGET_AGGREGATIONS
             if args.agg not in valid_aggregations:
@@ -5810,8 +5122,7 @@ def command_set_widget(args: argparse.Namespace) -> None:
             mutation=mutation,
         )
         result = outcome.value or {"updatedWidget": args.widget_id, "type": widget_type, "tableKey": source_key}
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({**result, "payloadRefreshed": payload_refreshed, "audit": outcome.receipt()}, args.json)
+    print_refreshed_mutation(args, outcome, result)
 
 
 def command_copy_widget(args: argparse.Namespace) -> None:
@@ -5918,8 +5229,7 @@ def command_copy_widget(args: argparse.Namespace) -> None:
                 "filtersKept": not args.clear_filters,
                 "filters": len(filters) if isinstance(filters, list) else 0,
             }
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({**result, "payloadRefreshed": payload_refreshed, "audit": outcome.receipt()}, args.json)
+    print_refreshed_mutation(args, outcome, result)
 
 
 def command_remove_widget(args: argparse.Namespace) -> None:
@@ -5953,12 +5263,7 @@ def command_remove_widget(args: argparse.Namespace) -> None:
             details={},
             mutation=mutation,
         )
-    payload_refreshed = refresh_payload_files(args.db)
-    print_payload({
-        **(outcome.value or {"removedWidget": args.widget_id, "title": "", "dashboardKey": ""}),
-        "payloadRefreshed": payload_refreshed,
-        "audit": outcome.receipt(),
-    }, args.json)
+    print_refreshed_mutation(args, outcome, outcome.value or {"removedWidget": args.widget_id, "title": "", "dashboardKey": ""})
 
 
 def command_set_import_policy(args: argparse.Namespace) -> None:
@@ -6129,8 +5434,6 @@ def import_job_matches_search(job: dict[str, Any], keyword: str) -> bool:
     result = job.get("result") if isinstance(job.get("result"), dict) else {}
     values.append(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     return keyword in " ".join(str(value) for value in values).lower()
-
-
 
 
 def command_status(args: argparse.Namespace) -> None:

@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import dashboard_server
+import local_http
 import bi_cli
 import storage_engine as storage_engine_module
 import workspace_registry as workspace_registry_module
@@ -202,14 +203,14 @@ with tempfile.TemporaryDirectory(prefix="abcd-request-scope-") as temporary:
             activation_handler.clear_workspace_context()
 
         cleanup_handler = request_scope_handler()
-        original_handle_one_request = dashboard_server.SimpleHTTPRequestHandler.handle_one_request
+        original_handle_one_request = local_http.SimpleHTTPRequestHandler.handle_one_request
 
         def activate_then_fail(handler: dashboard_server.DashboardHandler) -> None:
             assert handler.activate_workspace_context(user_workspace_key, sandbox["key"])
             assert dashboard_server.current_web_agent_context_receipt() is not None
             raise RuntimeError("injected request dispatch failure")
 
-        dashboard_server.SimpleHTTPRequestHandler.handle_one_request = activate_then_fail
+        local_http.SimpleHTTPRequestHandler.handle_one_request = activate_then_fail
         try:
             try:
                 dashboard_server.DashboardHandler.handle_one_request(cleanup_handler)
@@ -218,7 +219,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-request-scope-") as temporary:
             else:
                 raise AssertionError("request cleanup regression did not raise the injected failure")
         finally:
-            dashboard_server.SimpleHTTPRequestHandler.handle_one_request = original_handle_one_request
+            local_http.SimpleHTTPRequestHandler.handle_one_request = original_handle_one_request
         assert cleanup_handler._workspace_context_tokens == []
         assert cleanup_handler._web_agent_context_manager is None
         assert dashboard_server.current_web_agent_context_receipt() is None
@@ -434,14 +435,17 @@ assert 'run_agent_ask_process' not in server_text
 assert '当前工作区不能直接归档或删除，请先切换到其他工作区' in server_text
 assert 'action not in {"archive", "restore", "delete"}' in server_text
 assert 'delete_registered_workspace(' in server_text
-assert 'class DashboardHttpServer(ThreadingHTTPServer):' in server_text
-assert 'request_queue_size = 64' in server_text
-assert 'daemon_threads = True' in server_text
-assert 'protocol_version = "HTTP/1.1"' in server_text
+transport_text = Path(local_http.__file__).read_text(encoding="utf-8")
+assert issubclass(dashboard_server.DashboardHandler, local_http.LocalRequestHandler)
+assert dashboard_server.DashboardHttpServer is local_http.DashboardHttpServer
+assert 'class DashboardHttpServer(ThreadingHTTPServer):' in transport_text
+assert 'request_queue_size = 64' in transport_text
+assert 'daemon_threads = True' in transport_text
+assert 'protocol_version = "HTTP/1.1"' in transport_text
 assert 'self.clear_workspace_context()' in server_text
-assert 'request.settimeout(HTTP_REQUEST_IO_IDLE_TIMEOUT_SECONDS)' in server_text
-assert 'MAX_JSON_BODY_BYTES = bounded_environment_bytes(' in server_text
-assert '"CROSS_ORIGIN_REQUEST_REJECTED"' in server_text
+assert 'request.settimeout(HTTP_REQUEST_IO_IDLE_TIMEOUT_SECONDS)' in transport_text
+assert 'MAX_JSON_BODY_BYTES = bounded_environment_bytes(' in transport_text
+assert '"CROSS_ORIGIN_REQUEST_REJECTED"' in transport_text
 assert '"WORKSPACE_SCOPE_REQUIRED"' in server_text
 assert '"WORKSPACE_SCOPE_INVALID"' in server_text
 assert 'self.validate_api_workspace_scope(route)' in server_text

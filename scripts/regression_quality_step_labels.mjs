@@ -153,6 +153,7 @@ function checkPreflightAutoScope(filePath) {
     ...[
       'field_equivalence_worker.py', 'field_equivalence_store.py', 'relationship_effect.py',
       'dashboard_save.py', 'browser_runtime.py', 'douyin_bridge.py',
+      'dashboard_filters.py', 'dashboard_pages.py', 'dashboard_widget_config.py', 'local_http.py', 'talent_sync_service.py',
       'relationship_tools.py', 'semantic_query_planner.py', 'import_dashboard_data.py',
       'import_job_runtime.py', 'source_lifecycle.py', 'dashboard_templates.py', 'product_hardening.py',
       'operation_worker.py', 'operation_runtime.py', 'storage_migration.py', 'runtime_dependencies.py',

@@ -305,6 +305,11 @@ def _retained_widgets(saved: list[dict], retained_ids: list[str], rows: WidgetRo
     return saved[:-len(rows)]
 
 
+def normalize_canvas_width_mode(value: Any) -> str:
+    mode = str(value or "stretch").strip()
+    return mode if mode in {"stretch", "center"} else "stretch"
+
+
 def prepare_dashboard_save(
     payload: dict, *, dashboard_key: str, change_source: str, timestamp: str, retained_ids: list[str] | None,
 ) -> DashboardSave:
@@ -333,11 +338,10 @@ def prepare_dashboard_save(
             raise DashboardSaveError("追加请求只能提交新增组件及其布局")
         widget_ids.update(retained_ids)
 
-    canvas = str(payload.get("canvasWidthMode") or "stretch").strip()
     return DashboardSave(
         dashboard_key=dashboard_key,
         name=str(payload.get("dashboardName") or "").strip(),
-        canvas_width_mode=canvas if canvas in {"stretch", "center"} else "stretch",
+        canvas_width_mode=normalize_canvas_width_mode(payload.get("canvasWidthMode")),
         widgets=cards,
         filters=[_prepare_filter(index, item, widget_ids) for index, item in enumerate(filters)],
         retained_ids=retained_ids,

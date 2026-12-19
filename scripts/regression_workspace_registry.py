@@ -28,6 +28,7 @@ import coding_agent_manage_user_workspace_password as coding_agent_password_admi
 import product_hardening as product_hardening_module
 import settings_registry
 import talent_map_service
+import talent_sync_service
 import runtime_dependencies as runtime_dependencies_module
 import storage_engine as storage_engine_module
 import storage_migration as storage_migration_module
@@ -5821,19 +5822,27 @@ with tempfile.TemporaryDirectory(prefix="talent-conflict-scope-", dir=tmp_root) 
     scope_workspace_token = ACTIVE_WORKSPACE_KEY.set("token-workspace-a")
     try:
         scope_state = register_talent_sync_conflicts([{"talentId": "scope-test"}])
-        foreign_user_token = ACTIVE_USER_WORKSPACE_KEY.set("token-user-b")
-        foreign_workspace_token = ACTIVE_WORKSPACE_KEY.set("token-workspace-b")
-        try:
+        for user_key, workspace_key in (
+            ("token-user-b", "token-workspace-a"),
+            ("token-user-a", "token-workspace-b"),
+            ("token-user-b", "token-workspace-b"),
+        ):
+            foreign_user_token = ACTIVE_USER_WORKSPACE_KEY.set(user_key)
+            foreign_workspace_token = ACTIVE_WORKSPACE_KEY.set(workspace_key)
             try:
-                take_talent_sync_conflicts(scope_state["conflictToken"])
-            except PermissionError:
-                pass
-            else:
-                raise AssertionError("foreign workspace should not consume another workspace's conflict token")
-        finally:
-            ACTIVE_WORKSPACE_KEY.reset(foreign_workspace_token)
-            ACTIVE_USER_WORKSPACE_KEY.reset(foreign_user_token)
+                expect_typed_error(lambda: take_talent_sync_conflicts(scope_state["conflictToken"]), PermissionError)
+            finally:
+                ACTIVE_WORKSPACE_KEY.reset(foreign_workspace_token)
+                ACTIVE_USER_WORKSPACE_KEY.reset(foreign_user_token)
+        sync = dashboard_server.active_talent_sync()
+        with dashboard_server.open_connection() as connection:
+            sync.reserve_conflicts(connection, scope_state["conflictToken"])
+            expect_error(lambda: sync.reserve_conflicts(connection, scope_state["conflictToken"]), "正在处理")
+            connection.rollback()
         assert take_talent_sync_conflicts(scope_state["conflictToken"])[0]["talentId"] == "scope-test"
+        with patch.object(talent_sync_service, "time", SimpleNamespace(time=lambda: 0)):
+            expired = register_talent_sync_conflicts([{"talentId": "expired"}])
+        expect_error(lambda: take_talent_sync_conflicts(expired["conflictToken"]), "已过期")
         invalidated_state = register_talent_sync_conflicts([{"talentId": "obsolete"}])
         register_talent_sync_conflicts([])
         expect_error(lambda: take_talent_sync_conflicts(invalidated_state["conflictToken"]), "已过期")
@@ -6081,7 +6090,6 @@ with tempfile.TemporaryDirectory(prefix="talent-table-sync-transaction-", dir=tm
         connection.commit()
 
     previous_db_path = dashboard_server.DB_PATH
-    previous_cleanup_builder = dashboard_server.build_source_cleanup_candidates
     dashboard_server.DB_PATH = sync_db
     sync_descriptor_token = dashboard_server.ACTIVE_WORKSPACE_STORAGE_DESCRIPTOR.set(
         WorkspaceStorageDescriptor("duckdb", sync_db, "user-main", "main")
@@ -6098,8 +6106,8 @@ with tempfile.TemporaryDirectory(prefix="talent-table-sync-transaction-", dir=tm
             dashboard_server.DashboardHandler.sync_table_talent_map(handler)
             return captured
 
-        dashboard_server.build_source_cleanup_candidates = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("cleanup failed"))
-        cleanup_failed = sync_with_fake_handler("sync-cleanup-failure")
+        with patch.object(talent_sync_service, "build_source_cleanup_candidates", side_effect=RuntimeError("cleanup failed")):
+            cleanup_failed = sync_with_fake_handler("sync-cleanup-failure")
         assert cleanup_failed["status"] == 500
         assert cleanup_failed["payload"]["code"] == "TALENT_SYNC_TRANSACTION_FAILED"
         with closing(open_sync_database(read_only=True)) as connection:
@@ -6108,7 +6116,6 @@ with tempfile.TemporaryDirectory(prefix="talent-table-sync-transaction-", dir=tm
             assert "导入任务日志" not in table_names
             assert "操作审计" not in table_names
 
-        dashboard_server.build_source_cleanup_candidates = previous_cleanup_builder
         with patch.object(WorkspaceDatabaseConnection, "execute", autospec=True,
                           side_effect=WorkspaceDatabaseConnection.execute) as executed:
             synced = sync_with_fake_handler("sync-success")
@@ -6196,6 +6203,10 @@ with tempfile.TemporaryDirectory(prefix="talent-table-sync-transaction-", dir=tm
         assert conflicted["payload"]["requiresConflictResolution"] is True
         assert conflicted["payload"]["conflicts"][0]["existingValue"] == "人工昵称"
         conflict_token = conflicted["payload"]["conflictToken"]
+        replayed_conflict = sync_with_fake_handler("sync-conflict-persistence")["payload"]
+        assert replayed_conflict["audit"]["replayed"] is True
+        for key in ("conflicts", "conflictToken", "requiresConflictResolution", "sourceCleanupCandidates"):
+            assert replayed_conflict[key] == conflicted["payload"][key]
         with closing(open_sync_database(read_only=True)) as connection:
             receipt_details = json.loads(connection.execute(
                 'SELECT "结果JSON" FROM "导入任务日志" WHERE "任务键" = ?',
@@ -6247,7 +6258,6 @@ with tempfile.TemporaryDirectory(prefix="talent-table-sync-transaction-", dir=tm
             "payload": {"error": "请先在关联建模中配置至少一条达人映射关系"},
         }
     finally:
-        dashboard_server.build_source_cleanup_candidates = previous_cleanup_builder
         dashboard_server.DB_PATH = previous_db_path
         dashboard_server.ACTIVE_WORKSPACE_STORAGE_DESCRIPTOR.reset(sync_descriptor_token)
         gc.collect()
@@ -6337,6 +6347,14 @@ with tempfile.TemporaryDirectory(prefix="talent-conflicts-", dir=tmp_root) as te
                 "sourceTime": "2026-07-17T01:00:00",
             }
 
+        # A rejected request cannot release the reservation belonging to an earlier one.
+        busy_token = register_talent_sync_conflicts([table_conflict("creator-a", "manual-a", "source-a")])["conflictToken"]
+        with dashboard_server.open_connection() as connection:
+            dashboard_server.active_talent_sync().reserve_conflicts(connection, busy_token)
+        busy = resolve_token_with_fake_handler(busy_token, "keep")
+        assert busy["status"] == 409 and "正在处理" in busy["payload"]["error"], busy
+        expect_error(lambda: take_talent_sync_conflicts(busy_token), "正在处理")
+
         kept = resolve_with_fake_handler([table_conflict("creator-a", "manual-a", "source-a")], "keep")
         assert kept["status"] == 200 and kept["payload"]["resolution"]["overwrittenCount"] == 0, kept
         assert kept["payload"]["resolutionReceipt"]["conflictRule"] == "keep"
@@ -6404,12 +6422,62 @@ with tempfile.TemporaryDirectory(prefix="talent-conflicts-", dir=tmp_root) as te
 
         stale = resolve_with_fake_handler([
             table_conflict("creator-a", "manual-a-2", "source-a"),
+            table_conflict("creator-a", "manual-a", "source-a"),
             table_conflict("creator-b", "manual-b", "source-b"),
         ], "overwrite")
         assert stale["status"] == 409 and stale["payload"]["code"] == "TALENT_SYNC_CONFLICT_STALE", stale
+        assert [item["stalePart"] for item in stale["payload"]["staleConflicts"]] == ["target", "source"]
+        # 两条差异都通过预检，第二条条件写入失败时，第一条也必须回滚。
+        duplicate = table_conflict("creator-a", "manual-a-2", "source-a")
+        stale_token = register_talent_sync_conflicts([duplicate, duplicate])["conflictToken"]
+        guarded = resolve_token_with_fake_handler(stale_token, "overwrite")
+        assert guarded["status"] == 409 and guarded["payload"]["code"] == "TALENT_SYNC_CONFLICT_STALE", guarded
+        assert guarded["payload"]["staleConflicts"] == [{**duplicate, "stalePart": "target"}]
+        expired = resolve_token_with_fake_handler(stale_token, "overwrite")
+        assert expired["status"] == 409 and expired["payload"]["code"] == "TALENT_SYNC_CONFLICT_EXPIRED"
         with closing(open_conflict_database(read_only=True)) as connection:
+            assert connection.execute('SELECT COUNT(*) FROM "导入任务日志"').fetchone()[0] == 503
+            assert connection.execute('SELECT COUNT(*) FROM "操作审计"').fetchone()[0] == 3
             assert connection.execute('SELECT "视频账号" FROM "达人映射" WHERE "达人ID" = ?', ("creator-a",)).fetchone()[0] == "manual-a-2"
             assert connection.execute('SELECT "视频账号" FROM "达人映射" WHERE "达人ID" = ?', ("creator-b",)).fetchone()[0] == "manual-b"
+
+        with closing(open_conflict_database()) as connection:
+            save_nickname = talent_sync_service.persist_douyin_nickname
+            assert save_nickname(connection, "creator-a", "首次昵称", "t1") == (True, None)
+            assert save_nickname(connection, "creator-a", "首次昵称", "t2") == (False, None)
+            filled, earlier = save_nickname(connection, "creator-a", "最新昵称", "t3")
+            assert not filled and earlier["existingValue"] == "首次昵称"
+            filled, latest = save_nickname(connection, "creator-a", "最新昵称", "t4")
+            assert not filled and latest == {**earlier, "sourceTime": "t4"}
+            assert load_talent_conflict_source_snapshot(connection, latest) == ("最新昵称", "t4")
+            connection.commit()
+
+        with patch.object(dashboard_server, "fetch_douyin_nickname", side_effect=AssertionError("unexpected lookup")):
+            stale = resolve_with_fake_handler([earlier], "overwrite")
+            assert stale["status"] == 409 and stale["payload"]["staleConflicts"][0]["currentSourceTime"] == "t4"
+            resolved = resolve_with_fake_handler([latest], "overwrite")
+            assert resolved["status"] == 200 and resolved["payload"]["resolution"]["overwrittenCount"] == 1
+        with closing(open_conflict_database(read_only=True)) as connection:
+            row = load_talent_map_row(connection, "creator-a")
+            assert (row["达人昵称"], row["视频账号"], row["抖音同步状态"]) == ("最新昵称", "manual-a-2", "success")
+
+        # A replay returns an empty change set and must leave the latest pending decision alone.
+        handler = object.__new__(dashboard_server.DashboardHandler)
+        handler.headers = {}
+        handler.read_json_body = lambda: {"talentIds": [], "requestKey": "douyin-empty-regression"}
+        handler.request_actor = lambda: "regression"
+        handler.request_role = lambda: "owner"
+        responses = []
+        handler.send_json = lambda payload, status=200: responses.append((status, payload))
+        with patch.object(dashboard_server, "fetch_douyin_nickname") as lookup:
+            handler.sync_douyin_talent_map()
+            pending = register_talent_sync_conflicts([latest])
+            handler.sync_douyin_talent_map()
+            lookup.assert_not_called()
+        assert [status for status, _ in responses] == [200, 200], responses
+        assert [data["audit"]["replayed"] for _, data in responses] == [False, True]
+        assert responses[1][1]["conflictToken"] == ""
+        assert take_talent_sync_conflicts(pending["conflictToken"]) == [latest]
     finally:
         dashboard_server.DB_PATH = previous_db_path
         dashboard_server.ACTIVE_WORKSPACE_STORAGE_DESCRIPTOR.reset(conflict_descriptor_token)

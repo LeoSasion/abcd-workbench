@@ -7,7 +7,6 @@ import logging
 import os
 import re
 import secrets
-import socket
 import sqlite3
 import stat
 import subprocess
@@ -17,17 +16,26 @@ import uuid
 from copy import deepcopy
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Mapping
 from urllib.parse import parse_qs, unquote, urlparse
 
 import douyin_bridge
+from local_http import (
+    MAX_UPLOAD_BODY_BYTES,
+    DashboardHttpServer,
+    LocalRequestHandler,
+    RequestBodyError,
+    bounded_environment_bytes,
+    bounded_environment_seconds,
+    validated_local_bind_host,
+)
 from browser_runtime import NODE_EXE, PLAYWRIGHT_PACKAGE, find_chrome_executable
 from douyin_bridge import (
     DOUYIN_AUTH_KEY,
@@ -54,6 +62,7 @@ from connector_sync import (
     ConnectorCapabilityError,
     assert_connector_save_allowed,
     delete_connector_settings,
+    connector_sync_audit_details,
     connector_sync_result_for_request,
     complete_connector_sync_postprocess,
     ensure_connector_table,
@@ -126,7 +135,7 @@ from bi_metadata import (
     list_theme_palettes,
     read_theme_palette,
     next_table_view_sort,
-    normalize_asset_origin,
+    asset_creation_metadata,
     normalize_metric_formula_key,
     plan_recommended_index,
     delete_theme_palette,
@@ -142,7 +151,8 @@ from bi_metadata import (
 )
 from llm_config_registry import build_global_llm_candidate, initialize_global_llm_config, load_global_llm_private_config
 from llm_client import test_connection as test_llm_config_connection
-from dashboard_save import DashboardAppendConflict, DashboardSaveError, prepare_dashboard_save
+from dashboard_pages import new_dashboard_state
+from dashboard_save import DashboardAppendConflict, DashboardSaveError, normalize_canvas_width_mode, prepare_dashboard_save
 from dashboard_schema import (
     can_delete_dashboard,
     dashboard_exists,
@@ -176,15 +186,11 @@ from system_status_service import build_system_status, pending_repair_count, val
 from export_dashboard_data import build_payload as build_database_payload, load_app_config, write_payload_files
 from view_edits import ViewEditConflict, annotate_view_targets, validate_view_edit, validate_view_source
 from import_dashboard_data import (
-    TALENT_SYNC_VIDEO_FILL_COUNT_DETAIL,
-    TALENT_TABLE_SYNC_JOB_TYPE,
     ImportValidationError,
     build_post_import_recommendations,
     build_staged_import_preview,
     delete_import_job,
     execute_staged_import,
-    get_import_job_log,
-    insert_import_job,
     list_import_jobs,
     replace_schema_plan_revision,
     stage_uploaded_table,
@@ -242,9 +248,6 @@ from talent_map_service import (
     TalentImportError,
     apply_talent_map_import,
     build_reference_sources,
-    ensure_talent_map_table as service_ensure_talent_map_table,
-    find_talent_sources_for_sync,
-    load_talent_conflict_source_snapshot,
     load_talent_map_row,
     load_talent_map_rows,
     normalize_talent_map_edit,
@@ -253,12 +256,20 @@ from talent_map_service import (
     preview_talent_map_import,
     sync_talent_sources,
 )
+from talent_sync_service import (
+    TalentConflictStale,
+    TalentSyncService,
+    TalentSyncSourcesMissing,
+    ensure_talent_map_sync_columns,
+    persist_douyin_nickname,
+    replay_conflict_resolution,
+    replay_table_sync,
+)
 from source_lifecycle import (
     SourceCleanupBlocked,
     SourceCleanupPlanStale,
     SourceLifecycleError,
     build_source_cleanup_plan,
-    build_source_cleanup_candidates,
     cleanup_source,
     delete_table_source,
     read_source_delete_audit_replay,
@@ -496,20 +507,6 @@ ACTIVE_WORKSPACE_INFO: ContextVar[dict[str, Any] | None] = ContextVar("active_wo
 USER_WORKSPACE_SESSION_TTL_SECONDS = 8 * 60 * 60
 USER_WORKSPACE_SESSIONS: dict[str, tuple[str, float, str, str]] = {}
 USER_WORKSPACE_SESSION_LOCK = threading.Lock()
-def bounded_environment_seconds(name: str, default: float) -> float:
-    try:
-        return max(1.0, float(os.environ.get(name, str(default))))
-    except (TypeError, ValueError):
-        return max(1.0, float(default))
-
-
-def bounded_environment_bytes(name: str, default: int) -> int:
-    try:
-        return max(1024 * 1024, int(os.environ.get(name, str(default))))
-    except (TypeError, ValueError):
-        return max(1024 * 1024, int(default))
-
-
 TABLE_QUERY_CACHE = TableQueryCache()
 FIELD_CHECK_CACHE = TableQueryCache(max_entries=128)
 QUERY_ADMISSION = QueryAdmission()
@@ -520,13 +517,6 @@ RELATIONSHIP_QUERY_TIMEOUT_SECONDS = bounded_environment_seconds("BI_RELATIONSHI
 FIELD_PROFILE_ANALYSIS_TIMEOUT_SECONDS = bounded_environment_seconds("BI_FIELD_PROFILE_ANALYSIS_TIMEOUT_SECONDS", 180)
 RELATIONSHIP_RECOMMENDATION_TIMEOUT_SECONDS = bounded_environment_seconds("BI_RELATIONSHIP_RECOMMENDATION_TIMEOUT_SECONDS", 90)
 IMPORT_TIMEOUT_SECONDS = bounded_environment_seconds("BI_IMPORT_TIMEOUT_SECONDS", 1800)
-HTTP_REQUEST_TIMEOUT_SECONDS = bounded_environment_seconds("BI_HTTP_REQUEST_TIMEOUT_SECONDS", 30)
-HTTP_REQUEST_IO_IDLE_TIMEOUT_SECONDS = bounded_environment_seconds(
-    "BI_HTTP_REQUEST_IO_IDLE_TIMEOUT_SECONDS",
-    HTTP_REQUEST_TIMEOUT_SECONDS,
-)
-MAX_JSON_BODY_BYTES = bounded_environment_bytes("BI_MAX_JSON_BODY_BYTES", 8 * 1024 * 1024)
-MAX_UPLOAD_BODY_BYTES = bounded_environment_bytes("BI_MAX_UPLOAD_BODY_BYTES", 512 * 1024 * 1024)
 DIRECT_IMPORT_UPLOAD_MEDIA_TYPES = frozenset({
     "application/octet-stream",
     "application/vnd.ms-excel",
@@ -541,19 +531,11 @@ MULTIPART_UPLOAD_ROUTES = frozenset({
     "/api/talent-map/import-preview",
     "/api/talent-map/import",
 })
-_JSON_BODY_UNSET = object()
 IMPORT_SCOPE_QUOTA_BYTES = bounded_environment_bytes("BI_IMPORT_SCOPE_QUOTA_BYTES", 2 * 1024 * 1024 * 1024)
 IMPORT_USER_QUOTA_BYTES = bounded_environment_bytes("BI_IMPORT_USER_QUOTA_BYTES", 8 * 1024 * 1024 * 1024)
 WEB_AGENT_INITIALIZED_SCOPES: set[tuple[str, str, str]] = set()
 WEB_AGENT_INITIALIZE_LOCK = threading.Lock()
 WEB_AGENT_SCHEDULERS: dict[tuple[str, str, str, str], OperationScheduler] = {}
-
-
-class RequestBodyError(ValueError):
-    def __init__(self, message: str, code: str, *, status: int):
-        super().__init__(message)
-        self.code = code
-        self.status = status
 WEB_AGENT_SCHEDULER_LOCK = threading.RLock()
 WEB_AGENT_LIFECYCLE_LOCKS: dict[tuple[str, str, str], threading.RLock] = {}
 WEB_AGENT_LIFECYCLE_LOCKS_LOCK = threading.Lock()
@@ -1817,6 +1799,11 @@ WORKSPACE_SNAPSHOT_REASON_LABELS = {
 }
 
 
+def scoped_request_digest(request_key: str) -> str:
+    scope = f"{active_user_workspace_key()}|{active_workspace_key()}|{request_key}"
+    return hashlib.sha256(scope.encode("utf-8")).hexdigest()
+
+
 def derived_snapshot_request_key(request_key: str, reason: str) -> str:
     return automatic_snapshot_request_key(str(request_key).strip(), reason)
 
@@ -1950,8 +1937,6 @@ def refresh_committed_workspace_payload(
 
 DASHBOARD_DIR = ROOT / "dashboard"
 DOUYIN_SYNC_DELAY_SECONDS = max(3.0, float(os.environ.get("DOUYIN_SYNC_DELAY_SECONDS", "8.0") or "8.0"))
-TALENT_SYNC_CONFLICT_TTL_SECONDS = 300.0
-TALENT_SYNC_CONFLICT_TABLE = "达人同步冲突状态"
 JUSHUITAN_CONFIG_PATH = ROOT / "tmp" / "jushuitan" / "export.config.json"
 JUSHUITAN_RUN_DIR = ROOT / "tmp" / "jushuitan" / "runs"
 JUSHUITAN_SCRIPT_PATH = ROOT / "scripts" / "jushuitan_export_automation.mjs"
@@ -3648,256 +3633,30 @@ def has_column(connection: sqlite3.Connection, table_name: str, column_name: str
     return column_name in table_columns(connection, table_name)
 
 
-def ensure_talent_map_sync_columns(connection: sqlite3.Connection) -> None:
-    service_ensure_talent_map_table(connection)
-    ensure_talent_sync_conflict_table(connection)
-
-
-def ensure_talent_sync_conflict_table(connection: sqlite3.Connection) -> None:
-    connection.execute(
-        f"""
-        CREATE TABLE IF NOT EXISTS {quote_identifier(TALENT_SYNC_CONFLICT_TABLE)} (
-            "冲突令牌" TEXT PRIMARY KEY,
-            "用户工作区键" TEXT NOT NULL,
-            "工作区键" TEXT NOT NULL,
-            "状态JSON" TEXT NOT NULL,
-            "过期时间" REAL NOT NULL,
-            "已占用" INTEGER NOT NULL DEFAULT 0,
-            "创建时间" TEXT NOT NULL,
-            "更新时间" TEXT NOT NULL
-        )
-        """
-    )
-    connection.execute(
-        f"CREATE INDEX IF NOT EXISTS idx_talent_sync_conflict_scope "
-        f"ON {quote_identifier(TALENT_SYNC_CONFLICT_TABLE)} (\"用户工作区键\", \"工作区键\", \"过期时间\")"
-    )
+def active_talent_sync() -> TalentSyncService:
+    return TalentSyncService(active_user_workspace_key(), active_workspace_key())
 
 
 def register_talent_sync_conflicts(
     conflicts: list[dict[str, Any]],
     source_cleanup_sources: list[str | dict[str, Any]] | None = None,
     *,
-    connection: sqlite3.Connection | None = None,
+    connection: WorkspaceDatabaseConnection | None = None,
 ) -> dict[str, Any]:
-    registration = prepare_talent_sync_conflict_registration(conflicts, source_cleanup_sources)
-    publish_talent_sync_conflict_registration(registration, connection=connection)
-    return dict(registration["response"])
-
-
-def prepare_talent_sync_conflict_registration(
-    conflicts: list[dict[str, Any]],
-    source_cleanup_sources: list[str | dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    now = time.time()
-    user_workspace_key = active_user_workspace_key()
-    workspace_key = active_workspace_key()
-    token = secrets.token_urlsafe(24) if conflicts else ""
-    cleanup_snapshots: list[dict[str, Any]] = []
-    for source in source_cleanup_sources or []:
-        if isinstance(source, dict):
-            table_key = str(source.get("tableKey") or "").strip()
-            if not table_key:
-                continue
-            cleanup_snapshots.append({
-                "moduleKey": str(source.get("moduleKey") or ""),
-                "tableKey": table_key,
-                "name": str(source.get("name") or table_key),
-                "planDigest": str(source.get("planDigest") or ""),
-                "disposable": bool(source.get("disposable")),
-            })
-        else:
-            table_key = str(source or "").strip()
-            if table_key:
-                cleanup_snapshots.append({"tableKey": table_key, "planDigest": ""})
-    pending = {
-        "userWorkspaceKey": user_workspace_key,
-        "workspaceKey": workspace_key,
-        "expiresAt": now + TALENT_SYNC_CONFLICT_TTL_SECONDS,
-        "conflicts": [dict(item) for item in conflicts],
-        "sourceCleanupTableKeys": [item["tableKey"] for item in cleanup_snapshots],
-        "sourceCleanupSnapshots": cleanup_snapshots,
-    } if conflicts else None
-    return {
-        "response": {"requiresConflictResolution": bool(conflicts), "conflictToken": token},
-        "pending": pending,
-    }
-
-
-def publish_talent_sync_conflict_registration(
-    registration: dict[str, Any],
-    *,
-    connection: sqlite3.Connection | None = None,
-) -> None:
-    if connection is None:
-        with closing(open_connection()) as owned_connection:
-            publish_talent_sync_conflict_registration(registration, connection=owned_connection)
-            owned_connection.commit()
-        return
-    response = registration["response"]
-    pending = registration.get("pending")
-    user_workspace_key = str((pending or {}).get("userWorkspaceKey") or active_user_workspace_key())
-    workspace_key = str((pending or {}).get("workspaceKey") or active_workspace_key())
-    ensure_talent_sync_conflict_table(connection)
-    connection.execute(
-        f"DELETE FROM {quote_identifier(TALENT_SYNC_CONFLICT_TABLE)} "
-        'WHERE "过期时间" <= ? OR ("用户工作区键" = ? AND "工作区键" = ?)',
-        (time.time(), user_workspace_key, workspace_key),
-    )
-    if pending:
-        timestamp = datetime.now().isoformat(timespec="seconds")
-        state = {
-            "conflicts": pending.get("conflicts") or [],
-            "sourceCleanupTableKeys": pending.get("sourceCleanupTableKeys") or [],
-            "sourceCleanupSnapshots": pending.get("sourceCleanupSnapshots") or [],
-        }
-        connection.execute(
-            f"INSERT INTO {quote_identifier(TALENT_SYNC_CONFLICT_TABLE)} "
-            '("冲突令牌", "用户工作区键", "工作区键", "状态JSON", "过期时间", "已占用", "创建时间", "更新时间") '
-            "VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
-            (
-                str(response["conflictToken"]),
-                user_workspace_key,
-                workspace_key,
-                json.dumps(state, ensure_ascii=False, separators=(",", ":")),
-                float(pending["expiresAt"]),
-                timestamp,
-                timestamp,
-            ),
-        )
-
-
-def reserve_talent_sync_conflict_state(
-    token: str,
-    *,
-    connection: sqlite3.Connection | None = None,
-) -> dict[str, Any]:
-    if connection is None:
-        with closing(open_connection()) as owned_connection:
-            state = reserve_talent_sync_conflict_state(token, connection=owned_connection)
-            owned_connection.commit()
-            return state
-    ensure_talent_sync_conflict_table(connection)
-    connection.execute(
-        f"DELETE FROM {quote_identifier(TALENT_SYNC_CONFLICT_TABLE)} WHERE \"过期时间\" <= ?",
-        (time.time(),),
-    )
-    row = connection.execute(
-        f"SELECT * FROM {quote_identifier(TALENT_SYNC_CONFLICT_TABLE)} WHERE \"冲突令牌\" = ?",
-        (token,),
-    ).fetchone()
-    if not row:
-        raise ValueError("同步差异确认已过期，请重新同步后再选择")
-    if str(row["用户工作区键"] or "") != active_user_workspace_key() or str(row["工作区键"] or "") != active_workspace_key():
-        raise PermissionError("同步差异确认不属于当前工作区")
-    if int(row["已占用"] or 0):
-        raise ValueError("同步差异确认正在处理，请稍后重试")
-    timestamp = datetime.now().isoformat(timespec="seconds")
-    cursor = connection.execute(
-        f"UPDATE {quote_identifier(TALENT_SYNC_CONFLICT_TABLE)} SET \"已占用\" = 1, \"更新时间\" = ? "
-        'WHERE "冲突令牌" = ? AND "已占用" = 0',
-        (timestamp, token),
-    )
-    if cursor.rowcount != 1:
-        raise ValueError("同步差异确认正在处理，请稍后重试")
-    snapshot = decode_json_object_or_empty(str(row["状态JSON"] or "{}"))
-    conflicts = snapshot.get("conflicts")
-    return {
-        "conflicts": [dict(item) for item in conflicts] if isinstance(conflicts, list) else [],
-        "sourceCleanupTableKeys": [
-            str(item) for item in snapshot.get("sourceCleanupTableKeys") or [] if str(item)
-        ],
-        "sourceCleanupSnapshots": [
-            dict(item) for item in snapshot.get("sourceCleanupSnapshots") or [] if isinstance(item, dict)
-        ],
-    }
-
-
-def release_talent_sync_conflict_state(token: str, *, connection: sqlite3.Connection | None = None) -> None:
-    if connection is None:
-        with closing(open_connection()) as owned_connection:
-            release_talent_sync_conflict_state(token, connection=owned_connection)
-            owned_connection.commit()
-        return
-    ensure_talent_sync_conflict_table(connection)
-    connection.execute(
-        f"UPDATE {quote_identifier(TALENT_SYNC_CONFLICT_TABLE)} SET \"已占用\" = 0, \"更新时间\" = ? "
-        'WHERE "冲突令牌" = ? AND "用户工作区键" = ? AND "工作区键" = ?',
-        (datetime.now().isoformat(timespec="seconds"), token, active_user_workspace_key(), active_workspace_key()),
-    )
-
-
-def consume_talent_sync_conflict_state(token: str, *, connection: sqlite3.Connection | None = None) -> None:
-    if connection is None:
-        with closing(open_connection()) as owned_connection:
-            consume_talent_sync_conflict_state(token, connection=owned_connection)
-            owned_connection.commit()
-        return
-    ensure_talent_sync_conflict_table(connection)
-    connection.execute(
-        f"DELETE FROM {quote_identifier(TALENT_SYNC_CONFLICT_TABLE)} "
-        'WHERE "冲突令牌" = ? AND "用户工作区键" = ? AND "工作区键" = ?',
-        (token, active_user_workspace_key(), active_workspace_key()),
-    )
-
-
-def take_talent_sync_conflict_state(token: str, *, connection: sqlite3.Connection | None = None) -> dict[str, Any]:
-    if connection is None:
-        with closing(open_connection()) as owned_connection:
-            state = reserve_talent_sync_conflict_state(token, connection=owned_connection)
-            consume_talent_sync_conflict_state(token, connection=owned_connection)
-            owned_connection.commit()
-            return state
-    state = reserve_talent_sync_conflict_state(token, connection=connection)
-    consume_talent_sync_conflict_state(token, connection=connection)
-    return state
+    with nullcontext(connection) if connection is not None else closing(open_connection()) as target:
+        response, _ = active_talent_sync().register_conflicts(target, conflicts, source_cleanup_sources)
+        if connection is None:
+            target.commit()
+        return response
 
 
 def take_talent_sync_conflicts(token: str) -> list[dict[str, Any]]:
-    return take_talent_sync_conflict_state(token)["conflicts"]
-
-
-def refresh_talent_cleanup_candidates(
-    connection: sqlite3.Connection,
-    snapshots: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    if not snapshots:
-        return []
-    current_candidates = build_source_cleanup_candidates(
-        connection,
-        [str(item.get("tableKey") or "") for item in snapshots],
-    )
-    current_by_table = {
-        str(item.get("tableKey") or ""): item
-        for item in current_candidates
-        if item.get("tableKey")
-    }
-    refreshed: list[dict[str, Any]] = []
-    for snapshot in snapshots:
-        table_key = str(snapshot.get("tableKey") or "")
-        expected_digest = str(snapshot.get("planDigest") or "")
-        current = current_by_table.get(table_key)
-        if current and expected_digest and str(current.get("planDigest") or "") == expected_digest:
-            refreshed.append(current)
-            continue
-        candidate = dict(current or {
-            "moduleKey": str(snapshot.get("moduleKey") or ""),
-            "tableKey": table_key,
-            "name": str(snapshot.get("name") or table_key),
-            "blockers": [],
-            "disposable": bool(snapshot.get("disposable")),
-        })
-        candidate["planDigest"] = expected_digest
-        candidate["allowed"] = False
-        blockers = [dict(item) for item in candidate.get("blockers") or [] if isinstance(item, dict)]
-        blockers.append({
-            "type": "sourceChanged",
-            "label": "来源已变化",
-            "detail": "来源表在同步后已变化，请重新同步",
-        })
-        candidate["blockers"] = blockers
-        refreshed.append(candidate)
-    return refreshed
+    sync = active_talent_sync()
+    with closing(open_connection()) as connection:
+        state = sync.reserve_conflicts(connection, token)
+        sync.consume_conflicts(connection, token)
+        connection.commit()
+        return state["conflicts"]
 
 
 def initialize_auxiliary_talents(connection, item, timestamp):
@@ -3910,105 +3669,6 @@ def initialize_auxiliary_talents(connection, item, timestamp):
     if result["conflicts"]:
         raise ValueError("达人账号存在冲突，已回滚")
     return len(result["talentMap"])
-
-
-def record_talent_operation(
-    connection: sqlite3.Connection,
-    *,
-    job_key: str,
-    job_type: str,
-    action: str,
-    imported_rows: int,
-    inserted_rows: int,
-    updated_rows: int,
-    overwritten_rows: int,
-    skipped_rows: int,
-    before_rows: int,
-    after_rows: int,
-    conflict_rule: str,
-    details: dict[str, Any],
-) -> dict[str, Any]:
-    conflict_items = details.get("conflictItems") if isinstance(details.get("conflictItems"), list) else []
-    raw_conflicts = details.get("conflicts")
-    conflict_count = int(
-        details.get("conflictCount")
-        or len(conflict_items)
-        or (raw_conflicts if not isinstance(raw_conflicts, list) else len(raw_conflicts))
-        or 0
-    )
-    receipt = insert_import_job(connection, {
-        "jobKey": job_key,
-        "jobType": job_type,
-        "source": "frontend",
-        "status": "success",
-        "filename": "",
-        "action": action,
-        "tableKey": TALENT_MAP_TABLE,
-        "moduleKey": "talent-map",
-        "tableName": TALENT_MAP_TABLE,
-        "importedRows": imported_rows,
-        "insertedRows": inserted_rows,
-        "updatedRows": updated_rows,
-        "overwrittenRows": overwritten_rows,
-        "skippedRows": skipped_rows,
-        "beforeRows": before_rows,
-        "afterRows": after_rows,
-        "uniqueFields": ["达人ID"],
-        "conflictRule": conflict_rule,
-        "result": details,
-    })
-    public_receipt = {
-        "jobKey": receipt["jobKey"],
-        "jobType": job_type,
-        "status": "success",
-        "source": "frontend",
-        "action": action,
-        "importedRows": imported_rows,
-        "insertedRows": inserted_rows,
-        "updatedRows": updated_rows,
-        "overwrittenRows": overwritten_rows,
-        "skippedRows": skipped_rows,
-        "beforeRows": before_rows,
-        "afterRows": after_rows,
-        "conflictRule": conflict_rule,
-        "conflicts": conflict_count,
-    }
-    return public_receipt
-
-
-def load_talent_operation_receipt(connection: sqlite3.Connection, job_key: str) -> tuple[dict[str, Any], int]:
-    receipt = get_import_job_log(connection, job_key, include_talent_sync_replay=True)
-    if receipt is None:
-        raise RuntimeError("达人操作幂等重放后无法恢复任务回执")
-    details = receipt.get("result") if isinstance(receipt.get("result"), dict) else {}
-    filled_video_accounts = (
-        details.get(TALENT_SYNC_VIDEO_FILL_COUNT_DETAIL) if receipt["jobType"] == TALENT_TABLE_SYNC_JOB_TYPE else None
-    )
-    # Historical table-sync receipts only stored the combined updatedRows count.
-    if type(filled_video_accounts) is not int or not 0 <= filled_video_accounts <= receipt["updatedRows"]:
-        filled_video_accounts = 0
-    conflict_items = details.get("conflictItems") if isinstance(details.get("conflictItems"), list) else []
-    cleanup_snapshots = details.get("sourceCleanupSnapshots") if isinstance(details.get("sourceCleanupSnapshots"), list) else []
-    return {
-        "jobKey": receipt["jobKey"],
-        "jobType": receipt["jobType"],
-        "status": receipt["status"],
-        "source": receipt["source"],
-        "action": receipt["action"],
-        "importedRows": receipt["importedRows"],
-        "insertedRows": receipt["insertedRows"],
-        "updatedRows": receipt["updatedRows"],
-        "overwrittenRows": receipt["overwrittenRows"],
-        "skippedRows": receipt["skippedRows"],
-        "beforeRows": receipt["beforeRows"],
-        "afterRows": receipt["afterRows"],
-        "conflictRule": receipt["conflictRule"],
-        "conflicts": int(details.get("conflictCount") or len(conflict_items) or details.get("conflicts") or 0),
-        "conflictItems": [dict(item) for item in conflict_items if isinstance(item, dict)],
-        "conflictToken": str(details.get("conflictToken") or ""),
-        "sourceCleanupSnapshots": [dict(item) for item in cleanup_snapshots if isinstance(item, dict)],
-        "sourceTableKeys": [str(item) for item in details.get("sourceTableKeys") or [] if str(item)],
-    }, filled_video_accounts
 
 
 def active_douyin_bridge_scope() -> str:
@@ -4113,25 +3773,7 @@ def export_metadata_config(connection: sqlite3.Connection) -> dict:
     }
 
 
-def finish_early_http_reply(connection: socket.socket, deadline: float) -> None:
-    # Windows may reset a connection closed with unread bytes before the client
-    # sees the response. Send EOF first, then discard a bounded prefix only.
-    try:
-        connection.shutdown(socket.SHUT_WR)
-        remaining = 64 * 1024
-        while remaining and (wait := deadline - time.monotonic()) > 0:
-            connection.settimeout(wait)
-            chunk = connection.recv(min(8192, remaining))
-            if not chunk:
-                break
-            remaining -= len(chunk)
-    except OSError:
-        pass
-
-
-class DashboardHandler(SimpleHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
+class DashboardHandler(LocalRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DASHBOARD_DIR), **kwargs)
 
@@ -4140,17 +3782,10 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self._web_agent_context_manager = None
         self._request_user_workspace_key = ""
         self._request_workspace_key = ""
-        self._json_body_cache = _JSON_BODY_UNSET
-        self._request_body_error_sent = False
-        self._unread_body = False
-        self._request_content_length = 0
-        self._request_media_type = ""
         self._request_actor = "local-owner"
         self._request_role = "owner"
         try:
             super().handle_one_request()
-            if self._unread_body:
-                finish_early_http_reply(self.connection, time.monotonic() + 0.1)
         except WorkspaceOperationLockTimeout as error:
             self.reject_request(str(error), "WORKSPACE_OPERATION_LOCK_TIMEOUT", status=503)
         finally:
@@ -4167,177 +3802,17 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 context.reset(token)
             self._workspace_context_tokens = []
 
-    def reject_request(self, message: str, code: str, *, status: int) -> bool:
-        self.close_connection_with_unread_body()
-        self.send_json({"error": message, "code": code}, status=status)
-        return False
-
-    def validate_local_request_boundary(self) -> bool:
-        host_headers = self.headers.get_all("Host") or []
-        if len(host_headers) != 1:
-            return self.reject_request(
-                "请求必须包含唯一的 localhost Host",
-                "LOCAL_SERVICE_HOST_REQUIRED",
-                status=403,
-            )
-        host_header = str(host_headers[0] or "").strip()
-        host_authority = parse_local_http_authority(
-            host_header,
-            default_port=int(getattr(self.server, "server_port", 80)),
-        )
-        if host_authority is None:
-            return self.reject_request(
-                "ABCD 本地服务只接受 localhost 请求",
-                "LOCAL_SERVICE_HOST_REQUIRED",
-                status=403,
-            )
-        fetch_site = str(self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-        if fetch_site in {"cross-site", "same-site"}:
-            return self.reject_request(
-                "已拒绝非同源浏览器请求",
-                "CROSS_ORIGIN_REQUEST_REJECTED",
-                status=403,
-            )
-        origin_headers = self.headers.get_all("Origin") or []
-        if len(origin_headers) > 1:
-            return self.reject_request(
-                "请求只能包含一个 Origin",
-                "CROSS_ORIGIN_REQUEST_REJECTED",
-                status=403,
-            )
-        origin_header = str(origin_headers[0] if origin_headers else "").strip()
-        if not origin_header:
-            return True
-        origin_authority = parse_local_http_origin(origin_header)
-        if origin_authority != host_authority:
-            return self.reject_request(
-                "请求 Origin 与本地服务地址不一致",
-                "CROSS_ORIGIN_REQUEST_REJECTED",
-                status=403,
-            )
-        return True
-
-    def validate_post_body_headers(self) -> bool:
-        if any(str(value or "").strip() for value in self.headers.get_all("Transfer-Encoding") or []):
-            return self.reject_request(
-                "本地服务不接受分块请求体",
-                "REQUEST_BODY_TRANSFER_ENCODING_UNSUPPORTED",
-                status=400,
-            )
-        length_headers = self.headers.get_all("Content-Length") or []
-        if len(length_headers) > 1:
-            return self.reject_request("Content-Length 不能重复", "REQUEST_BODY_LENGTH_INVALID", status=400)
-        raw_length = str(length_headers[0] if length_headers else "0").strip()
-        try:
-            content_length = int(raw_length)
-        except (TypeError, ValueError):
-            return self.reject_request("Content-Length 格式错误", "REQUEST_BODY_LENGTH_INVALID", status=400)
-        if content_length < 0:
-            return self.reject_request("Content-Length 不能为负数", "REQUEST_BODY_LENGTH_INVALID", status=400)
-        self._request_content_length = content_length
-        self._request_media_type = ""
-        if content_length == 0:
-            return True
-        content_type_headers = self.headers.get_all("Content-Type") or []
-        if len(content_type_headers) != 1:
-            return self.reject_request(
-                "带请求体的 POST 必须包含唯一的 Content-Type",
-                "REQUEST_CONTENT_TYPE_UNSUPPORTED",
-                status=415,
-            )
-        media_type = str(content_type_headers[0] or "").split(";", 1)[0].strip().lower()
-        route = urlparse(self.path).path
-        upload_media_types: frozenset[str] | None = None
+    def upload_media_types(self, route: str) -> frozenset[str] | None:
         if route == "/api/import-uploads":
-            upload_media_types = DIRECT_IMPORT_UPLOAD_MEDIA_TYPES
-        elif route in MULTIPART_UPLOAD_ROUTES:
-            upload_media_types = frozenset({"multipart/form-data"})
-        elif route.startswith("/api/import-folder-copies/"):
+            return DIRECT_IMPORT_UPLOAD_MEDIA_TYPES
+        if route in MULTIPART_UPLOAD_ROUTES:
+            return frozenset({"multipart/form-data"})
+        if route.startswith("/api/import-folder-copies/"):
             relative_route = route.removeprefix("/api/import-folder-copies/")
             parts = [part for part in relative_route.split("/") if part]
             if len(parts) == 2 and parts[1] == "files":
-                upload_media_types = frozenset({"application/octet-stream"})
-        allowed_media_types = upload_media_types or frozenset({"application/json"})
-        if media_type not in allowed_media_types:
-            return self.reject_request(
-                "请求体类型与当前接口不匹配",
-                "REQUEST_CONTENT_TYPE_UNSUPPORTED",
-                status=415,
-            )
-        self._request_media_type = media_type
-        if upload_media_types is None and content_length > MAX_JSON_BODY_BYTES:
-            return self.reject_request(
-                f"JSON 请求体不能超过 {MAX_JSON_BODY_BYTES} 字节",
-                "REQUEST_JSON_BODY_TOO_LARGE",
-                status=413,
-            )
-        if upload_media_types is not None and content_length > MAX_UPLOAD_BODY_BYTES:
-            return self.reject_request(
-                f"上传请求体不能超过 {MAX_UPLOAD_BODY_BYTES} 字节",
-                "REQUEST_UPLOAD_BODY_TOO_LARGE",
-                status=413,
-            )
-        return True
-
-    def send_request_body_error(self, error: Exception) -> bool:
-        body_error = error
-        if isinstance(error, TimeoutError):
-            body_error = RequestBodyError(
-                "读取请求体超时",
-                "REQUEST_BODY_TIMEOUT",
-                status=408,
-            )
-        if not isinstance(body_error, RequestBodyError):
-            return False
-        if not getattr(self, "_request_body_error_sent", False):
-            self._request_body_error_sent = True
-            self.close_connection = True
-            self._unread_body = True
-            self.send_json(
-                {"error": str(body_error), "code": body_error.code},
-                status=body_error.status,
-            )
-        return True
-
-    def _read_json_request_body(self, length: int) -> Any:
-        try:
-            body_bytes = self.rfile.read(length) if length else b"{}"
-        except TimeoutError as error:
-            raise RequestBodyError("读取 JSON 请求体超时", "REQUEST_BODY_TIMEOUT", status=408) from error
-        if length and len(body_bytes) != length:
-            raise RequestBodyError("JSON 请求体不完整", "REQUEST_BODY_INCOMPLETE", status=400)
-        try:
-            body = body_bytes.decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise RequestBodyError("JSON 请求体必须使用 UTF-8", "REQUEST_JSON_ENCODING_INVALID", status=400) from error
-        try:
-            payload = json.loads(body)
-        except json.JSONDecodeError as error:
-            raise RequestBodyError("JSON 格式错误", "REQUEST_JSON_INVALID", status=400) from error
-        if not isinstance(payload, dict):
-            raise RequestBodyError(
-                "JSON 请求体顶层必须是对象",
-                "REQUEST_JSON_OBJECT_REQUIRED",
-                status=400,
-            )
-        return payload
-
-    def prepare_post_body(self) -> bool:
-        if not self.validate_post_body_headers():
-            return False
-        length = int(getattr(self, "_request_content_length", 0) or 0)
-        media_type = str(getattr(self, "_request_media_type", "") or "")
-        if length == 0:
-            self._json_body_cache = {}
-            return True
-        if media_type != "application/json":
-            return True
-        try:
-            self._json_body_cache = self._read_json_request_body(length)
-            return True
-        except RequestBodyError as error:
-            self.send_request_body_error(error)
-            return False
+                return frozenset({"application/octet-stream"})
+        return None
 
     def workspace_scope_policy(self, route: str) -> str:
         method = str(getattr(self, "command", "GET") or "GET").upper()
@@ -4472,13 +3947,6 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             return validated
         raw_value = self.headers.get("X-BI-Workspace-Key")
         return "" if raw_value is None else str(raw_value).strip().lower()
-
-    def close_connection_with_unread_body(self) -> None:
-        """Prevent an authentication rejection body from becoming the next request line."""
-
-        if str(getattr(self, "command", "")).upper() in {"POST", "PUT", "PATCH"}:
-            self.close_connection = True
-            self._unread_body = True
 
     def authorize_user_workspace(self, user_workspace_key: str, *, send_error: bool = True) -> bool:
         try:
@@ -7411,11 +6879,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def update_preferences(self) -> None:
         if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以修改设置"):
             return
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
         if not isinstance(payload, dict):
             self.send_json({"error": "偏好设置必须是 JSON 对象"}, status=400)
             return
@@ -7605,11 +7069,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def update_theme_palette(self) -> None:
         if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以管理主题"):
             return
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
         action = str(payload.get("action") or "upsert").strip()
         try:
             with open_connection() as connection:
@@ -7781,11 +7241,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def apply_config_export(self) -> None:
         if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以应用配置"):
             return
-        try:
-            body = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        body = self.read_json_body()
         if not isinstance(body, dict):
             self.send_json({"error": "配置导入请求必须是 JSON 对象"}, status=400)
             return
@@ -7899,11 +7355,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def update_douyin_auth(self) -> None:
         if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以管理抖音凭据"):
             return
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         action = str(payload.get("action") or "save").strip().lower()
         if action not in {"save", "clear"}:
@@ -8055,13 +7507,6 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         with open_connection() as connection:
             auth_status = public_douyin_auth_status(load_douyin_auth(connection))
         self.send_json({"bridge": normalize_bridge_status(status, auth_status)})
-
-    def read_json_body(self) -> dict:
-        cached = getattr(self, "_json_body_cache", _JSON_BODY_UNSET)
-        if cached is not _JSON_BODY_UNSET:
-            return cached
-        length = int(self.headers.get("Content-Length", "0"))
-        return self._read_json_request_body(length)
 
     def send_web_agent_error(self, error: Exception) -> None:
         if isinstance(error, AuditRequestConflict):
@@ -8688,11 +8133,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_web_agent_error(error)
 
     def suggest_formula(self) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
         prompt = str(payload.get("prompt") or "").strip()
         table_ref = str(payload.get("tableKey") or "").strip()
         scope = str(payload.get("scope") or "metric").strip().lower()
@@ -8941,11 +8382,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
     def analyze_table_duplicates(self) -> None:
         operation: OperationContext | None = None
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         try:
             operation = self.begin_request_operation(
@@ -8988,11 +8425,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_operation_error(error, operation, status=500, prefix="整表查重失败：")
 
     def query_table(self) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
         if "queries" not in payload:
             response, status = DashboardHandler.table_query_response(self, payload)
             _send_encoded_json(self, b"".join(response), status)
@@ -9159,11 +8592,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         ), status
 
     def preview_formula(self) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         scope = str(payload.get("scope") or "row").strip().lower()
         table_ref = str(payload.get("tableKey") or "").strip()
@@ -9268,11 +8697,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json({"error": f"公式预览失败：{error}"}, status=500)
 
     def update_metric_formulas(self, table_key: str) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         action = str(payload.get("action") or "upsert").strip().lower()
         try:
@@ -9382,11 +8807,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.send_json(response)
 
     def delete_import_job_log(self, job_key: str) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         if payload.get("action") != "delete":
             self.send_json({"error": "未知的导入任务操作"}, status=400)
@@ -9431,11 +8852,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json({"error": f"删除导入任务日志失败：{error}"}, status=500)
 
     def update_navigation(self, module_key: str) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         action = str(payload.get("action", "update")).strip()
         timestamp = datetime.now().isoformat(timespec="seconds")
@@ -9613,11 +9030,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_audited_mutation_error(error, "更新数据源失败：")
 
     def update_table_fields(self, table_key: str) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         fields = payload.get("fields")
         if not isinstance(fields, list):
@@ -9698,11 +9111,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.send_json(response)
 
     def update_calculated_fields(self, table_key: str) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         action = str(payload.get("action") or "").strip().lower()
         if action in {"upsert", "delete"}:
@@ -10010,11 +9419,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         if self.request_role() != "owner":
             self.send_json({"error": "只有所有者可以删除物理数据源", "code": "WORKSPACE_ROLE_FORBIDDEN"}, status=403)
             return
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
         module_key = str(payload.get("moduleKey") or "").strip()
         plan_digest = str(payload.get("planDigest") or "").strip()
         if not module_key or not plan_digest:
@@ -10134,11 +9539,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.send_json(result)
 
     def update_talent_maps(self) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         rows = payload.get("talentMap", [])
         if not isinstance(rows, list):
@@ -10182,11 +9583,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.send_json({"talentMap": talent_map, "audit": outcome.receipt()})
 
     def sync_douyin_talent_map(self) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         has_talent_ids = "talentIds" in payload
         raw_ids = payload.get("talentIds", [])
@@ -10292,80 +9689,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     message = sync_result.get("message", "")
                     if douyin_nickname:
                         success_count += 1
-                        current_row = target.execute(
-                            f'SELECT "达人昵称" FROM {quote_identifier(TALENT_MAP_TABLE)} WHERE "达人ID" = ?',
-                            (talent_id,),
-                        ).fetchone()
-                        current_nickname = "" if not current_row else str(current_row["达人昵称"] or "").strip()
-                        if current_nickname:
-                            if current_nickname != douyin_nickname:
-                                conflicts.append({
-                                    "talentId": talent_id,
-                                    "field": "达人昵称",
-                                    "existingValue": current_nickname,
-                                    "incomingValue": douyin_nickname,
-                                    "source": "douyin",
-                                    "sourceTableKey": "",
-                                    "sourceTableName": "抖音在线同步",
-                                    "sourceField": "抖音昵称",
-                                    "sourceTime": timestamp,
-                                })
-                            target.execute(
-                                f"""
-                                UPDATE {quote_identifier(TALENT_MAP_TABLE)}
-                                SET "抖音昵称" = ?,
-                                    "抖音同步状态" = ?,
-                                    "抖音同步时间" = ?,
-                                    "更新时间" = ?
-                                WHERE "达人ID" = ?
-                                """,
-                                (douyin_nickname, "success", timestamp, timestamp, talent_id),
-                            )
-                        else:
-                            cursor = target.execute(
-                                f"""
-                                UPDATE {quote_identifier(TALENT_MAP_TABLE)}
-                                SET "抖音昵称" = ?,
-                                    "抖音同步状态" = ?,
-                                    "抖音同步时间" = ?,
-                                    "达人昵称" = ?,
-                                    "更新时间" = ?
-                                WHERE "达人ID" = ?
-                                  AND TRIM(COALESCE("达人昵称", '')) = ''
-                                """,
-                                (douyin_nickname, "success", timestamp, douyin_nickname, timestamp, talent_id),
-                            )
-                            if cursor.rowcount:
-                                filled_blank_count += 1
-                            else:
-                                latest_row = target.execute(
-                                    f'SELECT "达人昵称" FROM {quote_identifier(TALENT_MAP_TABLE)} WHERE "达人ID" = ?',
-                                    (talent_id,),
-                                ).fetchone()
-                                latest_nickname = "" if not latest_row else str(latest_row["达人昵称"] or "").strip()
-                                target.execute(
-                                    f"""
-                                    UPDATE {quote_identifier(TALENT_MAP_TABLE)}
-                                    SET "抖音昵称" = ?,
-                                        "抖音同步状态" = ?,
-                                        "抖音同步时间" = ?,
-                                        "更新时间" = ?
-                                    WHERE "达人ID" = ?
-                                    """,
-                                    (douyin_nickname, "success", timestamp, timestamp, talent_id),
-                                )
-                                if latest_nickname and latest_nickname != douyin_nickname:
-                                    conflicts.append({
-                                        "talentId": talent_id,
-                                        "field": "达人昵称",
-                                        "existingValue": latest_nickname,
-                                        "incomingValue": douyin_nickname,
-                                        "source": "douyin",
-                                        "sourceTableKey": "",
-                                        "sourceTableName": "抖音在线同步",
-                                        "sourceField": "抖音昵称",
-                                        "sourceTime": timestamp,
-                                    })
+                        filled, conflict = persist_douyin_nickname(target, talent_id, douyin_nickname, timestamp)
+                        if filled:
+                            filled_blank_count += 1
+                        if conflict:
+                            conflicts.append(conflict)
                     else:
                         target.execute(
                             f"""
@@ -10401,7 +9729,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         with open_connection() as connection:
             talent_map = load_talent_map_rows(connection)
 
-        conflict_state = register_talent_sync_conflicts(conflicts)
+        # Replays have no new conflicts. They must not invalidate a later pending decision.
+        conflict_state = (
+            {"requiresConflictResolution": False, "conflictToken": ""}
+            if outcome.replayed else register_talent_sync_conflicts(conflicts)
+        )
         self.send_json({
             "talentMap": talent_map,
             "syncSummary": {
@@ -10433,22 +9765,13 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         })
 
     def sync_table_talent_map(self) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         timestamp = datetime.now().isoformat(timespec="seconds")
-
-        class TalentSyncSourcesMissing(ValueError):
-            pass
-
         try:
             request_key = self.audit_request_key(payload, "talent-map-sync-table")
-            job_key = "talent_sync_" + hashlib.sha256(
-                f"{active_user_workspace_key()}|{active_workspace_key()}|{request_key}".encode("utf-8")
-            ).hexdigest()[:16]
+            sync = active_talent_sync()
+            job_key = sync.job_key("talent_sync_", request_key)
             with open_connection() as connection:
                 ensure_talent_map_sync_columns(connection)
                 payload_digest = sha256_compact_sorted_json(payload)
@@ -10461,68 +9784,10 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     details={"jobKey": job_key, "payloadDigest": payload_digest},
                     source="frontend",
                 )
-
-                def mutation(target: sqlite3.Connection) -> dict[str, Any]:
-                    sources = find_talent_sources_for_sync(target)
-                    if not sources:
-                        raise TalentSyncSourcesMissing
-                    cleanup_sources = [str(source.get("tableKey") or "") for source in sources if source.get("tableKey")]
-                    before_rows = len(load_talent_map_rows(target))
-                    next_response = sync_talent_sources(target, sources, timestamp)
-                    cleanup_candidates = build_source_cleanup_candidates(target, cleanup_sources)
-                    conflicts = next_response.get("conflicts") or []
-                    next_registration = prepare_talent_sync_conflict_registration(conflicts, cleanup_candidates)
-                    publish_talent_sync_conflict_registration(next_registration, connection=target)
-                    next_response.update(next_registration["response"])
-                    next_response["sourceCleanupCandidates"] = [] if conflicts else cleanup_candidates
-                    cleanup_snapshots = list((next_registration.get("pending") or {}).get("sourceCleanupSnapshots") or [])
-                    summary = next_response.get("syncSummary") or {}
-                    filled_video_accounts = int(summary.get("filledBlankVideoAccounts") or 0)
-                    next_response["syncReceipt"] = record_talent_operation(
-                        target,
-                        job_key=job_key,
-                        job_type=TALENT_TABLE_SYNC_JOB_TYPE,
-                        action="sync-table",
-                        imported_rows=int(summary.get("scannedRows") or 0),
-                        inserted_rows=int(summary.get("insertedTalentIds") or 0),
-                        updated_rows=int(summary.get("filledBlankNicknames") or 0) + filled_video_accounts,
-                        overwritten_rows=0,
-                        skipped_rows=len(conflicts),
-                        before_rows=before_rows,
-                        after_rows=len(next_response.get("talentMap") or []),
-                        conflict_rule="preserve-existing",
-                        details={
-                            "conflictCount": len(conflicts),
-                            "conflictItems": conflicts,
-                            "conflictToken": str(next_registration["response"].get("conflictToken") or ""),
-                            "sourceCleanupSnapshots": cleanup_snapshots,
-                            "sourceTableKeys": cleanup_sources,
-                            TALENT_SYNC_VIDEO_FILL_COUNT_DETAIL: filled_video_accounts,
-                        },
-                    )
-                    return {"response": next_response}
-
-                outcome = run_audited_mutation(connection, audit_spec, mutation)
-                if outcome.value is None:
-                    receipt, filled_video_accounts = load_talent_operation_receipt(connection, job_key)
-                    response = {
-                        "talentMap": load_talent_map_rows(connection),
-                        "syncSummary": {
-                            "scannedRows": receipt["importedRows"],
-                            "insertedTalentIds": receipt["insertedRows"],
-                            "filledBlankNicknames": receipt["updatedRows"] - filled_video_accounts,
-                            "filledBlankVideoAccounts": filled_video_accounts,
-                            "conflicts": receipt["conflicts"],
-                        },
-                        "results": [],
-                        "conflicts": receipt["conflictItems"],
-                        "requiresConflictResolution": bool(receipt["conflictItems"]),
-                        "conflictToken": receipt["conflictToken"],
-                        "sourceCleanupCandidates": [] if receipt["conflictItems"] else build_source_cleanup_candidates(connection, receipt["sourceTableKeys"]),
-                        "syncReceipt": receipt,
-                    }
-                else:
-                    response = outcome.value["response"]
+                outcome = run_audited_mutation(
+                    connection, audit_spec, lambda target: sync.sync_table(target, job_key, timestamp),
+                )
+                response = outcome.value if outcome.value is not None else replay_table_sync(connection, job_key)
                 response["audit"] = outcome.receipt()
                 connection.commit()
         except TalentSyncSourcesMissing:
@@ -10540,23 +9805,14 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.send_json(response)
 
     def resolve_talent_sync_conflicts(self) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
         token = str(payload.get("conflictToken") or "").strip()
         decision = str(payload.get("decision") or "").strip().lower()
         if not token or decision not in {"keep", "overwrite"}:
             self.send_json({"error": "请选择保留已有或覆盖已有"}, status=400)
             return
         timestamp = datetime.now().isoformat(timespec="seconds")
-        stale: list[dict[str, Any]] = []
-        response: dict[str, Any] = {}
-
-        class TalentConflictStale(RuntimeError):
-            pass
-
+        sync = active_talent_sync()
         try:
             explicit_request_key = any(
                 str(getattr(self, "headers", {}).get(header) or "").strip()
@@ -10569,9 +9825,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             if not explicit_request_key:
                 audit_payload["requestKey"] = token
             request_key = self.audit_request_key(audit_payload, "talent-map-resolve-conflicts")
-            job_key = "talent_resolution_" + hashlib.sha256(
-                f"{active_user_workspace_key()}|{active_workspace_key()}|{request_key}".encode("utf-8")
-            ).hexdigest()[:16]
+            job_key = sync.job_key("talent_resolution_", request_key)
             payload_digest = sha256_compact_sorted_json(payload)
             audit_spec = self.audit_event_spec(
                 {**audit_payload, "requestKey": request_key},
@@ -10583,164 +9837,58 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 source="frontend",
             )
             with open_connection() as connection:
-                def mutation(target: sqlite3.Connection) -> dict[str, Any]:
-                    nonlocal stale
-                    conflict_state = reserve_talent_sync_conflict_state(token, connection=target)
-                    conflicts = conflict_state["conflicts"]
-                    ensure_talent_map_sync_columns(target)
-                    before_rows = len(load_talent_map_rows(target))
-                    overwritten_count = 0
-                    if decision == "overwrite":
-                        for conflict in conflicts:
-                            talent_id = str(conflict.get("talentId") or "").strip()
-                            field = str(conflict.get("field") or "").strip()
-                            if not talent_id or field not in {"达人昵称", "视频账号"}:
-                                stale.append({**conflict, "stalePart": "target"})
-                                continue
-                            row = target.execute(
-                                f"SELECT {quote_identifier(field)} AS current_value FROM {quote_identifier(TALENT_MAP_TABLE)} WHERE \"达人ID\" = ?",
-                                (talent_id,),
-                            ).fetchone()
-                            current_value = "" if not row or row["current_value"] is None else str(row["current_value"]).strip()
-                            if current_value != str(conflict.get("existingValue") or "").strip():
-                                stale.append({**conflict, "stalePart": "target", "currentValue": current_value})
-                                continue
-                            try:
-                                source_value, source_time = load_talent_conflict_source_snapshot(target, conflict)
-                            except ValueError as error:
-                                stale.append({**conflict, "stalePart": "source", "sourceError": str(error)})
-                                continue
-                            expected_source_value = str(conflict.get("incomingValue") or "").strip()
-                            expected_source_time = str(conflict.get("sourceTime") or "").strip()
-                            time_must_match = str(conflict.get("source") or "") == "douyin" or bool(conflict.get("sourceTimeField"))
-                            if source_value != expected_source_value or (time_must_match and source_time != expected_source_time):
-                                stale.append({
-                                    **conflict,
-                                    "stalePart": "source",
-                                    "currentSourceValue": source_value,
-                                    "currentSourceTime": source_time,
-                                })
-                        if stale:
-                            raise TalentConflictStale()
-                        for conflict in conflicts:
-                            field = str(conflict["field"])
-                            expected_value = str(conflict.get("existingValue") or "").strip()
-                            cursor = target.execute(
-                                f"""
-                                UPDATE {quote_identifier(TALENT_MAP_TABLE)}
-                                SET {quote_identifier(field)} = ?, "更新时间" = ?
-                                WHERE "达人ID" = ?
-                                  AND TRIM(COALESCE({quote_identifier(field)}, '')) = ?
-                                """,
-                                (
-                                    str(conflict.get("incomingValue") or "").strip(),
-                                    timestamp,
-                                    str(conflict["talentId"]),
-                                    expected_value,
-                                ),
-                            )
-                            if cursor.rowcount != 1:
-                                stale.append({**conflict, "stalePart": "target"})
-                                break
-                            overwritten_count += 1
-                        if stale:
-                            raise TalentConflictStale()
-                    talent_map = load_talent_map_rows(target)
-                    cleanup_candidates = refresh_talent_cleanup_candidates(
-                        target,
-                        conflict_state.get("sourceCleanupSnapshots") or [],
-                    )
-                    resolution_receipt = record_talent_operation(
-                        target,
-                        job_key=job_key,
-                        job_type="talent-map-conflict-resolution",
-                        action="resolve-conflicts",
-                        imported_rows=len(conflicts),
-                        inserted_rows=0,
-                        updated_rows=0,
-                        overwritten_rows=overwritten_count,
-                        skipped_rows=len(conflicts) if decision == "keep" else 0,
-                        before_rows=before_rows,
-                        after_rows=len(talent_map),
-                        conflict_rule=decision,
-                        details={"conflicts": len(conflicts), "decision": decision},
-                    )
-                    consume_talent_sync_conflict_state(token, connection=target)
-                    return {
-                        "talentMap": talent_map,
-                        "resolution": {
-                            "decision": decision,
-                            "conflictCount": len(conflicts),
-                            "overwrittenCount": overwritten_count,
-                        },
-                        "resolutionReceipt": resolution_receipt,
-                        "sourceCleanupCandidates": cleanup_candidates,
-                    }
-
-                outcome = run_audited_mutation(connection, audit_spec, mutation)
-                if outcome.value is None:
-                    receipt, _ = load_talent_operation_receipt(connection, job_key)
-                    response = {
-                        "talentMap": load_talent_map_rows(connection),
-                        "resolution": {
-                            "decision": decision,
-                            "conflictCount": receipt["conflicts"],
-                            "overwrittenCount": receipt["overwrittenRows"],
-                        },
-                        "resolutionReceipt": receipt,
-                        "sourceCleanupCandidates": [],
-                    }
-                else:
-                    response = outcome.value
+                outcome = run_audited_mutation(
+                    connection, audit_spec,
+                    lambda target: sync.resolve_conflicts(target, job_key, token, decision, timestamp),
+                )
+                response = outcome.value
+                if response is None:
+                    response = replay_conflict_resolution(connection, job_key, decision)
                 response["audit"] = outcome.receipt()
                 connection.commit()
-        except TalentConflictStale:
-            consume_talent_sync_conflict_state(token)
+        except TalentConflictStale as error:
             with open_connection() as connection:
+                sync.consume_conflicts(connection, token)
+                connection.commit()
                 stale_talent_map = load_talent_map_rows(connection)
             self.send_json({
-                "error": "达人映射或同步来源已发生变化，请重新同步后再确认覆盖",
+                "error": str(error),
                 "code": "TALENT_SYNC_CONFLICT_STALE",
-                "staleConflicts": stale,
+                "staleConflicts": error.conflicts,
                 "talentMap": stale_talent_map,
             }, status=409)
             return
-        except PermissionError as error:
-            release_talent_sync_conflict_state(token)
-            self.send_json({"error": str(error), "code": "TALENT_SYNC_CONFLICT_SCOPE"}, status=409)
+        except Exception as error:
+            # The audit transaction rolls back our reservation. A busy token belongs to another request.
+            if isinstance(error, PermissionError):
+                self.send_json({"error": str(error), "code": "TALENT_SYNC_CONFLICT_SCOPE"}, status=409)
+            elif isinstance(error, AuditRequestConflict):
+                self.send_audited_mutation_error(error, "达人冲突处理失败：")
+            elif isinstance(error, ValueError):
+                self.send_json({"error": str(error), "code": "TALENT_SYNC_CONFLICT_EXPIRED"}, status=409)
+            else:
+                self.send_json({
+                    "error": "达人冲突处理未提交，请重试",
+                    "code": "TALENT_SYNC_RESOLUTION_FAILED",
+                }, status=500)
             return
-        except AuditRequestConflict as error:
-            release_talent_sync_conflict_state(token)
-            self.send_audited_mutation_error(error, "达人冲突处理失败：")
-            return
-        except ValueError as error:
-            release_talent_sync_conflict_state(token)
-            self.send_json({"error": str(error), "code": "TALENT_SYNC_CONFLICT_EXPIRED"}, status=409)
-            return
-        except Exception:
-            release_talent_sync_conflict_state(token)
-            self.send_json({
-                "error": "达人冲突处理未提交，请重试",
-                "code": "TALENT_SYNC_RESOLUTION_FAILED",
-            }, status=500)
-            return
-        consume_talent_sync_conflict_state(token)
+        if outcome.replayed:
+            with open_connection() as connection:
+                sync.consume_conflicts(connection, token)
+                connection.commit()
         self.send_json(response)
 
     def create_table_view(self) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         module_key = str(payload.get("moduleKey", "")).strip()
         table_key = str(payload.get("tableKey", "")).strip()
         name = str(payload.get("name", "")).strip()
         tag_name = str(payload.get("tagName", "")).strip()
         config = payload.get("config", {})
-        created_by = normalize_asset_origin(payload.get("createdBy") or payload.get("origin") or "manual")
-        agent_managed = 1 if bool(payload.get("agentManaged")) or created_by == "agent" else 0
+        created_by, agent_managed = asset_creation_metadata(
+            payload.get("createdBy") or payload.get("origin") or "manual", payload.get("agentManaged"),
+        )
         if not module_key or not table_key or not name:
             self.send_json({"error": "模块、数据表和视图名称不能为空"}, status=400)
             return
@@ -10751,9 +9899,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         timestamp = datetime.now().isoformat(timespec="seconds")
         request_key = self.audit_request_key(payload, "table-view-create")
         audit_payload = {**payload, "requestKey": request_key}
-        key_digest = hashlib.sha256(
-            f"{active_user_workspace_key()}|{active_workspace_key()}|{request_key}".encode("utf-8")
-        ).hexdigest()[:10]
+        key_digest = scoped_request_digest(request_key)[:10]
         view_key = f"{module_key}-{key_digest}"
         config_text = json.dumps(config, ensure_ascii=False, separators=(",", ":"))
         provenance = resolve_domain_enhancement_source(
@@ -10810,11 +9956,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.send_json(response)
 
     def update_table_view(self, view_key: str) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         if not isinstance(payload, dict):
             self.send_json({"error": "视图配置必须是对象"}, status=400)
@@ -10931,25 +10073,18 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.send_json(response)
 
     def create_dashboard(self) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         name = str(payload.get("name", "") or "").strip() or "新建仪表盘"
         requested_key = str(payload.get("dashboardKey", "") or "").strip()
         request_key = self.audit_request_key(payload, "dashboard-create")
         audit_payload = {**payload, "requestKey": request_key}
-        key_digest = hashlib.sha256(
-            f"{active_user_workspace_key()}|{active_workspace_key()}|{request_key}".encode("utf-8")
-        ).hexdigest()
+        key_digest = scoped_request_digest(request_key)
         dashboard_key = normalize_dashboard_key(requested_key) if requested_key else f"dashboard_{key_digest[:10]}"
-        canvas_width_mode = str(payload.get("canvasWidthMode", "stretch") or "stretch").strip()
-        if canvas_width_mode not in {"stretch", "center"}:
-            canvas_width_mode = "stretch"
-        created_by = normalize_asset_origin(payload.get("createdBy") or payload.get("origin") or "manual")
-        agent_managed = 1 if bool(payload.get("agentManaged")) or created_by == "agent" else 0
+        canvas_width_mode = normalize_canvas_width_mode(payload.get("canvasWidthMode"))
+        created_by, agent_managed = asset_creation_metadata(
+            payload.get("createdBy") or payload.get("origin") or "manual", payload.get("agentManaged"),
+        )
         timestamp = datetime.now().isoformat(timespec="seconds")
         provenance = resolve_domain_enhancement_source(
             payload.get("domainEnhancementSource"),
@@ -10971,13 +10106,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     dashboard_key = str(prior_audit["对象键"] or dashboard_key)
                 elif requested_key and dashboard_exists(connection, dashboard_key):
                     dashboard_key = f"{dashboard_key}_{key_digest[:6]}"
-                state = {
-                    "schemaVersion": 1,
-                    "name": name,
-                    "sort": next_sort(connection, DASHBOARD_CONFIG_TABLE, "id"),
-                    "canvasWidthMode": canvas_width_mode,
-                    "filters": [],
-                }
+                state = new_dashboard_state(connection, name, canvas_width_mode)
                 audit_spec = self.audit_event_spec(
                     audit_payload,
                     request_prefix="dashboard-create",
@@ -11021,11 +10150,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json({"error": f"新建仪表盘失败：{error}"}, status=500)
 
     def update_dashboard(self, dashboard_key: str) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         action = str(payload.get("action", "update")).strip()
         timestamp = datetime.now().isoformat(timespec="seconds")
@@ -11077,8 +10202,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     state["name"] = name
                 state.pop("defaultTableKey", None)
                 if "canvasWidthMode" in payload:
-                    canvas_width_mode = str(payload.get("canvasWidthMode", "stretch") or "stretch").strip()
-                    state["canvasWidthMode"] = canvas_width_mode if canvas_width_mode in {"stretch", "center"} else "stretch"
+                    state["canvasWidthMode"] = normalize_canvas_width_mode(payload.get("canvasWidthMode"))
                 state.setdefault("schemaVersion", 1)
                 state.setdefault("sort", 10)
                 state.setdefault("canvasWidthMode", "stretch")
@@ -11132,11 +10256,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json({"error": f"更新仪表盘失败：{error}"}, status=500)
 
     def create_index(self) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         table_key = str(payload.get("tableKey", "") or "").strip()
         field = str(payload.get("field", "") or "").strip()
@@ -11183,11 +10303,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         if self.request_role() == "viewer":
             self.send_json({"error": "查看者不能修改看板"}, status=403)
             return
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
         if not isinstance(payload, dict):
             self.send_json({"error": "看板配置必须是 JSON 对象"}, status=400)
             return
@@ -11496,11 +10612,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         if self.request_role() == "viewer":
             self.send_json({"error": "查看者不能修改数据关系"}, status=403)
             return
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
         if not isinstance(payload, dict):
             self.send_json({"error": "关系配置必须是 JSON 对象"}, status=400)
             return
@@ -11510,9 +10622,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             request_key = self.audit_request_key(payload, "relationship-save")
             relationship_payload = {**payload, "requestKey": request_key}
             if not str(payload.get("relationKey") or "").strip():
-                relation_digest = hashlib.sha256(
-                    f"{active_user_workspace_key()}|{active_workspace_key()}|{request_key}".encode("utf-8")
-                ).hexdigest()[:12]
+                relation_digest = scoped_request_digest(request_key)[:12]
                 relationship_payload["relationKey"] = f"rel_{relation_digest}"
             with open_connection() as connection:
                 ensure_relationship_table(connection)
@@ -11753,11 +10863,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
     def analyze_field_profiles(self) -> None:
         operation: OperationContext | None = None
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
         try:
             operation = self.begin_request_operation(
                 "field-profile-analysis",
@@ -11934,11 +11040,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
     def recommend_relationship_candidates(self) -> None:
         operation: OperationContext | None = None
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
         try:
             operation = self.begin_request_operation(
                 "relationship-recommendation",
@@ -11969,11 +11071,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_operation_error(error, operation, status=500, prefix="关系候选推荐失败：")
 
     def preview_relationship(self) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         if not isinstance(payload, dict):
             self.send_json({"error": "关系预览参数必须是对象"}, status=400)
@@ -12019,11 +11117,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         started_at = time.perf_counter()
         operation: OperationContext | None = None
         query_shape: dict[str, Any] = {}
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         try:
             operation = self.begin_request_operation("relationship-query", RELATIONSHIP_QUERY_TIMEOUT_SECONDS, payload)
@@ -12103,11 +11197,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         _send_encoded_json(self, b"".join(_query_response_parts("relationshipQuery", query_json, receipt)))
 
     def update_relationship(self, relation_key: str) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         action = str(payload.get("action", "update")).strip()
         if action != "delete":
@@ -12255,11 +11345,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def continue_jushuitan_rpa(self) -> None:
         if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以继续聚水潭导出"):
             return
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
         raw_run_id = str(payload.get("runId") or "")
         raw_token = str(payload.get("token") or "")
         if not raw_run_id or not raw_token:
@@ -12292,11 +11378,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def save_connector(self) -> None:
         if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以管理连接器配置"):
             return
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         try:
             name = str(payload.get("name", "")).strip()
@@ -12315,9 +11397,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             assert_connector_save_allowed(connector_type, schedule)
             request_key = self.audit_request_key(payload, "connector-save")
             audit_payload = {**payload, "requestKey": request_key}
-            connector_digest = hashlib.sha256(
-                f"{active_user_workspace_key()}|{active_workspace_key()}|{request_key}".encode("utf-8")
-            ).hexdigest()[:10]
+            connector_digest = scoped_request_digest(request_key)[:10]
             connector_key = normalize_connector_key(
                 raw_connector_key or f"connector_{connector_digest}"
             )
@@ -12375,11 +11455,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def update_connector(self, connector_key: str) -> None:
         if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以管理连接器配置"):
             return
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         action = str(payload.get("action", "update")).strip()
         if action != "delete":
@@ -12418,11 +11494,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json({"error": f"删除连接器失败：{error}"}, status=500)
 
     def sync_connector(self, connector_key: str) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
         if not isinstance(payload, dict):
             self.send_json({"error": "连接器同步请求必须是 JSON 对象"}, status=400)
             return
@@ -12463,14 +11535,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 object_type="connector",
                 object_key=str(connector["connectorKey"]),
                 action="sync",
-                details={
-                    "connectorType": connector["type"],
-                    "importMode": import_mode,
-                    **({
-                        "recoverySnapshotKey": recovery_snapshot["snapshotKey"],
-                        "recoverySnapshotDigest": recovery_snapshot["manifestSha256"],
-                    } if recovery_snapshot else {}),
-                },
+                details=connector_sync_audit_details(connector["type"], import_mode, recovery_snapshot),
                 source="frontend",
             )
             with closing(open_connection()) as connection:
@@ -12548,11 +11613,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json({"error": f"连接器同步失败：{error}"}, status=500)
 
     def update_talent_map(self, talent_id: str) -> None:
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            self.send_json({"error": "JSON 格式错误"}, status=400)
-            return
+        payload = self.read_json_body()
 
         fields = normalize_talent_map_edit(payload)
         if not fields:
@@ -12627,147 +11688,6 @@ def _send_encoded_json(handler: BaseHTTPRequestHandler, data: bytes, status: int
     handler.send_header("X-BI-Workspace-Key", active_workspace_key())
     handler.end_headers()
     handler.wfile.write(data)
-
-
-class DashboardHttpServer(ThreadingHTTPServer):
-    daemon_threads = True
-    request_queue_size = 64
-    allow_reuse_address = True
-    max_request_threads = 128
-    max_overload_closing_connections = 32
-    max_overload_drain_bytes = 64 * 1024
-    overload_close_timeout_seconds = 1.0
-
-    def __init__(self, server_address, RequestHandlerClass, bind_and_activate=True):
-        host, port = server_address
-        self._request_slots = threading.BoundedSemaphore(self.max_request_threads)
-        self._overload_closes: dict[socket.socket, tuple[float, int]] = {}
-        super().__init__(
-            (validated_local_bind_host(host), port),
-            RequestHandlerClass,
-            bind_and_activate=bind_and_activate,
-        )
-
-    def process_request(self, request, client_address):
-        if not self._request_slots.acquire(blocking=False):
-            self._reject_overloaded_request(request)
-            return
-        try:
-            super().process_request(request, client_address)
-        except BaseException:
-            self._request_slots.release()
-            raise
-
-    def process_request_thread(self, request, client_address):
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self._request_slots.release()
-
-    def _reject_overloaded_request(self, request: socket.socket) -> None:
-        try:
-            request.settimeout(0.1)
-            request.sendall(
-                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
-                b"Retry-After: 1\r\nConnection: close\r\n\r\n"
-            )
-            request.shutdown(socket.SHUT_WR)
-            if len(self._overload_closes) < self.max_overload_closing_connections:
-                request.setblocking(False)
-                self._overload_closes[request] = (
-                    time.monotonic() + self.overload_close_timeout_seconds,
-                    self.max_overload_drain_bytes,
-                )
-                return
-        except OSError:
-            pass
-        self._close_overloaded_request(request)
-
-    def _close_overloaded_request(self, request: socket.socket) -> None:
-        self._overload_closes.pop(request, None)
-        with suppress(OSError):
-            self.close_request(request)
-
-    def service_actions(self) -> None:
-        super().service_actions()
-        if not self._overload_closes:
-            return
-        # Keep rejected sockets out of request threads and let the accept loop
-        # perform a bounded, nonblocking receive after closing the write side.
-        now = time.monotonic()
-        for request, (deadline, remaining) in tuple(self._overload_closes.items()):
-            if now < deadline:
-                try:
-                    received = len(request.recv(remaining))
-                except BlockingIOError:
-                    continue
-                except OSError:
-                    pass
-                else:
-                    if 0 < received < remaining:
-                        self._overload_closes[request] = (deadline, remaining - received)
-                        continue
-            self._close_overloaded_request(request)
-
-    def server_close(self) -> None:
-        for request in tuple(self._overload_closes):
-            self._close_overloaded_request(request)
-        super().server_close()
-
-    def get_request(self):
-        request, client_address = super().get_request()
-        request.settimeout(HTTP_REQUEST_IO_IDLE_TIMEOUT_SECONDS)
-        return request, client_address
-
-
-LOCAL_BIND_HOSTS = frozenset({"127.0.0.1", "localhost"})
-LOCAL_REQUEST_HOSTS = frozenset({*LOCAL_BIND_HOSTS, "::1"})
-
-
-def validated_local_bind_host(value: str) -> str:
-    host = str(value or "").strip().lower()
-    if host not in LOCAL_BIND_HOSTS:
-        raise argparse.ArgumentTypeError("ABCD 只支持 127.0.0.1/localhost 本机监听")
-    return host
-
-
-def parse_local_http_authority(value: str, *, default_port: int) -> tuple[str, int] | None:
-    try:
-        parsed = urlparse(f"//{str(value or '').strip()}")
-        host = str(parsed.hostname or "").lower()
-        if (
-            parsed.username is not None
-            or parsed.password is not None
-            or host not in LOCAL_REQUEST_HOSTS
-            or parsed.path
-            or parsed.params
-            or parsed.query
-            or parsed.fragment
-        ):
-            return None
-        return host, int(parsed.port or default_port)
-    except (TypeError, ValueError):
-        return None
-
-
-def parse_local_http_origin(value: str) -> tuple[str, int] | None:
-    try:
-        parsed = urlparse(str(value or "").strip())
-        host = str(parsed.hostname or "").lower()
-        if (
-            parsed.scheme.lower() != "http"
-            or parsed.username is not None
-            or parsed.password is not None
-            or host not in LOCAL_REQUEST_HOSTS
-            or parsed.path not in {"", "/"}
-            or parsed.params
-            or parsed.query
-            or parsed.fragment
-        ):
-            return None
-        return host, int(parsed.port or 80)
-    except (TypeError, ValueError):
-        return None
 
 
 def parse_args():

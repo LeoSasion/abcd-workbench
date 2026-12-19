@@ -1683,6 +1683,21 @@ with tempfile.TemporaryDirectory(prefix="abcd-product-hardening-", dir=temporary
         "--request-key", "cli-dashboard-delete-fixture",
     )
     assert copied["widgets"] > 0
+    replay_copy = run_parsed_cli(
+        "copy-dashboard", dashboard_key, "--id", disposable_dashboard, "--name", "待删除副本",
+        "--request-key", "cli-dashboard-delete-fixture",
+    )
+    assert replay_copy == {**copied, "audit": {**copied["audit"], "replayed": True}}
+
+    # A legacy rule without an ID is visible as stale but cannot be removed by ID.
+    orphan = {"sourceTableKey": orders["tableKey"], "field": "legacy_missing_column", "value": "raw"}
+    append_dashboard_filter_fixtures(disposable_dashboard, orphan)
+    scope_args = ("--dashboard", disposable_dashboard, "--table", orders["tableKey"], "--yes")
+    stale = run_parsed_cli("remove-stale-filters", *scope_args, "--request-key", "cli-orphan-stale")
+    assert any(item["id"] == "" and item["field"] == orphan["field"] for item in stale["removedFilters"])
+    cleared = run_parsed_cli("clear-filters", *scope_args, "--scope", "stale", "--request-key", "cli-orphan-clear")
+    assert cleared["removedFilters"] == []
+    assert orphan in read_dashboard_filters(disposable_dashboard)
     with closing(bi_cli.open_connection(cli_path)) as connection:
         record_dashboard_version(connection, disposable_dashboard, source="regression")
         retained_history = list_dashboard_versions(connection, disposable_dashboard)

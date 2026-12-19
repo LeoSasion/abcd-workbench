@@ -28,6 +28,28 @@ from workspace_database import connect_workspace_database  # noqa: E402
 from workspace_schema import DASHBOARD_CONFIG_TABLE, DASHBOARD_WIDGET_TABLE  # noqa: E402
 
 
+def assert_recommendation_reads(database: Path) -> None:
+    args = bi_cli.build_parser().parse_args([
+        "add-recommended-widgets", "--table", "recommendation_dates", "--limit", "8",
+    ])
+    args.db = database
+    with (
+        patch.object(bi_cli, "print_payload") as emit,
+        patch.object(bi_cli, "table_data_columns", wraps=bi_cli.table_data_columns) as columns,
+        patch.object(bi_cli, "analysis_field_names", wraps=bi_cli.analysis_field_names) as metric_columns,
+        patch.object(bi_cli, "infer_table_field_roles", wraps=bi_cli.infer_table_field_roles) as roles,
+        patch.object(bi_cli, "load_navigation", wraps=bi_cli.load_navigation) as navigation,
+    ):
+        bi_cli.command_add_recommended_widgets(args)
+    result = emit.call_args.args[0]
+    assert result["dryRun"]
+    assert [item["title"] for item in result["plannedWidgets"]] == [
+        "记录数", "数量 汇总", "日期 数量趋势", "类别 数量排行", "类别 数量构成", "类别 筛选器",
+        "recommendation_dates 明细",
+    ]
+    assert columns.call_count == metric_columns.call_count == roles.call_count == navigation.call_count == 1
+
+
 def assert_retarget_source_reads(directory: Path) -> None:
     from argparse import Namespace
     from unittest.mock import patch
@@ -147,6 +169,21 @@ def check_dashboard_versions(database: Path, table: str, env: dict[str, str]) ->
     assert check_version(3, "cli-delete", target)["widgets"] == []
     check_version(5, "cli-clear")
 
+    # 单组件换源保留自定义标题和旧筛选，整页改绑清理失效字段并重新生成标题。
+    cli("add-widget", "--dashboard", target, "--id", "category-bar", "--type", "bar", "--table", table,
+        "--dimension", "category", "--agg", "count", "--filter", "category:equals:A", "--request-key", "cli-bar")
+    assert check_version(4, "cli-bar", target)["widgets"][0]["标题"] == "category 分布"
+    cli("set-widget", "category-bar", "--table", "recommendation_dates", "--measure", "数量", "--agg", "sum",
+        "--title", "自定义排行", "--request-key", "cli-switch")
+    changed = check_version(5, "cli-switch", target)["widgets"][0]
+    config = json.loads(changed["配置JSON"])
+    assert changed["标题"] == "自定义排行" and config["filters"][0]["field"] == "category"
+    assert (config["dimension"], config["measure"], config["aggregation"]) == ("类别", "数量", "sum")
+    result = cli("retarget-dashboard-widgets", target, "--table", "recommendation_dates", "--request-key", "cli-bulk")
+    assert result["retargetedWidgets"][0]["fieldChanges"]["removedFilters"] == ["category"]
+    rebound = check_version(6, "cli-bulk", target)["widgets"][0]
+    assert rebound["标题"] == "类别 数量排行" and json.loads(rebound["配置JSON"])["filters"] == []
+
 
 def main() -> None:
     temp_root = ROOT / "tmp"
@@ -180,6 +217,9 @@ def main() -> None:
             }
             assert summaries == {"日期": 2, "类别": 2}
             assert recommended["fields"]["dateDimensions"] == ["日期"]
+            metric, line = recommended["recommendations"][1:3]
+            assert metric["valueFormat"] == line["valueFormat"] == "auto"
+            assert metric["command"].endswith("--value-format auto") and "--value-format" not in line["command"]
             assert bi_cli.capped_distinct_count(connection, "recommendation_dates", "数量") == 2
             assert bi_cli.capped_distinct_count(connection, "recommendation_dates", "类别", 1) == 1
             connection.execute(
@@ -311,6 +351,7 @@ def main() -> None:
         with closing(bi_cli.open_connection(db_path)) as connection:
             after_count = bi_cli.dashboard_widget_count(connection, "default")
         assert after_count == before_count + 1, (before_count, after_count)
+        assert_recommendation_reads(db_path)
         assert_retarget_source_reads(Path(temp_dir))
         check_dashboard_versions(db_path, fixture_table, subprocess_env)
 

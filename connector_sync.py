@@ -953,6 +953,16 @@ def connector_import_request_key(request_key: str) -> str:
     )
 
 
+def connector_sync_audit_details(
+    connector_type: str, import_mode: str, recovery_snapshot: dict[str, Any] | None,
+) -> dict[str, Any]:
+    details = {"connectorType": connector_type, "importMode": import_mode}
+    if recovery_snapshot:
+        details["recoverySnapshotKey"] = recovery_snapshot["snapshotKey"]
+        details["recoverySnapshotDigest"] = recovery_snapshot["manifestSha256"]
+    return details
+
+
 def prepare_connector_sync(
     connector_ref: str,
     *,

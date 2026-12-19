@@ -40,6 +40,7 @@ const talentTableText = fs.readFileSync(talentTablePath, 'utf8');
 const talentConflictDialogText = fs.readFileSync(talentConflictDialogPath, 'utf8');
 const apiText = fs.readFileSync(apiPath, 'utf8');
 const serverText = fs.readFileSync(serverPath, 'utf8');
+const talentSyncServiceText = fs.readFileSync(path.join(projectRoot, 'talent_sync_service.py'), 'utf8');
 const bridgeClientText = fs.readFileSync(path.join(projectRoot, 'douyin_bridge.py'), 'utf8');
 const douyinBridgeText = fs.readFileSync(douyinBridgePath, 'utf8');
 const exportText = fs.readFileSync(exportPath, 'utf8');
@@ -356,11 +357,12 @@ requirePattern(
   'Sync conflicts should present exactly the keep-existing and overwrite-existing decisions.',
 );
 const douyinSyncSection = pythonMethodSection(serverText, 'sync_douyin_talent_map');
+const douyinSaveSection = talentSyncServiceText.match(/^def persist_douyin_nickname\([\s\S]*?(?=^def |^class )/m)?.[0];
 const conflictResolveSection = pythonMethodSection(serverText, 'resolve_talent_sync_conflicts');
-if (!douyinSyncSection || /视频账号/.test(douyinSyncSection)) {
+if (!douyinSyncSection || !douyinSaveSection || /视频账号/.test(douyinSyncSection + douyinSaveSection)) {
   addFinding('douyin-sync-touches-video-account', 'Douyin RPA synchronization must not read or write the video-account field.');
 }
-if (!conflictResolveSection || /fetch_douyin_nickname|sync_douyin_talent_map\(/.test(conflictResolveSection)) {
+if (!conflictResolveSection || /fetch_douyin_nickname|sync_douyin_talent_map\(/.test(conflictResolveSection + talentSyncServiceText)) {
   addFinding('talent-conflict-resolution-reruns-rpa', 'Conflict resolution must apply the captured values without running Douyin RPA again.');
 }
 requirePattern(
@@ -544,6 +546,7 @@ const payload = {
     talentTable: 'frontend/src/TalentMapTable.tsx',
     talentConflictDialog: 'frontend/src/TalentSyncConflictDialog.tsx',
     server: 'dashboard_server.py',
+    talentSyncService: 'talent_sync_service.py',
     douyinBridge: 'scripts/douyin_auth_bridge.mjs',
     basePayload: 'export_dashboard_data.py',
   },

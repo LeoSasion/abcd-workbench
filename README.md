@@ -20,17 +20,15 @@ ABCD 是本地优先的智能数据工作台。将 CSV 或 Excel 工作簿导入
 powershell -ExecutionPolicy Bypass -File .\scripts\restart_dashboard_server.ps1
 ```
 
-访问 [http://localhost:8765/](http://localhost:8765/)。如提示端口归属不明或有任务正在运行，请按[服务手册](docs/runbooks/server.md)排查。
+启动后打开 [Classic 经典版](http://localhost:8765/) 或 [Studio 新版](http://localhost:8765/?ui=studio)。两版共用同一服务，切换方式和草稿保留范围见[界面版本](docs/product/scope.md#界面版本)。如提示端口归属不明或有任务正在运行，请按[服务手册](docs/runbooks/server.md)排查。
 
 ## 验证
 
-以下命令调用 [隔离回归脚本](scripts/isolated_regression.py)，在 `tmp/` 中准备合成工作区并运行检查。
+以下命令默认运行完整隔离回归，在 `tmp/` 中准备合成工作区。运行前按[质量检查](docs/quality/checks.md#常用入口)安装测试依赖。只需验证两版界面时，见[双版本检查](docs/quality/checks.md#双版本检查)。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\run_isolated_regression.ps1
 ```
-
-运行表格回归和完整回归前，在执行检查的 Python 3.12 环境中安装测试依赖 `python -m pip install openpyxl==3.1.5`。完整回归会在 `tmp/` 生成合成数据。
 
 稳定版本发布前运行 `scripts/release_check.ps1`。检查范围见 [质量检查](docs/quality/checks.md)。
 

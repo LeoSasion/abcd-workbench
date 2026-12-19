@@ -1,14 +1,72 @@
-"""Two-tab HTTP checks. Called by the isolated, authenticated review fixture."""
+"""Dashboard save and two-tab HTTP checks for the isolated, authenticated review fixture."""
+import json
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
+from dashboard_save import DashboardAppendConflict, prepare_dashboard_save
 from workspace_database import workspace_database
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def exercise_dashboard_save():
+    """Exercise the save proposal independently of HTTP, storage and grant issuance."""
+    chart_fields = {
+        "secondaryDimension": "region", "secondaryMeasure": "units",
+        "secondaryAggregation": "sum", "histogramBins": 25,
+    }
+    payload = {
+        "widgets": [
+            {"id": "note", "title": "说明", "type": "text", "tableKey": "sales", "dataMode": "relationship",
+             "measure": "amount", "filters": [{"field": "sku"}], "textContent": "测试", "crossFilter": True},
+            {"id": "chart", "title": "图表", "type": "bar", "dataMode": "relationship", **chart_fields,
+             "relationship": {"aggregation": "count"}, "analysisDefinition": {"status": "ready"},
+             "analysisDefinitionDigest": "stale", "analysisReceipt": {"receiptKey": "receipt"}},
+        ],
+        "layout": [{"i": "chart", "x": 1}, {"i": "note", "x": 2}],
+        "filters": [{"id": "f", "field": " sku ", "targetMode": "selected",
+                     "sourceWidgetId": "missing", "targetWidgetIds": ["old", " chart ", "missing", "old"]}],
+    }
+    original = deepcopy(payload)
+    save = prepare_dashboard_save(
+        payload, dashboard_key="demo", change_source="ai", timestamp="2026-01-01T00:00:00", retained_ids=["old"],
+    )
+
+    def normalize(raw, key):
+        assert not key and raw == {"aggregation": "count"}
+        return {"relationKey": "temporary", "joinType": "left"}
+
+    rows = save.widget_rows(normalize)
+    note, chart = (json.loads(row[5]) for row in rows)
+    assert {key: chart[key] for key in chart_fields} == chart_fields
+    assert rows[0][4] == "" and note["dataMode"] == "table" and note["measure"] == ""
+    assert not note["crossFilter"] and note["filters"] == [] and note["textContent"] == "测试"
+    assert note["layout"]["x"] == 2 and chart["layout"]["x"] == 1
+    assert chart["relationship"] == {"aggregation": "count", "joinType": "left"}
+    assert chart["analysisDefinition"]["status"] == "blocked" and chart["analysisReceipt"]["status"] == "failed"
+    assert chart["analysisReceiptKey"] == "receipt"
+    rule = save.filters[0]
+    assert rule["field"] == "sku" and rule["targetWidgetIds"] == ["old", "chart"]
+    saved = [{"模块键": "old", "排序": 10, "启用": 1}, {"模块键": "hidden", "排序": 40, "启用": 0}]
+    current = {"config": {"name": "原看板", "sort": 30, "filters": [{}]}}
+    adjusted, proposal = save.grant_proposal(rows, current, saved)
+    assert [row[7] for row in adjusted] == [50, 60] and proposal["widgets"][:2] == saved
+    assert proposal["config"]["name"] == "原看板" and proposal["config"]["sort"] == 30
+    assert "canvasWidthMode" not in proposal["config"] and "sourceWidgetId" not in proposal["config"]["filters"][0]
+    assert save.grant_proposal(rows, current, proposal["widgets"]) == (adjusted, proposal)
+    assert payload == original and rule["sourceWidgetId"] == "" and rows[0][7] == 10
+    try:
+        save.grant_proposal(rows, current, [saved[0], *proposal["widgets"][2:], saved[1]])
+    except DashboardAppendConflict as error:
+        assert str(error) == "追加组件顺序已变化，请重新确认"
+    else:
+        raise AssertionError("an append replay must still match the stored tail")
+
+
 def exercise_templates(request, scope, table, descriptor):
+    exercise_dashboard_save()
     route = "/api/dashboard-modules"
     key = "dashboard-review-fixture"
     data = request(route="/api/dashboard-data")
@@ -25,6 +83,23 @@ def exercise_templates(request, scope, table, descriptor):
         return next((d for d in payload["config"]["dashboards"] if d["key"] == key), None)
 
     request(create, route=route, role="viewer", expected=403)
+    for patch_body, status, message in (
+        ({"preserveWidgetIds": None}, 400, "保留组件必须是组件键数组"),
+        ({"preserveWidgetIds": [], "widgets": None}, 403, "保留原组件的追加操作必须对应已确认的看板动作"),
+        ({"layout": [None]}, 400, "layout 每一项必须是对象"),
+        ({"widgets": [card, {}]}, 400, "widgets[1] 缺少 id、title 或 type"),
+        ({"widgets": [{**card, "analysisDefinition": {"metrics": [None]}}]},
+         400, "组件 sales 的 analysisDefinition.metrics 必须是对象数组"),
+        ({"widgets": [{**card, "analysisDefinition": {"metrics": [{"unitValidation": "invalid"}]}}]},
+         400, "组件 sales 的指标 unitValidation 必须是对象"),
+        ({"widgets": [{**card, "analysisDefinitionDigest": "stale", "analysisDefinition": {"blockingReasons": 1}}]},
+         400, "组件 sales 的 analysisDefinition.blockingReasons 必须是数组"),
+        ({"filters": [{}]}, 400, "filters[0] 缺少 field"),
+        ({"filters": [{"field": "modified", "operator": "between", "rollingDays": 1,
+                       "sourceTableKey": table, "value": '["2000-01-01","2000-01-01"]'}]},
+         400, "滚动筛选须在筛选中心选择来源表、日期字段和“介于”条件"),
+    ):
+        assert request({**create, **patch_body}, route=route, expected=status)["error"] == message
     for patch_intent in ({"workspaceKey": "other"}, {"userWorkspaceKey": "other"}, {"sources": []},
                          {"sources": [{**source, "id": -1}]}, {"sources": [{**source, "columns": []}]}):
         request({**create, "templateIntent": {**intent, **patch_intent}}, route=route, expected=409)

@@ -139,6 +139,7 @@ function checkPreflightAutoScope(filePath) {
   const cases = [
     { name: 'backend-risk-only', paths: ['bi_cli.py'], expected: 'risky' },
     { name: 'visual-only', paths: ['frontend/src/styles-dashboard-editor.css'], expected: 'visual' },
+    { name: 'widget-actions', paths: ['frontend/src/useDashboardWidgetActions.ts'], expected: 'visual' },
     { name: 'dual-ui-script', paths: ['scripts/check_dual_ui.py'], expected: 'visual' },
     { name: 'keyboard', paths: ['scripts/accessibility-keyboard-check.mjs'], expected: 'visual' },
     { name: 'move-from-query', paths: ['table_query_tools.py', 'docs/notes.md'], expected: 'risky' },
@@ -151,6 +152,7 @@ function checkPreflightAutoScope(filePath) {
     { name: 'trades', paths: ['trade_history.py'], expected: 'risky' },
     ...[
       'field_equivalence_worker.py', 'field_equivalence_store.py', 'relationship_effect.py',
+      'dashboard_save.py', 'browser_runtime.py', 'douyin_bridge.py',
       'relationship_tools.py', 'semantic_query_planner.py', 'import_dashboard_data.py',
       'import_job_runtime.py', 'source_lifecycle.py', 'dashboard_templates.py', 'product_hardening.py',
       'operation_worker.py', 'operation_runtime.py', 'storage_migration.py', 'runtime_dependencies.py',

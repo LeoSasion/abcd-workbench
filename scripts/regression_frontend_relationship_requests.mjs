@@ -46,6 +46,7 @@ const fieldProfilesPath = path.join(projectRoot, 'field_profiles.py');
 const biMetadataPath = path.join(projectRoot, 'bi_metadata.py');
 const validationPath = path.join(projectRoot, 'frontend/src/relationshipValidation.ts');
 const appText = fs.readFileSync(appPath, 'utf8');
+const widgetActionsText = fs.readFileSync(path.join(projectRoot, 'frontend/src/useDashboardWidgetActions.ts'), 'utf8');
 const assetPanelText = fs.readFileSync(assetPanelPath, 'utf8');
 const apiText = fs.readFileSync(apiPath, 'utf8');
 const relationshipApiText = fs.readFileSync(relationshipApiPath, 'utf8');
@@ -814,7 +815,7 @@ requirePattern(sourceDuplicateDialogText, /useOperationRequest\('table-duplicate
 requirePattern(sourceDuplicateDialogText, /useState<string\[\]>\(\(\) => \[\.\.\.availableFields\]\)[\s\S]*?analyzeTableDuplicates\([\s\S]*?sampledGroups/, 'table-duplicate-default-all-missing', 'All raw fields should be selected by default and duplicate samples should render from the explicit request.');
 requirePattern(serverText, /"\/api\/table-duplicates\/analyze"[\s\S]*?def analyze_table_duplicates\(self\)[\s\S]*?build_table_duplicate_report/, 'table-duplicate-server-route-missing', 'The server should expose an operation-backed read-only whole-table duplicate route.');
 requirePattern(tableQueryToolsText, /def build_table_duplicate_report\([\s\S]*?GROUP BY[\s\S]*?__abcd_duplicate_group_count[\s\S]*?__abcd_excess_duplicate_rows/, 'table-duplicate-set-query-missing', 'Duplicate analysis should use one set-based grouped query instead of per-row lookups.');
-requirePattern(appText, /const rowCountPreset = preset\.aggregation === 'count' && !preset\.measure;[\s\S]*?rowCountPreset \? undefined : numericColumns\[0\]/, 'record-count-recommendation-inherits-measure', 'A record-count recommendation must execute COUNT(*) instead of inheriting the first numeric measure.');
+requirePattern(widgetActionsText, /const rowCountPreset = preset\.aggregation === 'count' && !preset\.measure;[\s\S]*?rowCountPreset \? undefined : numericColumns\[0\]/, 'record-count-recommendation-inherits-measure', 'A record-count recommendation must execute COUNT(*) instead of inheriting the first numeric measure.');
 if (/getFieldValueProfile\(/.test(sourceWorkspaceText)) {
   findings.push({ rule: 'frontend-sample-profile-fallback-remains', detail: 'The data-source screen must not silently synthesize an analysis profile from sample rows.' });
 }
@@ -1124,6 +1125,7 @@ const payload = {
     dashboardWidgetProperties: 'frontend/src/DashboardWidgetPropertiesPanel.tsx',
     themeFinal: 'frontend/src/theme-final.css',
     app: 'frontend/src/App.tsx',
+    widgetActions: 'frontend/src/useDashboardWidgetActions.ts',
     assetPanel: 'frontend/src/AssetPanel.tsx',
     metadataImpact: 'frontend/src/metadataImpact.ts',
     relationshipGraph: 'frontend/src/RelationshipGraphView.tsx',

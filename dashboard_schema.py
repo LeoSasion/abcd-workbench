@@ -395,10 +395,15 @@ def insert_dashboard_widgets(
     connection.executemany(_INSERT_WIDGET_WITH_PROVENANCE if with_provenance else _INSERT_WIDGET, rows)
 
 
-def read_dashboard_snapshot_widget_rows(connection: sqlite3.Connection, dashboard_key: str) -> list[sqlite3.Row]:
-    """Read the ordered version and copy fields with their stored values unchanged."""
+def read_dashboard_snapshot_widget_rows(
+    connection: sqlite3.Connection, dashboard_key: str, *, with_provenance: bool = False,
+) -> list[sqlite3.Row]:
+    """Keep the version snapshot shape by default. Append checks also need raw provenance."""
+    content = _WIDGET_CONTENT_PROJECTION
+    if with_provenance:
+        content += f", {quote_identifier(DOMAIN_ENHANCEMENT_SOURCE_COLUMN)}"
     return connection.execute(
-        f'SELECT {_WIDGET_CONTENT_PROJECTION} '
+        f'SELECT {content} '
         f'FROM {quote_identifier(DASHBOARD_WIDGET_TABLE)} WHERE "仪表盘键" = ? ORDER BY "排序", "id"',
         (dashboard_key,),
     ).fetchall()

@@ -1,9 +1,5 @@
-import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useRef } from 'react';
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
-import type { Layout } from 'react-grid-layout';
-
-import { appendCopiedDashboardWidgetLayout } from './dashboardLayout';
-import { getDefaultLayoutForType } from './dashboardModel';
 import type { DashboardWidget } from './types';
 
 function getShortcutContext(target: EventTarget | null) {
@@ -29,16 +25,14 @@ export function useDashboardWidgetShortcuts({
   widgets,
   selectedWidgetId,
   setSelectedWidgetId,
-  updateWidgets,
-  setLayout,
+  pasteWidget,
   removeWidget,
 }: {
   editMode: boolean;
   widgets: DashboardWidget[];
   selectedWidgetId: string;
   setSelectedWidgetId: (id: string) => void;
-  updateWidgets: Dispatch<SetStateAction<DashboardWidget[]>>;
-  setLayout: Dispatch<SetStateAction<Layout>>;
+  pasteWidget: (snapshot: DashboardWidget) => void;
   removeWidget: (widget: DashboardWidget) => void;
 }) {
   const widgetClipboardRef = useRef<DashboardWidget | null>(null);
@@ -65,20 +59,8 @@ export function useDashboardWidgetShortcuts({
       if (ctrlOrMeta && !event.altKey && key === 'v') {
         const copiedWidget = widgetClipboardRef.current;
         if (!copiedWidget) return;
-        const nextWidget = {
-          ...cloneWidget(copiedWidget),
-          id: `${copiedWidget.type}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-          title: `${copiedWidget.title} - 副本`,
-        };
-        updateWidgets((current) => [...current, nextWidget]);
-        setLayout((current) => appendCopiedDashboardWidgetLayout(
-          current,
-          copiedWidget.id,
-          getDefaultLayoutForType(copiedWidget.type, nextWidget.id, current.length),
-        ));
-        setSelectedWidgetId(nextWidget.id);
         event.preventDefault();
-        Toast.success('已粘贴组件');
+        pasteWidget(cloneWidget(copiedWidget));
         return;
       }
       if (!ctrlOrMeta && !event.altKey && event.key === 'Delete' && activeWidget) {
@@ -89,5 +71,5 @@ export function useDashboardWidgetShortcuts({
     };
     document.addEventListener('keydown', handleWidgetShortcuts);
     return () => document.removeEventListener('keydown', handleWidgetShortcuts);
-  }, [editMode, removeWidget, selectedWidgetId, setLayout, setSelectedWidgetId, updateWidgets, widgets]);
+  }, [editMode, pasteWidget, removeWidget, selectedWidgetId, setSelectedWidgetId, widgets]);
 }

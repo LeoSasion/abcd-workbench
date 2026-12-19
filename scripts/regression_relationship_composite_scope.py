@@ -2320,6 +2320,13 @@ def run_http_dashboard_widget_contract_case() -> dict:
 
         invalid_widgets = [
             (
+                "bad-validation-status",
+                "widget_invalid_validation",
+                "达人映射",
+                [{"leftField": "达人ID", "rightField": "达人ID"}],
+                {"validation": {"status": ["validated"]}},
+            ),
+            (
                 "hidden-table",
                 "widget_invalid_hidden",
                 "内部隐藏表",
@@ -2342,6 +2349,7 @@ def run_http_dashboard_widget_contract_case() -> dict:
             ),
         ]
         expected_errors = {
+            "bad-validation-status": "关系验证状态格式错误",
             "hidden-table": "右侧数据源不存在或不是可关联来源：内部隐藏表",
             "bad-talent-key": "达人映射 只能使用 达人ID 作为唯一关联键",
             "bad-talent-binding": "达人同步来源字段不能复用关联键：达人ID",
@@ -2440,6 +2448,7 @@ def run_http_config_scope_rollback_case() -> dict:
         timestamp = datetime.now().isoformat(timespec="seconds")
         invalid_scopes = [
             ("malformed-json", "{"),
+            ("invalid-status", json.dumps({"validation": {"status": {"value": "validated"}}})),
             (
                 "relation-filters-not-array",
                 json.dumps({"relationFilters": {"field": "金额"}}, ensure_ascii=False),
@@ -2454,6 +2463,7 @@ def run_http_config_scope_rollback_case() -> dict:
         ]
         expected_errors = {
             "malformed-json": "数据源关系作用域 JSON 无效：rel_scope_malformed-json",
+            "invalid-status": "关系验证状态格式错误",
             "relation-filters-not-array": "关系限定条件必须是数组",
             "validated-missing-metrics": "已验证关系必须包含验证时间和预览指标",
         }
@@ -2750,6 +2760,29 @@ def run_stored_relationship_diagnostic_order_case() -> dict:
             ], status_errors
             assert status_errors.index(scalar_scope) < status_errors.index(missing_table), status_errors
             assert not any("：valid" in error or "fallback-only" in error for error in cli_errors + status_errors)
+
+            for key, mappings, join_type, aggregation in (
+                ("widget-empty", [], "lookup", "count"),
+                ("widget-spaces", [{"leftField": " 达人ID ", "rightField": "达人ID"}], "lookup", "count"),
+                ("widget-types", json.loads(valid_mappings), ["lookup"], {"op": "count"}),
+            ):
+                config = {"dataMode": "relationship", "relationship": {
+                    "leftTableKey": "table_1", "rightTableKey": "达人映射",
+                    "joinType": join_type, "aggregation": aggregation, "fieldMappings": mappings,
+                }}
+                insert_dashboard_widget(connection, ("default", key, key, "bar", "table_1", json.dumps(config), 1, 10, "", ""))
+            cli_errors, cli_warnings = validate_cli_config(connection, initialize_schema=False)
+            status_errors, status_warnings = validate_system_config(connection, system_config)
+            widget_contract = "跨表组件关系合同无效：widget-empty -> 至少需要一组关联字段"
+            widget_mapping = "跨表组件字段映射无效：widget-empty"
+            assert [w for w in cli_warnings if "widget-empty" in w] == [widget_contract, widget_mapping]
+            assert [e for e in status_errors if "widget-empty" in e] == [widget_mapping, widget_contract]
+            assert not any("widget-empty" in item for item in cli_errors + status_warnings)
+            assert not any("widget-spaces" in item for item in cli_errors + cli_warnings)
+            assert [e for e in status_errors if "widget-spaces" in e] == ["跨表组件左字段不存在：widget-spaces. 达人ID "]
+            for diagnostics in (cli_warnings, status_errors):
+                assert any(e.startswith("跨表组件关系类型无效：widget-types") for e in diagnostics)
+            assert any(w.startswith("跨表组件聚合方式无效：widget-types") for w in cli_warnings)
 
             connection.execute('ALTER TABLE "达人映射" ADD COLUMN amount_text VARCHAR')
             connection.execute('INSERT INTO "达人映射" VALUES (?, ?, ?)', ("fixture-talent", "Fixture", "42"))

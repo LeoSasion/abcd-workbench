@@ -20,7 +20,7 @@ const display = fs.readFileSync(path.join(root, 'frontend', 'src', 'DashboardWid
 const executor = fs.readFileSync(path.join(root, 'frontend', 'src', 'agentDashboardActionExecutor.ts'), 'utf8');
 const agentMetadata = fs.readFileSync(path.join(root, 'frontend', 'src', 'agentAnalysisMetadata.ts'), 'utf8');
 const dashboardModel = fs.readFileSync(path.join(root, 'frontend', 'src', 'dashboardModel.ts'), 'utf8');
-const server = fs.readFileSync(path.join(root, 'dashboard_server.py'), 'utf8');
+const dashboardSave = fs.readFileSync(path.join(root, 'dashboard_save.py'), 'utf8');
 const pivotCard = fs.readFileSync(path.join(root, 'frontend', 'src', 'DashboardPivotWidgetCard.tsx'), 'utf8');
 const pivotModel = fs.readFileSync(path.join(root, 'frontend', 'src', 'pivotModel.ts'), 'utf8');
 const inspector = fs.readFileSync(path.join(root, 'frontend', 'src', 'DashboardInspectorPanel.tsx'), 'utf8');
@@ -510,7 +510,7 @@ deepStrictEqual(retargetWidgetToView(retargetPayload, detailWidget, { ...savedVi
 deepStrictEqual(retargetWidgetToTable(retargetPayload, [sourceModule], detailWidget, 'absent').tableColumnLimit, 13);
 assert(dashboardModel.includes('capabilityWarning'), 'unknown saved chart types must produce a recoverable capability warning');
 for (const field of ['secondaryDimension', 'secondaryMeasure', 'secondaryAggregation', 'histogramBins']) {
-  assert(server.includes(`"${field}"`), `dashboard save protocol must persist ${field}`);
+  assert(dashboardSave.includes(`"${field}"`), `dashboard save protocol must persist ${field}`);
 }
 
 console.log(JSON.stringify({

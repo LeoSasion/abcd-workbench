@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
+import { compileTypeScriptFixture, createHookFixture } from './lib/typescript_fixture.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
@@ -29,6 +30,7 @@ const dashboardLayoutSource = fs.readFileSync(dashboardLayoutPath, 'utf8');
 const dashboardLayoutSelectionSource = fs.readFileSync(dashboardLayoutSelectionPath, 'utf8');
 const dashboardLayoutToolbarSource = fs.readFileSync(dashboardLayoutToolbarPath, 'utf8');
 const dashboardShortcutsSource = fs.readFileSync(dashboardShortcutsPath, 'utf8');
+const widgetActionsSource = fs.readFileSync(path.join(projectRoot, 'frontend/src/useDashboardWidgetActions.ts'), 'utf8');
 const appSource = fs.readFileSync(appPath, 'utf8');
 const dashboardControllerSource = fs.readFileSync(dashboardControllerPath, 'utf8');
 const agentDashboardExecutorSource = fs.readFileSync(agentDashboardExecutorPath, 'utf8');
@@ -156,46 +158,50 @@ try {
     JSON.stringify(collidingCopy),
   );
 
-  const appFile = typescript.createSourceFile(appPath, appSource, typescript.ScriptTarget.ES2020, true);
-  const app = appFile.statements.find((statement) => typescript.isFunctionDeclaration(statement) && statement.name?.text === 'App');
-  const action = (name) => app.body.statements.find((statement) => typescript.isFunctionDeclaration(statement) && statement.name?.text === name);
+  const actionsFile = typescript.createSourceFile('useDashboardWidgetActions.ts', widgetActionsSource, typescript.ScriptTarget.ES2020, true);
+  const actions = actionsFile.statements.find((node) => typescript.isFunctionDeclaration(node) && node.name?.text === 'useDashboardWidgetActions');
+  const action = (name) => actions.body.statements.find((node) => typescript.isFunctionDeclaration(node) && node.name?.text === name);
   for (const name of ['addWidget', 'addViewToDashboard', 'addWidgetsFromRecommendations', 'addAnalysisWidget']) {
     recordModelCheck(
-      action(name)?.body?.getText(appFile).includes('appendNewDashboardWidgets('),
+      action(name)?.body?.getText(actionsFile).includes('appendNewDashboardWidgets('),
       name,
       'Default placement should use the same draft insertion function.',
     );
   }
 
-  const placementSource = ['appendNewDashboardWidgets', 'addWidgetsFromRecommendations']
-    .map((name) => action(name).getText(appFile)).join('\n');
-  const compiledPlacement = typescript.transpileModule(placementSource, {
-    compilerOptions: { target: typescript.ScriptTarget.ES2020 },
-  }).outputText;
   const defaultIndices = [];
   const toasts = [];
   let widgets = [{ id: 'existing', title: 'existing' }];
   let updateLayout;
   let selectedWidgetId;
-  const addRecommendations = new Function('dependencies', (
-    'const { widgets, setWidgets, setLayout, setSelectedWidgetId, appendDashboardLayoutItems, '
-    + 'getDefaultLayoutForType, getRecommendationDuplicateKey, createDashboardWidget, Toast } = dependencies;\n'
-    + compiledPlacement + '\nreturn addWidgetsFromRecommendations;'
-  ))({
+  const hooks = createHookFixture();
+  const { useDashboardWidgetActions } = compileTypeScriptFixture(typescript, widgetActionsSource, 'useDashboardWidgetActions.ts')({
+    react: hooks.react,
+    '@douyinfe/semi-ui/lib/es/toast': { __esModule: true, default: { success: (message) => toasts.push(message) } },
+    './dashboardLayout': layoutModel,
+    './workspaceNavigation': {},
+    './dashboardWidgetModel': { pickWidgetDimension: () => undefined },
+    './chartCapabilities': {
+      WIDGET_NAME: {}, getChartCapability: () => undefined,
+      capabilityDefault: (_, __, fallback) => fallback, capabilityBoolean: () => false,
+    },
+    './dashboardModel': {
+      inferMeasureColumns: () => [],
+      getRecommendationDuplicateKey: ({ title }) => title,
+      getDefaultLayoutForType: (type, id, index) => {
+        defaultIndices.push([type, index]);
+        return { i: id, x: index, y: 3, w: 1, h: 1 };
+      },
+    },
+  });
+  const { editorActions } = hooks.render(() => useDashboardWidgetActions({
+    payload: { config: { navigation: [] } },
     widgets,
     setWidgets: (update) => { widgets = update(widgets); },
     setLayout: (update) => { updateLayout = update; },
     setSelectedWidgetId: (id) => { selectedWidgetId = id; },
-    appendDashboardLayoutItems: layoutModel.appendDashboardLayoutItems,
-    getDefaultLayoutForType: (type, id, index) => {
-      defaultIndices.push([type, index]);
-      return { i: id, x: index, y: 3, w: 1, h: 1 };
-    },
-    getRecommendationDuplicateKey: ({ title }) => title,
-    createDashboardWidget: (type, preset, id) => ({ ...preset, type, id }),
-    Toast: { success: (message) => toasts.push(message) },
-  });
-  const added = addRecommendations([
+  }));
+  const added = editorActions.addWidgetsFromRecommendations([
     { type: 'bar', title: 'Different label', preset: { title: 'existing' } },
     { type: 'metric', title: 'new', preset: { title: 'new' } },
     { type: 'text', title: 'second', preset: { title: 'second' } },
@@ -404,10 +410,12 @@ if (!/onAutoSize[\s\S]*?自动尺寸[\s\S]*?onAutoArrange[\s\S]*?自动排版/.t
 }
 
 if (!/function persistDashboardDraft[\s\S]*?appendDashboardLayoutItems\(\[\], widgets\.map\(/.test(appSource)
-  || !/function addWidgetsFromRecommendations[\s\S]*?const selectedRecommendations = recommendations\.filter\([\s\S]*?appendNewDashboardWidgets\(nextWidgets\)/.test(appSource)
-  || /function addWidgetsFromRecommendations[\s\S]*?\.slice\(0,\s*6\)/.test(appSource)
-  || !/function commitDuplicateWidget[\s\S]*?setLayout\(\(current\) => appendCopiedDashboardWidgetLayout\(\s*current,\s*target\.id,\s*getDefaultLayoutForType\(target\.type, nextWidget\.id, current\.length\)/.test(appSource)
-  || !/setLayout\(\(current\) => appendCopiedDashboardWidgetLayout\(\s*current,\s*copiedWidget\.id,\s*getDefaultLayoutForType\(copiedWidget\.type, nextWidget\.id, current\.length\)/.test(dashboardShortcutsSource)
+  || !/useDashboardWidgetActions\(\{[\s\S]*?<LazyDashboardEditor[\s\S]*?\{\.\.\.editorActions\}/.test(appSource)
+  || !/function addWidgetsFromRecommendations[\s\S]*?const selectedRecommendations = recommendations\.filter\([\s\S]*?appendNewDashboardWidgets\(nextWidgets\)/.test(widgetActionsSource)
+  || /function addWidgetsFromRecommendations[\s\S]*?\.slice\(0,\s*6\)/.test(widgetActionsSource)
+  || !/function appendWidgetCopy[\s\S]*?setLayout\(\(current\) => appendCopiedDashboardWidgetLayout\(\s*current,\s*target\.id,\s*getDefaultLayoutForType\(target\.type, nextWidget\.id, current\.length\)/.test(widgetActionsSource)
+  || !/pasteWidget\(cloneWidget\(copiedWidget\)\)/.test(dashboardShortcutsSource)
+  || /setLayout|updateWidgets/.test(dashboardShortcutsSource)
   || !/appendDashboardLayoutItems\(\[\], \[\.\.\.retained, \.\.\.missing\]\)/.test(dashboardControllerSource)
   || !/function resolveDashboardMutationState[\s\S]*?restoreDashboardState\(context\.payload, dashboardKey, false\)[\s\S]*?function persistDashboardAction[\s\S]*?appendDashboardLayoutItems\(state\.baseLayout,[\s\S]*?newWidgets\.map\([\s\S]*?function insertRecommendedWidgets[\s\S]*?persistDashboardAction\(context, targetDashboard, state, nextWidgets\)[\s\S]*?function insertWidget[\s\S]*?persistDashboardAction\(context, targetDashboard, state, \[nextWidget\]\)/.test(agentDashboardExecutorSource)) {
   findings.push({
@@ -454,6 +462,7 @@ console.log(JSON.stringify({
     'frontend/src/useDashboardLayoutSelection.ts',
     'frontend/src/DashboardLayoutSelectionToolbar.tsx',
     'frontend/src/useDashboardWidgetShortcuts.ts',
+    'frontend/src/useDashboardWidgetActions.ts',
     'frontend/src/App.tsx',
     'frontend/src/useDashboardEditorController.ts',
     'frontend/src/agentDashboardActionExecutor.ts',

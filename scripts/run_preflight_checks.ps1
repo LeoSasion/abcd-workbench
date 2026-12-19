@@ -58,7 +58,7 @@ function Resolve-AutoScope {
         if ($path -match "^(analysis_.*\.py|web_agent/.*|field_profiles\.py|grouped_import.*\.py|trade_.*\.py|apparel_.*\.py|business_.*\.py|workspace_.*\.py|storage_engine\.py|requirements/.*)$") {
             $hasRisky = $true
         }
-        if ($path -match "^(field_.*|calculated_fields|relationship_.*|import_.*|source_lifecycle|semantic_.*|dashboard_templates|dashboard_schema|product_hardening|decision_review)\.py$") {
+        if ($path -match "^(field_.*|calculated_fields|relationship_.*|import_.*|source_lifecycle|semantic_.*|dashboard_templates|dashboard_schema|dashboard_save|browser_runtime|douyin_bridge|product_hardening|decision_review)\.py$") {
             $hasRisky = $true
         }
         if ($path -match "^(operation_.*|storage_migration|runtime_dependencies|table_query_tools|query_admission|query_cache|formula_engine|view_edits|tabular_file_utils|multipart_stream|connector_sync|equivalence_templates)\.py$") {
@@ -67,7 +67,7 @@ function Resolve-AutoScope {
         if ($path -match "^(scripts/.*(import|connector|relationship|agent|config|regression|quality|release|backup|restore|verify|deploy|preflight|restart|build_frontend|fixture_url).*|\.agents/skills/.*)$") {
             $hasRisky = $true
         }
-        if ($path -match "^(frontend/src/styles\.css|frontend/src/theme.*|frontend/src/.*\.css|frontend/src/App\.tsx|scripts/visual-check.*|scripts/check_dual_ui\.py|scripts/accessibility-keyboard-check\.mjs|scripts/regression_.*theme.*|scripts/audit_hardcoded_colors\.mjs)$") {
+        if ($path -match "^(frontend/src/styles\.css|frontend/src/theme.*|frontend/src/.*\.css|frontend/src/App\.tsx|frontend/src/useDashboardWidgetActions\.ts|scripts/visual-check.*|scripts/check_dual_ui\.py|scripts/accessibility-keyboard-check\.mjs|scripts/regression_.*theme.*|scripts/audit_hardcoded_colors\.mjs)$") {
             $hasVisual = $true
         }
         if ($path -match "^(frontend/|dashboard/)") {

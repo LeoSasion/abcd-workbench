@@ -29,8 +29,8 @@ const budgets = {
   // 复现核对和复盘跟进按需加载。总量增量与下方独立文件限额配套。
   totalSourceKB: Number(process.env.BI_FRONTEND_SOURCE_TOTAL_KB || 2621),
   totalSourceLines: Number(process.env.BI_FRONTEND_SOURCE_TOTAL_LINES || 59660),
-  appTsxKB: Number(process.env.BI_FRONTEND_APP_TSX_KB || 76.5),
-  appTsxLines: Number(process.env.BI_FRONTEND_APP_TSX_LINES || 1570),
+  appTsxKB: Number(process.env.BI_FRONTEND_APP_TSX_KB || 63),
+  appTsxLines: Number(process.env.BI_FRONTEND_APP_TSX_LINES || 1290),
   appLazyModulesKB: Number(process.env.BI_FRONTEND_APP_LAZY_MODULES_KB || 2.625),
   appLazyModulesLines: Number(process.env.BI_FRONTEND_APP_LAZY_MODULES_LINES || 36),
   workspaceAccessRecoveryKB: Number(process.env.BI_FRONTEND_WORKSPACE_ACCESS_RECOVERY_KB || 5.2),
@@ -336,7 +336,7 @@ const styleChecks = [
 });
 
 const checks = [
-  ...[['useDashboardPageActions.ts', 12], ['DashboardDialogs.tsx', 10.5],
+  ...[['useDashboardPageActions.ts', 12], ['useDashboardWidgetActions.ts', 13], ['DashboardDialogs.tsx', 10.5],
     ['RelationshipWidgetSettings.tsx', 9.75], ['styles-relationship-widget.css', 2.25],
     ['studio/StudioMatch.tsx', 7.25], ['studio/StudioSource.tsx', 8.75], ['studio/sourcePreview.ts', 1.875], ['studio/SourcePreviewExport.tsx', 2.5],
     ['GroupedImportPanel.tsx', 7], ['groupedImportApi.ts', 1.25], ['styles-grouped-import.css', 1.25],

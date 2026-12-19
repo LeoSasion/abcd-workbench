@@ -1,6 +1,6 @@
 # ABCD 文档索引
 
-更新时间：2026-12-12
+更新时间：2026-12-20
 
 本页是当前文档的唯一导航和事实归属表。运行状态以代码、CLI 和目标沙盒的实时回执为准；研究材料、合成样本与历史提交不能覆盖当前产品事实。
 
@@ -9,16 +9,19 @@
 1. [AGENTS.md](../AGENTS.md)：操作仓库前必须遵守的边界和安全规则。
 2. [产品总纲](product/scope.md)：已交付能力、稳定交互和非目标。
 3. [产品路线图](product/roadmap.md)：仅记录用户明确确认并授权进入开发的正式目标；没有授权目标时保持空状态。
-4. 按任务进入架构、运行手册、CLI 或质量文档。
+4. 维护代码时从[系统架构与改动入口](architecture/overview.md)定位模块与测试。操作服务或接入 CLI 时按下表查阅相应手册。
 
 ## 权威文档
 
 | 主题 | 权威文档 | 只维护什么 |
 | --- | --- | --- |
 | 产品事实 | [产品总纲](product/scope.md) | 已交付能力、稳定规则、边界与非目标 |
+| 产品定位 | [PRODUCT.md](../PRODUCT.md) | 目标用户、使用场景和设计原则 |
+| Classic 与 Studio | [界面版本](product/scope.md#界面版本)、[双版本检查](quality/checks.md#双版本检查)、[双版本发布与回滚](runbooks/server.md#双版本发布与回滚) | 切换与草稿保留、共用能力验收、整包部署与回滚 |
 | 已授权开发目标 | [产品路线图](product/roadmap.md) | 用户已授权目标、范围、验收与回滚；不收候选建议或观察项 |
 | 关联建模 | [关联建模](product/relationship-modeling.md) | 补字段规则、字段等价证据、空闲续跑及模板操作 |
 | 设计 | [DESIGN.md](../DESIGN.md) | 信息架构、布局、视觉与可访问性约束 |
+| 系统架构 | [系统架构与改动入口](architecture/overview.md) | 入口依赖、共享业务逻辑、仪表盘保存路径和对应回归 |
 | 工作区 | [工作区模型](architecture/workspaces.md) | 用户工作区、沙盒、角色、认证与生命周期 |
 | Agent 体系 | [三层 Agent 体系架构](architecture/agent-system.md) | CodingAgent、CLIAgent、WebAgent 的身份与依赖，AI Assistant 所属关系和共享能力边界 |
 | 领域增强 | [领域增强包架构](architecture/domain-enhancement-packs.md) | 运行资源边界、包协议、三层选择、来源和回归不变量 |

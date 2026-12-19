@@ -40,6 +40,7 @@ const talentTableText = fs.readFileSync(talentTablePath, 'utf8');
 const talentConflictDialogText = fs.readFileSync(talentConflictDialogPath, 'utf8');
 const apiText = fs.readFileSync(apiPath, 'utf8');
 const serverText = fs.readFileSync(serverPath, 'utf8');
+const bridgeClientText = fs.readFileSync(path.join(projectRoot, 'douyin_bridge.py'), 'utf8');
 const douyinBridgeText = fs.readFileSync(douyinBridgePath, 'utf8');
 const exportText = fs.readFileSync(exportPath, 'utf8');
 
@@ -363,14 +364,14 @@ if (!conflictResolveSection || /fetch_douyin_nickname|sync_douyin_talent_map\(/.
   addFinding('talent-conflict-resolution-reruns-rpa', 'Conflict resolution must apply the captured values without running Douyin RPA again.');
 }
 requirePattern(
-  serverText,
+  bridgeClientText,
   /X-ABCD-Workspace-Scope[\s\S]*?X-ABCD-Bridge-Token[\s\S]*?require_douyin_bridge_scope\(status, scope_key\)[\s\S]*?DOUYIN_BRIDGE_PROFILE": str\(profile_dir\)[\s\S]*?DOUYIN_BRIDGE_WORKSPACE_SCOPE": expected_scope[\s\S]*?DOUYIN_BRIDGE_INSTANCE_TOKEN": douyin_bridge_instance_token\(expected_scope\)/,
   'douyin-bridge-workspace-scope-missing',
   'Douyin bridge requests and browser profiles must be bound to the active user/sandbox workspace pair.',
 );
 requirePattern(
   serverText,
-  /def persist_bridge_cookie_if_authenticated[\s\S]*?require_douyin_bridge_scope\(status\)[\s\S]*?with open_connection\(\) as connection/,
+  /def persist_bridge_cookie_if_authenticated[\s\S]*?require_douyin_bridge_scope\(status, active_douyin_bridge_scope\(\)\)[\s\S]*?with open_connection\(\) as connection/,
   'douyin-cookie-scope-guard-missing',
   'A bridge cookie must be scope-checked before the active workspace database is opened.',
 );

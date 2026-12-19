@@ -22,6 +22,7 @@ import openpyxl
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import dashboard_server
+import douyin_bridge
 import bi_cli as bi_cli_module
 import coding_agent_manage_user_workspace_password as coding_agent_password_admin
 import product_hardening as product_hardening_module
@@ -122,11 +123,8 @@ from workspace_registry import (
 from dashboard_server import (
     ACTIVE_USER_WORKSPACE_KEY,
     ACTIVE_WORKSPACE_KEY,
-    douyin_bridge_instance_token,
-    douyin_bridge_scope_key,
     ensure_talent_map_sync_columns,
     register_talent_sync_conflicts,
-    require_douyin_bridge_scope,
     take_talent_sync_conflicts,
 )
 from relationship_tools import ensure_relationship_table
@@ -5870,18 +5868,19 @@ with tempfile.TemporaryDirectory(prefix="douyin-bridge-scope-", dir=tmp_root) as
     workspace_b_db = scope_root / "workspace-b.duckdb"
     CONTROLLED_DUCKDB.connect(str(workspace_a_db)).close()
     CONTROLLED_DUCKDB.connect(str(workspace_b_db)).close()
-    scope_a = douyin_bridge_scope_key("bridge-user-a", "bridge-workspace-a")
-    scope_b = douyin_bridge_scope_key("bridge-user-b", "bridge-workspace-b")
+    scope_a = douyin_bridge.douyin_bridge_scope_key("bridge-user-a", "bridge-workspace-a")
+    scope_b = douyin_bridge.douyin_bridge_scope_key("bridge-user-b", "bridge-workspace-b")
     assert scope_a != scope_b
-    assert scope_a == douyin_bridge_scope_key("bridge-user-a", "bridge-workspace-a")
+    assert scope_a == douyin_bridge.douyin_bridge_scope_key("bridge-user-a", "bridge-workspace-a")
 
     previous_root = dashboard_server.ROOT
     previous_open_connection = dashboard_server.open_connection
-    previous_request_bridge = dashboard_server.request_douyin_bridge
-    dashboard_server.ROOT = scope_root
-    dashboard_server.DOUYIN_BRIDGE_TOKENS.clear()
-    token_a = douyin_bridge_instance_token(scope_a)
-    token_b = douyin_bridge_instance_token(scope_b)
+    previous_request_bridge = douyin_bridge.request_douyin_bridge
+    previous_bridge_root = douyin_bridge.ROOT
+    dashboard_server.ROOT = douyin_bridge.ROOT = scope_root
+    douyin_bridge.DOUYIN_BRIDGE_TOKENS.clear()
+    token_a = douyin_bridge.douyin_bridge_instance_token(scope_a)
+    token_b = douyin_bridge.douyin_bridge_instance_token(scope_b)
     assert token_a != token_b and len(token_a) >= 32 and len(token_b) >= 32
 
     def scoped_bridge_connection():
@@ -5905,7 +5904,7 @@ with tempfile.TemporaryDirectory(prefix="douyin-bridge-scope-", dir=tmp_root) as
     user_a_token = ACTIVE_USER_WORKSPACE_KEY.set("bridge-user-a")
     workspace_a_token = ACTIVE_WORKSPACE_KEY.set("bridge-workspace-a")
     try:
-        require_douyin_bridge_scope(status_from_a)
+        douyin_bridge.require_douyin_bridge_scope(status_from_a, dashboard_server.active_douyin_bridge_scope())
         dashboard_server.DashboardHandler.persist_bridge_cookie_if_authenticated(handler, status_from_a)
     finally:
         ACTIVE_WORKSPACE_KEY.reset(workspace_a_token)
@@ -5921,13 +5920,13 @@ with tempfile.TemporaryDirectory(prefix="douyin-bridge-scope-", dir=tmp_root) as
         else:
             raise AssertionError("workspace B must reject workspace A's bridge cookie")
 
-        dashboard_server.request_douyin_bridge = lambda *_args, **_kwargs: {
+        douyin_bridge.request_douyin_bridge = lambda *_args, **_kwargs: {
             "workspaceScope": scope_a,
             "qrDataUrl": "",
             "loginState": {},
         }
         try:
-            dashboard_server.ensure_douyin_bridge_process()
+            douyin_bridge.ensure_douyin_bridge_process(dashboard_server.active_douyin_bridge_scope())
         except PermissionError:
             pass
         else:
@@ -5935,10 +5934,58 @@ with tempfile.TemporaryDirectory(prefix="douyin-bridge-scope-", dir=tmp_root) as
     finally:
         ACTIVE_WORKSPACE_KEY.reset(workspace_b_token)
         ACTIVE_USER_WORKSPACE_KEY.reset(user_b_token)
-        dashboard_server.request_douyin_bridge = previous_request_bridge
+        douyin_bridge.request_douyin_bridge = previous_request_bridge
         dashboard_server.open_connection = previous_open_connection
         dashboard_server.ROOT = previous_root
-        dashboard_server.DOUYIN_BRIDGE_TOKENS.clear()
+        douyin_bridge.ROOT = previous_bridge_root
+        douyin_bridge.DOUYIN_BRIDGE_TOKENS.clear()
+
+    # 模拟 CLI 请求，不启动登录浏览器。与正在处理另一工作区的 Web 上下文相互独立。
+    cli_workspace = {
+        "userWorkspaceKey": "bridge-user-a", "key": "bridge-workspace-a",
+        "databasePath": str(workspace_a_db), "storageEngine": "duckdb",
+    }
+    cli_args = SimpleNamespace(
+        workspace_info=cli_workspace, db=workspace_a_db, json=True, status=True,
+        phone="", sms_code="", show_qr=False,
+    )
+    server_db = dashboard_server.DB_PATH
+    output = io.StringIO()
+    with (
+        patch.object(bi_cli_module, "ROOT", scope_root),
+        patch.object(bi_cli_module, "load_workspace_registry", return_value={"workspaces": [cli_workspace]}),
+        patch.object(douyin_bridge, "request_douyin_bridge", return_value=status_from_a) as request_bridge,
+        redirect_stdout(output),
+    ):
+        user_token = ACTIVE_USER_WORKSPACE_KEY.set("bridge-user-b")
+        sandbox_token = ACTIVE_WORKSPACE_KEY.set("bridge-workspace-b")
+        try:
+            bi_cli_module.command_douyin_auth(cli_args)
+            request_bridge.assert_called_once_with("/status", scope_key=scope_a)
+            assert json.loads(output.getvalue())["douyinAuth"]["enabled"]
+            assert "workspace-a-only" not in output.getvalue()
+            assert dashboard_server.DB_PATH == server_db and dashboard_server.active_douyin_bridge_scope() == scope_b
+            cli_args.workspace_info = {"userWorkspaceKey": "bridge-user-b", "key": "bridge-workspace-b"}
+            try:
+                bi_cli_module.command_douyin_auth(cli_args)
+            except bi_cli_module.CliError:
+                pass
+            else:
+                raise AssertionError("CLI must reject a mismatched database before contacting the bridge")
+            assert request_bridge.call_count == 1
+            cli_args.db = workspace_b_db
+            cli_args.workspace_info = None
+            try:
+                bi_cli_module.command_douyin_auth(cli_args)
+            except PermissionError:
+                pass
+            else:
+                raise AssertionError("A local copy must reject another workspace's bridge response")
+            local_scope = douyin_bridge.douyin_bridge_scope_key("local-db", bi_cli_module.cli_local_database_key(workspace_b_db))
+            request_bridge.assert_called_with("/status", scope_key=local_scope)
+        finally:
+            ACTIVE_WORKSPACE_KEY.reset(sandbox_token)
+            ACTIVE_USER_WORKSPACE_KEY.reset(user_token)
 
     with closing(open_business_database(
         scope_root,

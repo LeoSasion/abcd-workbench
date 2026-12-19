@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import dashboard_server
+import douyin_bridge
 import runtime_dependencies as runtime_dependencies_module
 import storage_engine as storage_engine_module
 import workspace_registry as workspace_registry_module
@@ -3042,8 +3043,8 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
                 ).fetchone()[0]
                 return secret_count, audit_count
 
-        original_request_douyin_bridge = dashboard_server.request_douyin_bridge
-        original_ensure_douyin_bridge_process = dashboard_server.ensure_douyin_bridge_process
+        original_request_douyin_bridge = douyin_bridge.request_douyin_bridge
+        original_ensure_douyin_bridge_process = douyin_bridge.ensure_douyin_bridge_process
         douyin_bridge_calls: list[tuple[str, tuple, dict]] = []
 
         def observed_ensure_douyin_bridge_process(*args, **kwargs) -> None:
@@ -3055,12 +3056,12 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
                 "running": True,
                 "authenticated": True,
                 "cookie": "sessionid=server-side-cookie",
-                "workspaceScope": dashboard_server.douyin_bridge_scope_key(),
+                "workspaceScope": dashboard_server.active_douyin_bridge_scope(),
                 "message": "authenticated",
             }
 
-        dashboard_server.request_douyin_bridge = authenticated_douyin_bridge
-        dashboard_server.ensure_douyin_bridge_process = observed_ensure_douyin_bridge_process
+        douyin_bridge.request_douyin_bridge = authenticated_douyin_bridge
+        douyin_bridge.ensure_douyin_bridge_process = observed_ensure_douyin_bridge_process
         try:
             douyin_before = douyin_persistence_state()
             non_owner_douyin_requests = (
@@ -3132,9 +3133,35 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
             )
             assert status == 200 and douyin_finalize_replayed["finalized"] is True, douyin_finalize_replayed
             assert douyin_persistence_state() == douyin_after
+            for route, action, body, expected in (
+                ("start-qr", "/start", {"keyword": " sample ", "unused": "ignore"}, {"keyword": "sample"}),
+                ("phone", "/phone", {"phone": "00000000000"}, {"phone": "00000000000"}),
+                ("sms", "/sms", {"code": "123456"}, {"code": "123456"}),
+                ("risk-sms-start", "/risk-sms-start", {}, {}),
+                ("risk-sms-resend", "/risk-sms-resend", {}, {}),
+                ("show-qr", "/qr", {}, {}),
+                ("toggle-browser", "/toggle-browser", {}, {}),
+            ):
+                status, result = request_json(
+                    base_url, "POST", f"/api/douyin-auth/{route}", body,
+                    user_workspace_key=user_key, workspace_key=workspace_key, token=owner_token,
+                )
+                assert status == 200 and "cookie" not in result["bridge"], route
+                scope = douyin_bridge.douyin_bridge_scope_key(user_key, workspace_key)
+                assert douyin_bridge_calls[-2:] == [
+                    ("ensure", (scope,), {}),
+                    ("request", (action, expected), {"timeout": 30, "scope_key": scope}),
+                ], route
+            for route in ("phone", "sms"):
+                before = len(douyin_bridge_calls)
+                status, _ = request_json(
+                    base_url, "POST", f"/api/douyin-auth/{route}", {},
+                    user_workspace_key=user_key, workspace_key=workspace_key, token=owner_token,
+                )
+                assert status == 400 and len(douyin_bridge_calls) == before, route
         finally:
-            dashboard_server.request_douyin_bridge = original_request_douyin_bridge
-            dashboard_server.ensure_douyin_bridge_process = original_ensure_douyin_bridge_process
+            douyin_bridge.request_douyin_bridge = original_request_douyin_bridge
+            douyin_bridge.ensure_douyin_bridge_process = original_ensure_douyin_bridge_process
 
         subject_session_key = "subject-shared-session"
         subject_request_id = "subject-shared-request"

@@ -25,10 +25,18 @@ from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Mapping
-from urllib import error as urllib_error
-from urllib import request as urllib_request
 from urllib.parse import parse_qs, unquote, urlparse
 
+import douyin_bridge
+from browser_runtime import NODE_EXE, PLAYWRIGHT_PACKAGE, find_chrome_executable
+from douyin_bridge import (
+    DOUYIN_AUTH_KEY,
+    load_douyin_auth,
+    normalize_bridge_status,
+    normalize_cookie_header,
+    public_douyin_auth_status,
+    save_douyin_cookie,
+)
 from deterministic_json import sha256_compact_sorted_json
 from stored_json import decode_json_object_or_empty
 from sqlite_helpers import next_sort, quote_identifier, row_to_dict, table_columns, table_data_columns, table_exists
@@ -125,7 +133,6 @@ from bi_metadata import (
     upsert_theme_palette,
     upsert_metric_formula_definition,
     public_llm_status,
-    read_local_secret_row,
     read_navigation_module_identity,
     read_table_view_module_row,
     recommend_relationships,
@@ -135,6 +142,7 @@ from bi_metadata import (
 )
 from llm_config_registry import build_global_llm_candidate, initialize_global_llm_config, load_global_llm_private_config
 from llm_client import test_connection as test_llm_config_connection
+from dashboard_save import DashboardAppendConflict, DashboardSaveError, prepare_dashboard_save
 from dashboard_schema import (
     can_delete_dashboard,
     dashboard_exists,
@@ -145,6 +153,7 @@ from dashboard_schema import (
     insert_dashboard_config,
     insert_dashboard_widgets,
     read_dashboard_config_row,
+    read_dashboard_snapshot_widget_rows,
     update_dashboard_config_json,
     upsert_dashboard_config,
 )
@@ -260,6 +269,7 @@ from relationship_effect import (
 )
 from relationship_tools import (
     VALID_RELATION_JOIN_TYPES,
+    VALID_RELATION_VALIDATION_STATUSES,
     build_relationship_preview,
     build_relationship_query,
     delete_relationship,
@@ -273,7 +283,6 @@ from relationship_tools import (
     read_relationship_mutation_row,
     relationship_reference_contract_error,
     relationship_table_keys,
-    relationship_widget_analysis,
     require_pre_aggregation_field_types,
     relationship_validation_issues,
     scoped_relationship_signature,
@@ -467,7 +476,6 @@ from formula_suggestion_service import suggest_metric_formula
 from workspace_schema import (
     CALCULATED_FIELD_TABLE,
     DASHBOARD_CONFIG_TABLE,
-    DASHBOARD_WIDGET_TABLE,
     METRIC_TABLE,
     NAV_TABLE,
     RELATION_TABLE,
@@ -1941,15 +1949,9 @@ def refresh_committed_workspace_payload(
 
 
 DASHBOARD_DIR = ROOT / "dashboard"
-DOUYIN_AUTH_KEY = "douyin_auth"
 DOUYIN_SYNC_DELAY_SECONDS = max(3.0, float(os.environ.get("DOUYIN_SYNC_DELAY_SECONDS", "8.0") or "8.0"))
 TALENT_SYNC_CONFLICT_TTL_SECONDS = 300.0
 TALENT_SYNC_CONFLICT_TABLE = "达人同步冲突状态"
-DOUYIN_BRIDGE_PORT = 18765
-DOUYIN_BRIDGE_PROCESS: subprocess.Popen | None = None
-DOUYIN_BRIDGE_PROCESS_SCOPE: str | None = None
-DOUYIN_BRIDGE_LOCK = threading.RLock()
-DOUYIN_BRIDGE_TOKENS: dict[str, str] = {}
 JUSHUITAN_CONFIG_PATH = ROOT / "tmp" / "jushuitan" / "export.config.json"
 JUSHUITAN_RUN_DIR = ROOT / "tmp" / "jushuitan" / "runs"
 JUSHUITAN_SCRIPT_PATH = ROOT / "scripts" / "jushuitan_export_automation.mjs"
@@ -1959,30 +1961,6 @@ JUSHUITAN_RUN_STATE_FILE = "run-state.json"
 JUSHUITAN_CONTINUE_TOKEN_PREFIX = "continue-token-"
 JUSHUITAN_RPA_PROCESSES: dict[tuple[str, str, str], subprocess.Popen] = {}
 JUSHUITAN_CONTINUE_LOCK = threading.RLock()
-CODEX_NODE_RUNTIME_PATH = Path.home() / ".cache" / "codex-runtimes" / "codex-primary-runtime" / "dependencies" / "node"
-NODE_EXE_CANDIDATES = [
-    Path(r"C:\Program Files\nodejs\node.exe"),
-    CODEX_NODE_RUNTIME_PATH / "bin" / "node.exe",
-]
-NODE_EXE = Path(os.environ["CODEX_NODE_EXE"]) if os.environ.get("CODEX_NODE_EXE") else next(
-    (candidate for candidate in NODE_EXE_CANDIDATES if candidate.exists()),
-    NODE_EXE_CANDIDATES[-1],
-)
-PLAYWRIGHT_PACKAGE_CANDIDATES = [
-    CODEX_NODE_RUNTIME_PATH / "node_modules" / ".pnpm" / "playwright@1.61.1" / "node_modules" / "playwright",
-    CODEX_NODE_RUNTIME_PATH / "node_modules" / "playwright",
-    CODEX_NODE_RUNTIME_PATH / "node_modules" / ".pnpm" / "playwright@1.60.0" / "node_modules" / "playwright",
-]
-PLAYWRIGHT_PACKAGE = Path(os.environ["CODEX_PLAYWRIGHT_PACKAGE"]) if os.environ.get("CODEX_PLAYWRIGHT_PACKAGE") else next(
-    (candidate for candidate in PLAYWRIGHT_PACKAGE_CANDIDATES if candidate.exists()),
-    PLAYWRIGHT_PACKAGE_CANDIDATES[-1],
-)
-CHROME_EXE_CANDIDATES = [
-    Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-    Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
-    Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
-    Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-]
 
 
 def read_json_file(path: Path, fallback: Any = None) -> Any:
@@ -4033,226 +4011,8 @@ def load_talent_operation_receipt(connection: sqlite3.Connection, job_key: str) 
     }, filled_video_accounts
 
 
-def normalize_cookie_header(value: str) -> str:
-    text = (value or "").replace("\r", "\n")
-    lines = []
-    for line in text.split("\n"):
-        line = line.strip()
-        if not line or line.lower().startswith(("cookie:", "set-cookie:")):
-            line = line.split(":", 1)[1].strip() if ":" in line else ""
-        if line:
-            lines.append(line)
-    cookie = "; ".join(lines)
-    cookie = re.sub(r"\s*;\s*", "; ", cookie).strip(" ;")
-    return cookie[:20000]
-
-
-def load_douyin_auth(connection: sqlite3.Connection) -> dict:
-    row = read_local_secret_row(connection, DOUYIN_AUTH_KEY)
-    if not row:
-        return {"enabled": False, "cookie": "", "updatedAt": "", "cookieLength": 0}
-    payload = decode_json_object_or_empty(row["凭据JSON"])
-    cookie = normalize_cookie_header(str(payload.get("cookie") or ""))
-    return {
-        "enabled": bool(cookie),
-        "cookie": cookie,
-        "updatedAt": row["更新时间"],
-        "cookieLength": len(cookie),
-    }
-
-
-def public_douyin_auth_status(auth: dict) -> dict:
-    return {
-        "enabled": bool(auth.get("enabled")),
-        "updatedAt": str(auth.get("updatedAt") or ""),
-        "cookieLength": int(auth.get("cookieLength") or 0),
-    }
-
-
-def find_chrome_executable() -> Path:
-    for candidate in CHROME_EXE_CANDIDATES:
-        if candidate.exists():
-            return candidate
-    raise FileNotFoundError("未找到 Chrome 或 Edge 浏览器")
-
-
-def save_douyin_cookie(connection: sqlite3.Connection, cookie: str) -> dict:
-    cookie = normalize_cookie_header(cookie)
-    if not cookie:
-        return public_douyin_auth_status(load_douyin_auth(connection))
-    timestamp = datetime.now().isoformat(timespec="seconds")
-    ensure_local_secret_table(connection)
-    upsert_local_secret_row(connection, DOUYIN_AUTH_KEY, json.dumps({"cookie": cookie}, ensure_ascii=False), timestamp, timestamp)
-    return public_douyin_auth_status(load_douyin_auth(connection))
-
-
-def douyin_bridge_scope_key(
-    user_workspace_key: str | None = None,
-    workspace_key: str | None = None,
-) -> str:
-    user_key = str(user_workspace_key or active_user_workspace_key()).strip()
-    sandbox_key = str(workspace_key or active_workspace_key()).strip()
-    return hashlib.sha256(f"{user_key}\n{sandbox_key}".encode("utf-8")).hexdigest()
-
-
-def require_douyin_bridge_scope(status: dict, expected_scope: str | None = None) -> str:
-    expected = str(expected_scope or douyin_bridge_scope_key())
-    actual = str(status.get("workspaceScope") or "")
-    if not actual:
-        raise PermissionError("检测到未绑定工作区的旧版抖音桥接，请先关闭后再重新启动")
-    if actual != expected:
-        raise PermissionError("抖音桥接已绑定其他工作区；请先在原工作区关闭登录桥接")
-    return actual
-
-
-def douyin_bridge_profile_dir(scope_key: str) -> Path:
-    return ROOT / "tmp" / "douyin-auth-profiles" / scope_key
-
-
-def douyin_bridge_instance_token(scope_key: str) -> str:
-    with DOUYIN_BRIDGE_LOCK:
-        cached = DOUYIN_BRIDGE_TOKENS.get(scope_key)
-        if cached:
-            return cached
-        token_path = douyin_bridge_profile_dir(scope_key) / ".bridge-token"
-        try:
-            token = token_path.read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            token = ""
-        if len(token) < 32:
-            token = secrets.token_urlsafe(48)
-            token_path.parent.mkdir(parents=True, exist_ok=True)
-            token_path.write_text(token, encoding="utf-8")
-        DOUYIN_BRIDGE_TOKENS[scope_key] = token
-        return token
-
-
-def request_douyin_bridge(
-    path_name: str,
-    payload: dict | None = None,
-    timeout: int = 8,
-    *,
-    expected_scope: str | None = None,
-) -> dict:
-    url = f"http://127.0.0.1:{DOUYIN_BRIDGE_PORT}{path_name}"
-    data = None
-    headers = {"Accept": "application/json"}
-    scope_key = str(expected_scope or douyin_bridge_scope_key())
-    headers["X-ABCD-Workspace-Scope"] = scope_key
-    headers["X-ABCD-Bridge-Token"] = douyin_bridge_instance_token(scope_key)
-    if payload is not None:
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    request = urllib_request.Request(url, data=data, headers=headers, method="POST" if payload is not None else "GET")
-    opener = urllib_request.build_opener(urllib_request.ProxyHandler({}))
-    try:
-        with opener.open(request, timeout=timeout) as response:
-            text = response.read(6_000_000).decode(response.headers.get_content_charset() or "utf-8", errors="replace")
-    except urllib_error.HTTPError as exc:
-        text = exc.read(6_000_000).decode(exc.headers.get_content_charset() or "utf-8", errors="replace")
-        try:
-            loaded_error = json.loads(text)
-        except json.JSONDecodeError:
-            loaded_error = {}
-        if isinstance(loaded_error, dict):
-            message = str(loaded_error.get("error") or loaded_error.get("message") or f"HTTP {exc.code}")
-            if exc.code in {403, 409}:
-                raise PermissionError(message) from exc
-            raise RuntimeError(message) from exc
-        raise
-    loaded = json.loads(text)
-    status = loaded if isinstance(loaded, dict) else {}
-    require_douyin_bridge_scope(status, scope_key)
-    return status
-
-
-def ensure_douyin_bridge_process() -> None:
-    global DOUYIN_BRIDGE_PROCESS, DOUYIN_BRIDGE_PROCESS_SCOPE
-    expected_scope = douyin_bridge_scope_key()
-    with DOUYIN_BRIDGE_LOCK:
-        running_status: dict | None = None
-        try:
-            running_status = request_douyin_bridge("/status", timeout=2, expected_scope=expected_scope)
-        except PermissionError:
-            raise
-        except Exception:
-            pass
-        if running_status is not None:
-            require_douyin_bridge_scope(running_status, expected_scope)
-            DOUYIN_BRIDGE_PROCESS_SCOPE = expected_scope
-            return
-
-        if DOUYIN_BRIDGE_PROCESS and DOUYIN_BRIDGE_PROCESS.poll() is None:
-            if DOUYIN_BRIDGE_PROCESS_SCOPE != expected_scope:
-                raise PermissionError("抖音桥接已绑定其他工作区；请先在原工作区关闭登录桥接")
-        else:
-            DOUYIN_BRIDGE_PROCESS = None
-            DOUYIN_BRIDGE_PROCESS_SCOPE = None
-            if not NODE_EXE.exists():
-                raise FileNotFoundError(f"未找到 Node.js：{NODE_EXE}")
-            if not PLAYWRIGHT_PACKAGE.exists():
-                raise FileNotFoundError(f"未找到 Playwright：{PLAYWRIGHT_PACKAGE}")
-            chrome_exe = find_chrome_executable()
-            script_path = ROOT / "scripts" / "douyin_auth_bridge.mjs"
-            profile_dir = douyin_bridge_profile_dir(expected_scope)
-            env = os.environ.copy()
-            env.update({
-                "DOUYIN_BRIDGE_PORT": str(DOUYIN_BRIDGE_PORT),
-                "DOUYIN_BRIDGE_PROFILE": str(profile_dir),
-                "DOUYIN_BRIDGE_WORKSPACE_SCOPE": expected_scope,
-                "DOUYIN_BRIDGE_INSTANCE_TOKEN": douyin_bridge_instance_token(expected_scope),
-                "CHROME_EXECUTABLE_PATH": str(chrome_exe),
-                "PLAYWRIGHT_PACKAGE": str(PLAYWRIGHT_PACKAGE),
-            })
-            startupinfo = None
-            creationflags = 0
-            if os.name == "nt":
-                startupinfo = subprocess.STARTUPINFO()
-                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            DOUYIN_BRIDGE_PROCESS = subprocess.Popen(
-                [str(NODE_EXE), str(script_path)],
-                cwd=str(ROOT),
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                startupinfo=startupinfo,
-                creationflags=creationflags,
-            )
-            DOUYIN_BRIDGE_PROCESS_SCOPE = expected_scope
-
-        deadline = time.monotonic() + 8.0
-        last_error: Exception | None = None
-        while time.monotonic() < deadline:
-            if DOUYIN_BRIDGE_PROCESS and DOUYIN_BRIDGE_PROCESS.poll() is not None:
-                break
-            try:
-                status = request_douyin_bridge("/status", timeout=2, expected_scope=expected_scope)
-                require_douyin_bridge_scope(status, expected_scope)
-                return
-            except PermissionError:
-                raise
-            except Exception as error:
-                last_error = error
-                time.sleep(0.15)
-        raise RuntimeError(f"抖音桥接启动失败：{last_error or '进程未就绪'}")
-
-
-def normalize_bridge_status(status: dict, auth_status: dict | None = None) -> dict:
-    return {
-        "running": bool(status.get("running")),
-        "authenticated": bool(status.get("authenticated")),
-        "qrDataUrl": str(status.get("qrDataUrl") or ""),
-        "qrSource": str(status.get("qrSource") or ""),
-        "qrElement": str(status.get("qrElement") or ""),
-        "loginState": status.get("loginState") if isinstance(status.get("loginState"), dict) else {},
-        "browserVisible": bool(status.get("browserVisible")),
-        "url": str(status.get("url") or ""),
-        "message": str(status.get("message") or ""),
-        "updatedAt": str(status.get("updatedAt") or ""),
-        "cookieLength": int(status.get("cookieLength") or 0),
-        "douyinAuth": auth_status or {},
-    }
+def active_douyin_bridge_scope() -> str:
+    return douyin_bridge.douyin_bridge_scope_key(active_user_workspace_key(), active_workspace_key())
 
 
 def normalize_douyin_identifier(value) -> str:
@@ -4273,8 +4033,9 @@ def fetch_douyin_nickname(talent_id: str) -> dict[str, str]:
             "message": "达人ID少于4个字符，已跳过抖音搜索",
         }
     try:
-        ensure_douyin_bridge_process()
-        bridge_result = request_douyin_bridge("/search-user", {"talentId": talent_id}, timeout=35)
+        bridge_result = douyin_bridge.run_bridge_action(
+            active_douyin_bridge_scope(), "/search-user", {"talentId": talent_id}, timeout=35,
+        )
         search_result = bridge_result.get("searchResult") if isinstance(bridge_result.get("searchResult"), dict) else {}
         if search_result.get("nickname"):
             return {
@@ -7922,7 +7683,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以查看抖音登录桥接状态"):
             return
         try:
-            status = request_douyin_bridge("/status", timeout=8)
+            status = douyin_bridge.request_douyin_bridge("/status", scope_key=active_douyin_bridge_scope())
         except Exception as error:
             with open_connection(read_only=True) as connection:
                 auth = public_douyin_auth_status(load_douyin_auth(connection))
@@ -7947,8 +7708,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json({"error": "JSON 格式错误"}, status=400)
             return
         try:
-            status = request_douyin_bridge("/status", timeout=8)
-            require_douyin_bridge_scope(status)
+            status = douyin_bridge.request_douyin_bridge("/status", scope_key=active_douyin_bridge_scope())
+            douyin_bridge.require_douyin_bridge_scope(status, active_douyin_bridge_scope())
             cookie = normalize_cookie_header(str(status.get("cookie") or ""))
             if not status.get("authenticated") or not cookie:
                 with open_connection(read_only=True) as connection:
@@ -8199,7 +7960,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def persist_bridge_cookie_if_authenticated(self, status: dict) -> dict:
         if self.request_role() != "owner":
             raise PermissionError("只有用户工作区所有者可以保存抖音凭据")
-        require_douyin_bridge_scope(status)
+        douyin_bridge.require_douyin_bridge_scope(status, active_douyin_bridge_scope())
         with open_connection() as connection:
             if status.get("authenticated") and status.get("cookie"):
                 cookie = normalize_cookie_header(str(status.get("cookie") or ""))
@@ -8230,168 +7991,67 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 return auth_status
             return public_douyin_auth_status(load_douyin_auth(connection))
 
-    def start_douyin_qr_auth(self) -> None:
+    def _run_douyin_login_action(
+        self, path: str, failure: str, *, field: str = "", missing: str = "", running_on_error: bool = False,
+    ) -> None:
         if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以管理抖音登录桥接"):
             return
+        payload = {}
+        if field:
+            try:
+                body = self.read_json_body()
+            except json.JSONDecodeError:
+                body = {}
+            payload[field] = str(body.get(field) or "").strip()
+            if missing and not payload[field]:
+                with open_connection() as connection:
+                    auth_status = public_douyin_auth_status(load_douyin_auth(connection))
+                self.send_json({
+                    "error": missing,
+                    "bridge": normalize_bridge_status({"message": missing}, auth_status),
+                }, status=400)
+                return
         try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            payload = {}
-        keyword = str(payload.get("keyword") or "").strip()
-        try:
-            ensure_douyin_bridge_process()
-            status = request_douyin_bridge("/start", {"keyword": keyword}, timeout=30)
+            status = douyin_bridge.run_bridge_action(active_douyin_bridge_scope(), path, payload)
             auth_status = self.persist_bridge_cookie_if_authenticated(status)
             self.send_json({"bridge": normalize_bridge_status(status, auth_status)})
         except Exception as error:
             with open_connection() as connection:
                 auth_status = public_douyin_auth_status(load_douyin_auth(connection))
             self.send_json({
-                "error": f"启动抖音二维码桥接失败：{error}",
-                "bridge": normalize_bridge_status({"message": str(error)}, auth_status),
+                "error": f"{failure}：{error}",
+                "bridge": normalize_bridge_status({"running": running_on_error, "message": str(error)}, auth_status),
             }, status=500)
+
+    def start_douyin_qr_auth(self) -> None:
+        self._run_douyin_login_action("/start", "启动抖音二维码桥接失败", field="keyword")
 
     def submit_douyin_phone_auth(self) -> None:
-        if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以管理抖音登录桥接"):
-            return
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            payload = {}
-        phone = str(payload.get("phone") or "").strip()
-        if not phone:
-            with open_connection() as connection:
-                auth_status = public_douyin_auth_status(load_douyin_auth(connection))
-            self.send_json({
-                "error": "请输入手机号",
-                "bridge": normalize_bridge_status({"running": False, "message": "请输入手机号"}, auth_status),
-            }, status=400)
-            return
-        try:
-            ensure_douyin_bridge_process()
-            status = request_douyin_bridge("/phone", {"phone": phone}, timeout=30)
-            auth_status = self.persist_bridge_cookie_if_authenticated(status)
-            self.send_json({"bridge": normalize_bridge_status(status, auth_status)})
-        except Exception as error:
-            with open_connection() as connection:
-                auth_status = public_douyin_auth_status(load_douyin_auth(connection))
-            self.send_json({
-                "error": f"提交手机号到抖音桥接失败：{error}",
-                "bridge": normalize_bridge_status({"running": True, "message": str(error)}, auth_status),
-            }, status=500)
+        self._run_douyin_login_action(
+            "/phone", "提交手机号到抖音桥接失败", field="phone", missing="请输入手机号", running_on_error=True,
+        )
 
     def submit_douyin_sms_auth(self) -> None:
-        if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以管理抖音登录桥接"):
-            return
-        try:
-            payload = self.read_json_body()
-        except json.JSONDecodeError:
-            payload = {}
-        code = str(payload.get("code") or "").strip()
-        if not code:
-            with open_connection() as connection:
-                auth_status = public_douyin_auth_status(load_douyin_auth(connection))
-            self.send_json({
-                "error": "请输入验证码",
-                "bridge": normalize_bridge_status({"running": False, "message": "请输入验证码"}, auth_status),
-            }, status=400)
-            return
-        try:
-            ensure_douyin_bridge_process()
-            status = request_douyin_bridge("/sms", {"code": code}, timeout=30)
-            auth_status = self.persist_bridge_cookie_if_authenticated(status)
-            self.send_json({"bridge": normalize_bridge_status(status, auth_status)})
-        except Exception as error:
-            with open_connection() as connection:
-                auth_status = public_douyin_auth_status(load_douyin_auth(connection))
-            self.send_json({
-                "error": f"提交验证码到抖音桥接失败：{error}",
-                "bridge": normalize_bridge_status({"running": True, "message": str(error)}, auth_status),
-            }, status=500)
+        self._run_douyin_login_action(
+            "/sms", "提交验证码到抖音桥接失败", field="code", missing="请输入验证码", running_on_error=True,
+        )
 
     def start_douyin_risk_sms_auth(self) -> None:
-        if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以管理抖音登录桥接"):
-            return
-        try:
-            ensure_douyin_bridge_process()
-            status = request_douyin_bridge("/risk-sms-start", {}, timeout=30)
-            auth_status = self.persist_bridge_cookie_if_authenticated(status)
-            self.send_json({"bridge": normalize_bridge_status(status, auth_status)})
-        except Exception as error:
-            with open_connection() as connection:
-                auth_status = public_douyin_auth_status(load_douyin_auth(connection))
-            self.send_json({
-                "error": f"点击接收手机验证码失败：{error}",
-                "bridge": normalize_bridge_status({"running": True, "message": str(error)}, auth_status),
-            }, status=500)
+        self._run_douyin_login_action("/risk-sms-start", "点击接收手机验证码失败", running_on_error=True)
 
     def resend_douyin_risk_sms_auth(self) -> None:
-        if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以管理抖音登录桥接"):
-            return
-        try:
-            ensure_douyin_bridge_process()
-            status = request_douyin_bridge("/risk-sms-resend", {}, timeout=30)
-            auth_status = self.persist_bridge_cookie_if_authenticated(status)
-            self.send_json({"bridge": normalize_bridge_status(status, auth_status)})
-        except Exception as error:
-            with open_connection() as connection:
-                auth_status = public_douyin_auth_status(load_douyin_auth(connection))
-            self.send_json({
-                "error": f"重新发送验证码失败：{error}",
-                "bridge": normalize_bridge_status({"running": True, "message": str(error)}, auth_status),
-            }, status=500)
+        self._run_douyin_login_action("/risk-sms-resend", "重新发送验证码失败", running_on_error=True)
 
     def show_douyin_qr_auth(self) -> None:
-        if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以管理抖音登录桥接"):
-            return
-        try:
-            ensure_douyin_bridge_process()
-            status = request_douyin_bridge("/qr", {}, timeout=30)
-            auth_status = self.persist_bridge_cookie_if_authenticated(status)
-            self.send_json({"bridge": normalize_bridge_status(status, auth_status)})
-        except Exception as error:
-            with open_connection() as connection:
-                auth_status = public_douyin_auth_status(load_douyin_auth(connection))
-            self.send_json({
-                "error": f"切换二维码登录失败：{error}",
-                "bridge": normalize_bridge_status({"message": str(error)}, auth_status),
-            }, status=500)
+        self._run_douyin_login_action("/qr", "切换二维码登录失败")
 
     def toggle_douyin_browser_auth(self) -> None:
-        if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以管理抖音登录桥接"):
-            return
-        try:
-            ensure_douyin_bridge_process()
-            status = request_douyin_bridge("/toggle-browser", {}, timeout=30)
-            auth_status = self.persist_bridge_cookie_if_authenticated(status)
-            self.send_json({"bridge": normalize_bridge_status(status, auth_status)})
-        except Exception as error:
-            with open_connection() as connection:
-                auth_status = public_douyin_auth_status(load_douyin_auth(connection))
-            self.send_json({
-                "error": f"切换抖音浏览器显示状态失败：{error}",
-                "bridge": normalize_bridge_status({"message": str(error)}, auth_status),
-            }, status=500)
+        self._run_douyin_login_action("/toggle-browser", "切换抖音浏览器显示状态失败")
 
     def stop_douyin_qr_auth(self) -> None:
         if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以管理抖音登录桥接"):
             return
-        global DOUYIN_BRIDGE_PROCESS, DOUYIN_BRIDGE_PROCESS_SCOPE
-        expected_scope = douyin_bridge_scope_key()
-        try:
-            status = request_douyin_bridge("/shutdown", {}, timeout=8, expected_scope=expected_scope)
-        except Exception:
-            status = {"running": False, "authenticated": False, "message": "桥接服务已停止或未启动"}
-        finally:
-            with DOUYIN_BRIDGE_LOCK:
-                if DOUYIN_BRIDGE_PROCESS_SCOPE == expected_scope:
-                    if DOUYIN_BRIDGE_PROCESS and DOUYIN_BRIDGE_PROCESS.poll() is None:
-                        try:
-                            DOUYIN_BRIDGE_PROCESS.wait(timeout=3)
-                        except subprocess.TimeoutExpired:
-                            DOUYIN_BRIDGE_PROCESS.terminate()
-                    DOUYIN_BRIDGE_PROCESS = None
-                    DOUYIN_BRIDGE_PROCESS_SCOPE = None
+        status = douyin_bridge.stop_douyin_bridge(active_douyin_bridge_scope())
         with open_connection() as connection:
             auth_status = public_douyin_auth_status(load_douyin_auth(connection))
         self.send_json({"bridge": normalize_bridge_status(status, auth_status)})
@@ -11532,12 +11192,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json({"error": "看板配置必须是 JSON 对象"}, status=400)
             return
 
-        widgets = payload.get("widgets", [])
-        layout = payload.get("layout", [])
-        filters = payload.get("filters", [])
         dashboard_key = normalize_dashboard_key(str(payload.get("dashboardKey", "default") or "default"))
-        dashboard_name = str(payload.get("dashboardName", "") or "").strip()
-        canvas_width_mode = str(payload.get("canvasWidthMode", "stretch") or "stretch").strip()
         change_source = str(payload.get("changeSource") or "human").strip().lower()
         if change_source not in {"human", "ai", "system"}:
             change_source = "human"
@@ -11553,260 +11208,29 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         ):
             self.send_json({"error": "保留原组件的追加操作必须对应已确认的看板动作"}, status=403)
             return
-        if canvas_width_mode not in {"stretch", "center"}:
-            canvas_width_mode = "stretch"
-        if not isinstance(widgets, list):
-            self.send_json({"error": "widgets 必须是数组"}, status=400)
-            return
-        if not isinstance(layout, list):
-            self.send_json({"error": "layout 必须是数组"}, status=400)
-            return
-        if not isinstance(filters, list):
-            self.send_json({"error": "filters 必须是数组"}, status=400)
-            return
-        if any(not isinstance(item, dict) for item in layout):
-            self.send_json({"error": "layout 每一项必须是对象"}, status=400)
-            return
 
         timestamp = datetime.now().isoformat(timespec="seconds")
-        layout_by_id = {
-            str(item.get("i", "")): item
-            for item in layout
-            if isinstance(item, dict) and str(item.get("i", "")).strip()
-        }
-
-        rows = []
-        for index, widget in enumerate(widgets):
-            if not isinstance(widget, dict):
-                self.send_json({"error": f"widgets[{index}] 必须是对象"}, status=400)
-                return
-            if isinstance(widget.get("filters"), list) and any(
-                isinstance(rule, dict) and "rollingDays" in rule for rule in widget["filters"]
-            ):
-                self.send_json({"error": "滚动日期仅支持看板全局筛选，请在筛选中心设置"}, status=400)
-                return
-            module_key = str(widget.get("id", "")).strip()
-            title = str(widget.get("title", "")).strip()
-            chart_type = str(widget.get("type", "")).strip()
-            source_key = str(widget.get("tableKey", "") or "").strip()
-            if not module_key or not title or not chart_type:
-                self.send_json({"error": f"widgets[{index}] 缺少 id、title 或 type"}, status=400)
-                return
-            is_text_widget = chart_type == "text"
-            if is_text_widget:
-                source_key = ""
-
-            analysis_definition = widget.get("analysisDefinition") if isinstance(widget.get("analysisDefinition"), dict) else None
-            analysis_definition_digest = str(widget.get("analysisDefinitionDigest") or "").strip()
-            analysis_receipt = widget.get("analysisReceipt") if isinstance(widget.get("analysisReceipt"), dict) else None
-            if analysis_definition:
-                calculated_definition_digest = build_definition_digest(analysis_definition)
-                if analysis_definition_digest and analysis_definition_digest != calculated_definition_digest:
-                    analysis_definition = {
-                        **analysis_definition,
-                        "status": "blocked",
-                        "blockingReasons": [
-                            *[str(item) for item in analysis_definition.get("blockingReasons") or [] if str(item)],
-                            "组件携带的分析口径摘要与定义内容不一致",
-                        ],
-                    }
-                    analysis_definition_digest = build_definition_digest(analysis_definition)
-                    analysis_definition["definitionDigest"] = analysis_definition_digest
-                    analysis_receipt = build_analysis_receipt(
-                        analysis_definition,
-                        status="failed",
-                        error="组件携带的分析口径摘要与定义内容不一致",
-                        receipt_key=str((analysis_receipt or {}).get("receiptKey") or ""),
-                    )
-                else:
-                    analysis_definition_digest = calculated_definition_digest
-            if analysis_receipt and analysis_definition_digest:
-                if str(analysis_receipt.get("definitionDigest") or "") != analysis_definition_digest:
-                    analysis_receipt = {
-                        **analysis_receipt,
-                        "status": "failed",
-                        "error": "执行回执与分析口径摘要不一致",
-                    }
-                elif change_source == "ai" and analysis_receipt.get("status") == "validated":
-                    analysis_receipt = {
-                        **analysis_receipt,
-                        "status": "executed",
-                        "assets": [{"type": "dashboard-widget", "key": module_key, "dashboardKey": dashboard_key}],
-                    }
-
-            raw_widget_provenance = (
-                widget.get("domainEnhancementSource")
-                if isinstance(widget.get("domainEnhancementSource"), dict)
-                else {}
+        try:
+            save = prepare_dashboard_save(
+                payload, dashboard_key=dashboard_key, change_source=change_source, timestamp=timestamp,
+                retained_ids=retained_ids if append_widgets else None,
             )
-            if change_source == "human" or raw_widget_provenance.get("state") == "modified":
-                widget_provenance = resolve_domain_enhancement_source(
-                    None,
-                    raw_widget_provenance,
-                    actor=change_source,
-                    timestamp=timestamp,
-                )
-            else:
-                widget_provenance = resolve_domain_enhancement_source(
-                    raw_widget_provenance,
-                    actor=change_source,
-                    timestamp=timestamp,
-                )
-
-            config = {
-                "schemaVersion": 1,
-                "subtitle": widget.get("subtitle", ""),
-                "textContent": widget.get("textContent", ""),
-                "dataMode": "table" if is_text_widget else widget.get("dataMode", "table"),
-                "viewKey": "" if is_text_widget else widget.get("viewKey", ""),
-                "relationship": None if is_text_widget else widget.get("relationship"),
-                "dimension": "" if is_text_widget else widget.get("dimension", ""),
-                "secondaryDimension": "" if is_text_widget else widget.get("secondaryDimension", ""),
-                "timeGrain": "" if is_text_widget else widget.get("timeGrain", ""),
-                "measure": "" if is_text_widget else widget.get("measure", ""),
-                "secondaryMeasure": "" if is_text_widget else widget.get("secondaryMeasure", ""),
-                "secondaryAggregation": "" if is_text_widget else widget.get("secondaryAggregation", ""),
-                "histogramBins": 12 if is_text_widget else widget.get("histogramBins", 12),
-                "metricKey": "" if is_text_widget else widget.get("metricKey", ""),
-                "metricName": "" if is_text_widget else widget.get("metricName", ""),
-                "metricFormulaText": "" if is_text_widget else widget.get("metricFormulaText", ""),
-                "metricFormulaName": "" if is_text_widget else widget.get("metricFormulaName", ""),
-                "metricFormulaDraftPrompt": "" if is_text_widget else widget.get("metricFormulaDraftPrompt", ""),
-                "aggregation": "count" if is_text_widget else widget.get("aggregation", ""),
-                "sortBy": widget.get("sortBy", "metric"),
-                "sortDirection": widget.get("sortDirection", "desc"),
-                "topN": widget.get("topN", 12),
-                "valueFormat": widget.get("valueFormat", "auto"),
-                "decimalPlaces": widget.get("decimalPlaces", 2),
-                "tableColumnLimit": widget.get("tableColumnLimit", 6),
-                "slicerDisplay": widget.get("slicerDisplay", "list"),
-                "slicerMultiSelect": widget.get("slicerMultiSelect", False),
-                "slicerSearchable": widget.get("slicerSearchable", True),
-                "filters": [] if is_text_widget else widget.get("filters", []),
-                "showLegend": widget.get("showLegend", True),
-                "showAxis": widget.get("showAxis", True),
-                "showDataLabel": widget.get("showDataLabel", False),
-                "rankingMode": widget.get("rankingMode", "standard"),
-                "xAxisTitle": widget.get("xAxisTitle", ""),
-                "yAxisTitle": widget.get("yAxisTitle", ""),
-                "legendTitle": widget.get("legendTitle", ""),
-                "colorPalette": widget.get("colorPalette", "default"),
-                "barOrientation": widget.get("barOrientation", "vertical"),
-                "lineSmooth": widget.get("lineSmooth", True),
-                "areaFill": widget.get("areaFill", False),
-                "pieShape": widget.get("pieShape", "donut"),
-                "crossFilter": False if is_text_widget else widget.get("crossFilter", True),
-                "drillDown": False if is_text_widget else widget.get("drillDown", True),
-                "globalFilterTarget": False if is_text_widget else widget.get("globalFilterTarget", False),
-                "analysisDefinition": analysis_definition,
-                "analysisDefinitionDigest": analysis_definition_digest,
-                "analysisReceipt": analysis_receipt,
-                "analysisReceiptKey": str(widget.get("analysisReceiptKey") or (analysis_receipt or {}).get("receiptKey") or ""),
-                "analysisSemanticKey": str(widget.get("analysisSemanticKey") or ""),
-                "layout": layout_by_id.get(module_key, {}),
-            }
-            rows.append(
-                (
-                    dashboard_key,
-                    module_key,
-                    title,
-                    chart_type,
-                    source_key,
-                    json.dumps(config, ensure_ascii=False, separators=(",", ":")),
-                    1,
-                    (index + 1) * 10,
-                    dump_domain_enhancement_source(widget_provenance),
-                    timestamp,
-                    timestamp,
-                )
-            )
-
-        filter_rows = []
-        dashboard_widget_ids = {str(row[1]) for row in rows}
-        if append_widgets:
-            if (not rows or len(set(retained_ids)) != len(retained_ids)
-                    or dashboard_widget_ids.intersection(retained_ids)
-                    or set(layout_by_id) != dashboard_widget_ids):
-                self.send_json({"error": "追加请求只能提交新增组件及其布局"}, status=400)
-                return
-            dashboard_widget_ids.update(retained_ids)
-        for index, item in enumerate(filters):
-            if not isinstance(item, dict):
-                self.send_json({"error": f"filters[{index}] 必须是对象"}, status=400)
-                return
-            field = str(item.get("field", "")).strip()
-            operator = str(item.get("operator", "contains")).strip()
-            if not field:
-                self.send_json({"error": f"filters[{index}] 缺少 field"}, status=400)
-                return
-            target_mode = "selected" if str(item.get("targetMode", "")).strip() == "selected" else "compatible"
-            raw_target_widget_ids = item.get("targetWidgetIds")
-            target_widget_ids = []
-            if isinstance(raw_target_widget_ids, list):
-                target_widget_ids = list(dict.fromkeys(
-                    str(widget_id).strip()
-                    for widget_id in raw_target_widget_ids
-                    if str(widget_id).strip() in dashboard_widget_ids
-                ))
-            origin = str(item.get("origin", "")).strip()
-            if origin not in {"filter-center", "interactive-filter"}:
-                origin = "filter-center"
-            filter_row = {
-                "id": str(item.get("id", "") or uuid.uuid4().hex[:10]),
-                "field": field,
-                "operator": operator,
-                "value": str(item.get("value", "")),
-                "enabled": bool(item.get("enabled", True)),
-                "sourceTableKey": str(item.get("sourceTableKey", "")).strip(),
-                "sourceWidgetId": (
-                    str(item.get("sourceWidgetId", "")).strip()
-                    if str(item.get("sourceWidgetId", "")).strip() in dashboard_widget_ids
-                    else ""
-                ),
-                "origin": origin,
-                "targetMode": target_mode,
-            }
-            if target_mode == "selected":
-                filter_row["targetWidgetIds"] = target_widget_ids
-            if "rollingDays" in item:
-                filter_row["rollingDays"] = item["rollingDays"]
-            filter_rows.append(filter_row)
-
-        dashboard_state = {
-            "schemaVersion": 1,
-            "name": dashboard_name or ("默认仪表盘" if dashboard_key == "default" else dashboard_key),
-            "canvasWidthMode": canvas_width_mode,
-            "filters": filter_rows,
-        }
+        except DashboardSaveError as error:
+            self.send_json({"error": str(error)}, status=400)
+            return
 
         with open_connection() as connection:
             try:
-                validate_rolling_filters(connection, filters)
+                # Validate the submitted values before any normalized defaults can mask missing fields.
+                validate_rolling_filters(connection, payload.get("filters", []))
             except ValueError as error:
                 self.send_json({"error": str(error)}, status=400)
                 return
             ensure_dashboard_tables(connection)
             try:
-                normalized_rows = []
-                for row in rows:
-                    config = json.loads(row[5])
-                    raw_relationship = config.get("relationship")
-                    if config.get("dataMode") == "relationship":
-                        if not isinstance(raw_relationship, dict):
-                            raise ValueError(f"关系组件 {row[1]} 缺少有效 relationship 配置")
-                        had_relation_key = bool(str(raw_relationship.get("relationKey") or "").strip())
-                        normalized_relationship = self.normalize_relationship_payload(
-                            connection,
-                            raw_relationship,
-                            str(raw_relationship.get("relationKey") or "").strip(),
-                        )
-                        if not had_relation_key:
-                            normalized_relationship.pop("relationKey", None)
-                        normalized_relationship.update(relationship_widget_analysis(raw_relationship))
-                        config["relationship"] = normalized_relationship
-                        row = (*row[:5], json.dumps(config, ensure_ascii=False, separators=(",", ":")), *row[6:])
-                    normalized_rows.append(row)
-                rows = normalized_rows
+                rows = save.widget_rows(
+                    lambda raw, key: self.normalize_relationship_payload(connection, raw, key)
+                )
             except (TypeError, ValueError, json.JSONDecodeError) as error:
                 connection.rollback()
                 self.send_json({"error": f"看板关系组件配置无效：{error}"}, status=400)
@@ -11828,77 +11252,22 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 return
             grant_mutation_payload: Mapping[str, Any] = payload
             if action_log_key.startswith("web-action-"):
-                current_dashboard_snapshot = dashboard_snapshot(connection, dashboard_key)
-                # Build the complete proposal for the existing grant check. Old cards
-                # keep their original JSON, provenance, layout and audit timestamps.
-                retained = []
+                current_dashboard = dashboard_snapshot(connection, dashboard_key)
+                saved = []
                 if append_widgets:
-                    saved = connection.execute(
-                        f'SELECT "模块键", "标题", "图表类型", "数据源键", "配置JSON", "启用", "排序", '
-                        f'"领域增强来源JSON" FROM {quote_identifier(DASHBOARD_WIDGET_TABLE)} '
-                        'WHERE "仪表盘键" = ? ORDER BY "排序", "id"', (dashboard_key,),
-                    ).fetchall()
-                    # The client only sees enabled cards. Keep disabled rows in the
-                    # proposal so the grant still checks the complete stored baseline.
-                    saved_ids = [item["模块键"] for item in saved if item["启用"] == 1]
-                    # The second form permits an exact replay. The original grant,
-                    # request digest and persisted version must still match.
-                    appended_ids = [row[1] for row in rows]
-                    if saved_ids not in (retained_ids, retained_ids + appended_ids):
-                        self.send_json({"error": "已保存组件发生变化，请刷新看板后重新确认"}, status=409)
-                        return
-                    if saved_ids != retained_ids:
-                        if [item["模块键"] for item in saved[-len(rows):]] != appended_ids:
-                            self.send_json({"error": "追加组件顺序已变化，请重新确认"}, status=409)
-                            return
-                        saved = saved[:-len(rows)]
-                    retained = [dict(item) for item in saved]
-                    last_sort = max((int(item["排序"] or 0) for item in retained), default=0)
-                    rows = [(*row[:7], last_sort + row[7], *row[8:]) for row in rows]
-                current_dashboard_config = (
-                    current_dashboard_snapshot.get("config")
-                    if isinstance(current_dashboard_snapshot.get("config"), Mapping)
-                    else {}
-                )
-                proposed_dashboard_state = deepcopy(dashboard_state)
-                if append_widgets:
-                    # Compare against the exact shape of older CLI snapshots.
-                    # Only omit values the catalog supplies by default.
-                    if "canvasWidthMode" not in current_dashboard_config and canvas_width_mode == "stretch":
-                        proposed_dashboard_state.pop("canvasWidthMode")
-                    existing_filters = current_dashboard_config.get("filters")
-                    if isinstance(existing_filters, list):
-                        for proposed, original in zip(proposed_dashboard_state["filters"], existing_filters):
-                            if (isinstance(original, dict) and "sourceWidgetId" not in original
-                                    and proposed["sourceWidgetId"] == "" and proposed["origin"] == "filter-center"):
-                                proposed.pop("sourceWidgetId")
-                proposed_dashboard_state["sort"] = current_dashboard_config.get("sort", 10)
-                if not dashboard_name:
-                    proposed_dashboard_state["name"] = (
-                        current_dashboard_config.get("name") or proposed_dashboard_state["name"]
-                    )
-                grant_mutation_payload = {
-                    **payload,
-                    # This canonical snapshot is derived only after server-side parsing,
-                    # relationship normalization, and analysis-receipt reconciliation.
-                    "_webAgentDashboardSnapshot": {
-                        "dashboardKey": dashboard_key,
-                        "config": proposed_dashboard_state,
-                        "widgets": retained + [
-                            {
-                                "模块键": str(row[1]),
-                                "标题": str(row[2]),
-                                "图表类型": str(row[3]),
-                                "数据源键": str(row[4]),
-                                "配置JSON": str(row[5]),
-                                "启用": row[6],
-                                "排序": row[7],
-                                "领域增强来源JSON": str(row[8]),
-                            }
-                            for row in rows
-                        ],
-                    },
-                }
+                    saved = [dict(item) for item in read_dashboard_snapshot_widget_rows(
+                        connection, dashboard_key, with_provenance=True,
+                    )]
+                try:
+                    rows, proposal = save.grant_proposal(rows, current_dashboard, saved)
+                except DashboardAppendConflict as error:
+                    self.send_json({"error": str(error)}, status=409)
+                    return
+                # Only the server's reconciled snapshot can participate in the existing grant check.
+                grant_mutation_payload = {**payload, "_webAgentDashboardSnapshot": proposal}
+
+            widget_count = len(retained_ids) + len(rows)
+            filter_count = len(save.filters)
             payload_digest = sha256_compact_sorted_json(payload)
             audit_spec = self.audit_event_spec(
                 payload,
@@ -11909,8 +11278,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 # HTTP payload provenance remains business metadata; it is not proof of an Agent confirmation.
                 source="frontend",
                 details={
-                    "widgets": len(retained_ids) + len(rows),
-                    "filters": len(filter_rows),
+                    "widgets": widget_count,
+                    "filters": filter_count,
                     "payloadDigest": payload_digest,
                     **({"templateMode": payload["templateIntent"].get("mode")}
                        if isinstance(payload.get("templateIntent"), dict) else {}),
@@ -11935,16 +11304,12 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                         summary="保存前快照",
                         snapshot=before_snapshot,
                     )
+                    previous = decode_json_object_or_empty(existing_state["配置JSON"])
                 else:
                     before_snapshot = {"dashboardKey": dashboard_key, "config": {}, "widgets": []}
-                if existing_state:
-                    previous = decode_json_object_or_empty(existing_state["配置JSON"])
-                    dashboard_state["sort"] = previous.get("sort", 10)
-                    if not dashboard_name:
-                        dashboard_state["name"] = previous.get("name") or dashboard_state["name"]
-                else:
-                    dashboard_state["sort"] = next_sort(target, DASHBOARD_CONFIG_TABLE, "id")
+                    previous = {"sort": next_sort(target, DASHBOARD_CONFIG_TABLE, "id")}
                 if not append_widgets:
+                    dashboard_state = save.config(previous)
                     dashboard_provenance = resolve_domain_enhancement_source(
                         payload.get("domainEnhancementSource"),
                         existing_state[DOMAIN_ENHANCEMENT_SOURCE_COLUMN] if existing_state else None,
@@ -11987,7 +11352,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     duration_ms=duration_ms,
                     object_type="dashboard",
                     object_key=dashboard_key,
-                    details={"widgets": len(retained_ids) + len(rows), "filters": len(filter_rows), "source": change_source},
+                    details={"widgets": widget_count, "filters": filter_count, "source": change_source},
                 )
                 return dashboard_version
 
@@ -12028,8 +11393,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     return
             response = build_payload(connection)
             response["savedDashboardKey"] = dashboard_key
-            response["savedDashboardModules"] = len(retained_ids) + len(rows)
-            response["savedDashboardFilters"] = len(filter_rows)
+            response["savedDashboardModules"] = widget_count
+            response["savedDashboardFilters"] = filter_count
             response["dashboardVersion"] = dashboard_version
             response["audit"] = outcome.receipt()
             response["committed"] = True
@@ -12103,7 +11468,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         require_pre_aggregation_field_types(connection, right_table_key, pre_aggregation)
         validation = effective.get("validation")
         if validation is not None:
-            if not isinstance(validation, dict) or validation.get("status") not in {"draft", "validated"}:
+            if not isinstance(validation, dict) or validation.get("status") not in VALID_RELATION_VALIDATION_STATUSES:
                 raise ValueError("关系验证状态格式错误")
             if validation.get("status") == "validated" and (
                 not str(validation.get("validatedAt", "")).strip()

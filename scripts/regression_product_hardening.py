@@ -1873,8 +1873,9 @@ with tempfile.TemporaryDirectory(prefix="abcd-product-hardening-", dir=temporary
         "audit_spec.request_key"
     )
 
+    bridge_tree = ast.parse((project_root / "douyin_bridge.py").read_text(encoding="utf-8"))
     save_cookie_node = next(
-        node for node in ast.walk(server_tree)
+        node for node in bridge_tree.body
         if isinstance(node, ast.FunctionDef) and node.name == "save_douyin_cookie"
     )
     assert not any(

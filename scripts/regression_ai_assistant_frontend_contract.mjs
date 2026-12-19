@@ -66,6 +66,7 @@ const dashboardActionExecutorText = fs.readFileSync(dashboardActionExecutorPath,
 const widgetPropertiesText = fs.readFileSync(widgetPropertiesPath, 'utf8');
 const widgetChromeText = fs.readFileSync(widgetChromePath, 'utf8');
 const dashboardModelText = fs.readFileSync(dashboardModelPath, 'utf8');
+const widgetActionsText = fs.readFileSync(path.join(projectRoot, 'frontend/src/useDashboardWidgetActions.ts'), 'utf8');
 const dashboardText = `${widgetText}\n${relationshipWidgetText}\n${dashboardEditorText}\n${appText}\n${actionExecutorText}\n${dashboardActionExecutorText}`;
 const findings = [];
 const requirePattern = createPatternRequirement(findings);
@@ -1114,8 +1115,8 @@ requirePattern(
   'Dashboard cards should expose a compact analysis receipt status.',
 );
 requirePattern(
-  `${dashboardModelText}\n${appText}`,
-  /invalidateWidgetAnalysisReceipt[\s\S]*?status: 'stale'[\s\S]*?invalidateWidgetAnalysisReceipt/,
+  `${dashboardModelText}\n${widgetActionsText}`,
+  /invalidateWidgetAnalysisReceipt[\s\S]*?status: 'stale'[\s\S]*?function updateWidget[\s\S]*?invalidateWidgetAnalysisReceipt/,
   'dashboard-analysis-receipt-lifecycle-missing',
   'Semantic widget edits should invalidate the prior analysis receipt.',
 );
@@ -1144,6 +1145,7 @@ const payload = {
   checked: {
     api: 'frontend/src/api.ts',
     app: 'frontend/src/App.tsx',
+    widgetActions: 'frontend/src/useDashboardWidgetActions.ts',
     dashboardEditor: 'frontend/src/DashboardEditor.tsx',
     panel: 'frontend/src/AiAssistantPanel.tsx',
     promptComposer: 'frontend/src/AiAssistantPromptComposer.tsx',

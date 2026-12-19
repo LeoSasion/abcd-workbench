@@ -56,6 +56,7 @@ const dashboardChromeText = fs.readFileSync(dashboardChromePath, 'utf8');
 const dashboardVersionHistoryText = fs.readFileSync(dashboardVersionHistoryPath, 'utf8');
 const dashboardCanvasLifecycleText = fs.readFileSync(dashboardCanvasLifecyclePath, 'utf8');
 const dashboardShortcutsText = fs.readFileSync(dashboardShortcutsPath, 'utf8');
+const widgetActionsText = fs.readFileSync(path.join(projectRoot, 'frontend/src/useDashboardWidgetActions.ts'), 'utf8');
 const dashboardCreateModelText = fs.readFileSync(dashboardCreateModelPath, 'utf8');
 const dashboardRecommendationsText = fs.readFileSync(dashboardRecommendationsPath, 'utf8');
 const workspaceNavigationText = fs.readFileSync(workspaceNavigationPath, 'utf8');
@@ -411,6 +412,97 @@ try {
 } catch (error) {
   findings.push({ rule: 'dashboard-filter-field-defaults-regressed', detail: String(error) });
 }
+function checkDashboardWidgetActions() {
+  const ts = createRequire(path.join(projectRoot, 'frontend/package.json'))('typescript');
+  const hooks = createHookFixture();
+  let timestamp = 1000;
+  const { loadModule, getDefaultLayoutForType } = loadDashboardRecommendationRuntime();
+  const dependencies = {
+    react: hooks.react,
+    '@douyinfe/semi-ui/lib/es/toast': { __esModule: true, default: { success() {}, warning: assert.fail } },
+  };
+  const { useDashboardWidgetActions } = compileTypeScriptFixture(ts, widgetActionsText, 'useDashboardWidgetActions.ts')({
+    ...dependencies,
+    ...Object.fromEntries(['./dashboardLayout', './dashboardModel', './dashboardWidgetModel', './chartCapabilities', './workspaceNavigation']
+      .map(name => [name, loadModule(name)])),
+  }, { Date: { now: () => ++timestamp } });
+  let keydown;
+  const document = {
+    addEventListener(name, handler) { assert.equal(name, 'keydown'); assert.equal(keydown, undefined); keydown = handler; },
+    removeEventListener(name, handler) { assert.equal(name, 'keydown'); assert.equal(handler, keydown); keydown = undefined; },
+  };
+  class Canvas { closest(selector) { return selector === '.canvas-frame' ? this : null; } }
+  const { useDashboardWidgetShortcuts } = compileTypeScriptFixture(ts, dashboardShortcutsText, 'useDashboardWidgetShortcuts.ts')(
+    dependencies, { document, HTMLElement: Canvas });
+  const payload = {
+    config: { navigation: [{ type: 'table', tableKey: 'sales', name: '销售表' }] },
+    tableColumns: { sales: ['日期', '销售额'] }, tableData: { sales: [{ 日期: '2026-01-01', 销售额: 12 }] },
+  };
+  const render = (editMode = true) => hooks.render(() => {
+    const [widgets, setWidgets] = hooks.react.useState([]);
+    const [layout, setLayout] = hooks.react.useState([]);
+    const [selectedWidgetId, setSelectedWidgetId] = hooks.react.useState('');
+    const actions = useDashboardWidgetActions({ payload, widgets, setWidgets, setLayout, setSelectedWidgetId });
+    const { pasteWidget, removeWidget } = actions.editorActions;
+    useDashboardWidgetShortcuts({ editMode, widgets, selectedWidgetId, setSelectedWidgetId, pasteWidget, removeWidget });
+    assert.deepEqual(layout.map(item => item.i), widgets.map(item => item.id));
+    return { ...actions, widgets, layout, selectedWidgetId, setLayout };
+  });
+  function press(key, expected = true) {
+    let handled = false;
+    keydown({ key, ctrlKey: key !== 'Delete', target: new Canvas(), preventDefault() { handled = true; } });
+    assert.equal(handled, expected);
+  }
+  const counted = render().createDashboardWidget('metric', { tableKey: 'sales', aggregation: 'count' }, 'fixed');
+  assert.equal(counted.id, 'metric-fixed');
+  assert.equal(counted.measure, undefined);
+  render().editorActions.addWidget('line', {
+    tableKey: 'sales', filters: [{ field: '日期', value: '2026-01-01' }],
+    analysisDefinition: { definitionDigest: 'draft' }, analysisReceipt: { status: 'verified' },
+  });
+  const original = render().widgets[0];
+  assert.equal(original.dimension, '日期');
+  assert.equal(original.timeGrain, 'month');
+  assert.equal(original.measure, '销售额');
+  render().setLayout([{ i: original.id, x: 0, y: 0, w: 4, h: 6 }]);
+  render().editorActions.duplicateWidget(original);
+  assert.equal(render().widgetDuplicate.state.filterCount, 1);
+  assert.equal(render().widgets.length, 1);
+  render().widgetDuplicate.onDuplicate({ keepFilters: false });
+  let state = render();
+  assert.equal(state.widgetDuplicate.state, null);
+  assert.deepEqual(state.widgets[1].filters, []);
+  assert.equal(state.widgets[1].analysisReceipt.status, 'stale');
+  assert.equal(state.selectedWidgetId, state.widgets[1].id);
+  assert.equal(state.layout[1].w, 4);
+  press('Delete');
+  assert.equal(render().widgetDelete.sourceName, '销售表');
+  render().widgetDelete.onConfirm();
+  assert.equal(render().selectedWidgetId, original.id);
+  press('c');
+  render().editorActions.updateWidget({ ...original, title: '改名' });
+  assert.equal(render().widgets[0].analysisReceipt.status, 'verified');
+  render().editorActions.updateWidget({ ...original, filters: [] });
+  assert.equal(render().widgets[0].analysisReceipt.status, 'stale');
+  render(false);
+  press('v', false);
+  render();
+  press('v');
+  state = render();
+  assert.equal(state.widgets[1].title, original.title + ' - 副本');
+  assert.deepEqual(state.widgets[1].filters, original.filters);
+  assert.notEqual(state.widgets[1].filters[0], original.filters[0]);
+  assert.equal(state.layout[1].w, 4);
+  assert.equal(state.selectedWidgetId, state.widgets[1].id);
+  state.editorActions.removeWidget(original);
+  render().widgetDelete.onConfirm();
+  assert.equal(render().selectedWidgetId, state.widgets[1].id);
+  press('v');
+  state = render();
+  assert.equal(state.layout[1].w, getDefaultLayoutForType('line', state.widgets[1].id, 1).w);
+}
+checkDashboardWidgetActions();
+
 function checkScatterCoordinates() {
   const jsx = (type, props) => ({ type, props });
   const result = { mode: 'aggregate', metricNames: ['X', 'Y'], rows: [
@@ -1504,7 +1596,7 @@ requirePattern(
 );
 requirePattern(
   dashboardEditorText,
-  /useDashboardWidgetShortcuts\(\{[\s\S]*?editMode:\s*effectiveEditMode,[\s\S]*?widgets,[\s\S]*?setLayout,[\s\S]*?removeWidget,[\s\S]*?\}\);/,
+  /useDashboardWidgetShortcuts\(\{[\s\S]*?editMode:\s*effectiveEditMode,[\s\S]*?widgets,[\s\S]*?pasteWidget,[\s\S]*?removeWidget,[\s\S]*?\}\);/,
   'dashboard-widget-shortcuts-hook-missing',
   'DashboardEditor should delegate global copy, paste, and delete shortcuts to the shared hook.',
 );
@@ -1518,7 +1610,7 @@ requirePattern(
   dashboardShortcutsText,
   /export function useDashboardWidgetShortcuts[\s\S]*?widgetClipboardRef[\s\S]*?key === 'c'[\s\S]*?key === 'v'[\s\S]*?event\.key === 'Delete'[\s\S]*?document\.addEventListener\('keydown', handleWidgetShortcuts\)[\s\S]*?document\.removeEventListener\('keydown', handleWidgetShortcuts\)/,
   'dashboard-widget-shortcuts-contract-incomplete',
-  'The dashboard shortcut hook should own clipboard cloning, layout placement, deletion, and listener cleanup.',
+  'The dashboard shortcut hook should own the clipboard, key dispatch, and listener cleanup.',
 );
 forbidPattern(
   dashboardEditorText,
@@ -3682,6 +3774,7 @@ const payload = {
     dashboardVersionHistory: 'frontend/src/DashboardVersionHistory.tsx',
     dashboardCanvasLifecycle: 'frontend/src/useDashboardCanvasLifecycle.ts',
     dashboardShortcuts: 'frontend/src/useDashboardWidgetShortcuts.ts',
+    widgetActions: 'frontend/src/useDashboardWidgetActions.ts',
     dashboardCreateModel: 'frontend/src/dashboardCreateModel.ts',
     dashboardRecommendations: 'frontend/src/dashboardRecommendations.ts',
     dashboardModel: 'frontend/src/dashboardModel.ts',

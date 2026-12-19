@@ -14,19 +14,19 @@ import { type AiAssistantPreset } from './AiAssistantPanel';
 import { AssetPanel } from './AssetPanel';
 import { AppNavigationRail } from './AppNavigationRail';
 import { AppTopbar } from './AppTopbar';
-import type { WidgetPreset, WidgetRecommendation } from './dashboardRecommendations';
+import { useDashboardWidgetActions } from './useDashboardWidgetActions';
 import type { RelationshipEdgeUsageItem } from './metadataImpact';
 import type { ImportRetryPreset } from './importJobModel';
 import { WorkspaceEmpty, WorkspaceLoadBoundary, WorkspaceLoading } from './WorkspaceLoadBoundary';
 import { useRollingFilters } from './useRollingFilters';
 import type { LastReport } from './apparelApi';
-import type { BusinessDashboardAction, DashboardDiscardDialogState, WidgetDeleteDialogState, WidgetDuplicateDialogState } from './DashboardDialogs';
+import type { BusinessDashboardAction, DashboardDiscardDialogState } from './DashboardDialogs';
 import { useDashboardDraft } from './useDashboardDraft';
 import { useDashboardActionRequest } from './useDashboardActionRequest';
 import { useLatestRequest } from './useLatestRequest';
 import { isWorkspaceTableModule, PANEL_TITLES, VIEWER_BLOCKED_PANELS, type Area, type PanelKind } from './workspaceNavigation';
 
-import { appendCopiedDashboardWidgetLayout, appendDashboardLayoutItems } from './dashboardLayout';
+import { appendDashboardLayoutItems } from './dashboardLayout';
 import type { AgentActionExecutionResult, AgentCommandAction } from './agentActionModel';
 import { applyThemePalette, cacheThemeBootstrap, getUserPreferences, resolveThemePalette } from './theme';
 import { readStoredBoolean, readStoredInteger, writeStoredPreference } from './browserPreferences';
@@ -72,10 +72,8 @@ import { useSourceViewActions } from './useSourceViewActions';
 import type { DashboardCreatePreset } from './dashboardCreateModel';
 import type { BusinessDashboardContext, BusinessDashboardPreview } from './businessDashboardTemplates';
 import { createOperationKey } from './operationApi';
-import { findTableModule, getDefaultLayoutForType, getRecommendationDuplicateKey, getWidgetSemanticKey, inferMeasureColumns, invalidateWidgetAnalysisReceipt, isDateLikeColumn } from './dashboardModel';
-import { getWidgetView, pickWidgetDimension } from './dashboardWidgetModel';
-import { capabilityBoolean, capabilityDefault, getChartCapability, WIDGET_NAME } from './chartCapabilities';
-import type { AppBootstrapResponse, DashboardDataPayload, DashboardWidget, TableViewConfig, UserWorkspaceInfo, WorkspaceInfo } from './types';
+import { getDefaultLayoutForType } from './dashboardModel';
+import type { AppBootstrapResponse, DashboardDataPayload, TableViewConfig, UserWorkspaceInfo, WorkspaceInfo } from './types';
 import { getVirtualViewport } from './viewportFloor';
 
 const LazyAppDialogLayer = lazy(async () => {
@@ -141,8 +139,6 @@ export default function App() {
   const assetPanelToggleResizeActivatedRef = useRef(false);
   const [businessDashboardDraft, setBusinessDashboardDraft] = useState<BusinessDashboardContext | null>(null);
   const [dashboardDiscardDialog, setDashboardDiscardDialog] = useState<DashboardDiscardDialogState | null>(null);
-  const [widgetDeleteDialog, setWidgetDeleteDialog] = useState<WidgetDeleteDialogState | null>(null);
-  const [widgetDuplicateDialog, setWidgetDuplicateDialog] = useState<WidgetDuplicateDialogState | null>(null);
   const [themeRevision, setThemeRevision] = useState(0);
   const [themePreviewKey, setThemePreviewKey] = useState('');
   const refreshThemeRendering = useCallback(() => setThemeRevision((current) => current + 1), []);
@@ -259,8 +255,20 @@ export default function App() {
     cancelDashboardActions,
     cancelSourceViewActions, requestDiscardDashboardChanges, loadDashboardFromPayload, reconcileDashboardRefresh, openPanel,
   });
+  const {
+    createDashboardWidget, addViewToDashboard, addAnalysisWidget, editorActions, widgetDelete, widgetDuplicate,
+  } = useDashboardWidgetActions({
+    payload, activeDashboardKey, widgets, setWidgets, setLayout, setSelectedWidgetId,
+    onOpenDashboard(view) {
+      if (view) {
+        setActiveTableContextKey(view.tableKey);
+        setDashboardEditMode(true);
+      }
+      setArea('dashboards');
+    },
+  });
   const dialogLayerOpen = Boolean(
-    dashboardDiscardDialog || businessDashboardDraft || widgetDeleteDialog || widgetDuplicateDialog
+    dashboardDiscardDialog || businessDashboardDraft || widgetDelete.state || widgetDuplicate.state
     || viewDialog || viewDeleteDialog || sourceRenameDialog || sourceDeleteDialog || dashboardForm.state
     || dashboardDelete.state || connectorActionDialog || relationshipDeleteDialog || importJobDeleteDialog,
   );
@@ -857,76 +865,7 @@ export default function App() {
       </div>
     );
   }
-  const loadedPayload = payload;
-  const tableModules = loadedPayload.config.navigation.filter(isWorkspaceTableModule);
-  const widgetDeleteSourceName = widgetDeleteDialog
-    ? (
-        widgetDeleteDialog.widget.dataMode === 'relationship'
-          ? widgetDeleteDialog.widget.subtitle
-          : getWidgetView(loadedPayload, widgetDeleteDialog.widget)?.name
-            ?? findTableModule(loadedPayload, widgetDeleteDialog.widget.tableKey ?? '')?.name
-            ?? widgetDeleteDialog.widget.subtitle
-            ?? widgetDeleteDialog.widget.tableKey
-      ) ?? ''
-    : '';
-  function createDashboardWidget(
-    type: DashboardWidget['type'],
-    preset: WidgetPreset = {},
-    idSuffix: string | number = Date.now(),
-  ): DashboardWidget {
-    const isTextWidget = type === 'text';
-    const preferredTableKey = isTextWidget ? undefined : preset.tableKey;
-    const firstTable = isTextWidget ? undefined : tableModules.find((module) => module.tableKey === preferredTableKey);
-    const rows = firstTable ? loadedPayload.tableData[firstTable.tableKey] ?? [] : [];
-    const columns = firstTable ? loadedPayload.tableColumns[firstTable.tableKey] ?? [] : [];
-    const numericColumns = inferMeasureColumns(rows, columns);
-    const defaultDimension = isTextWidget ? undefined : pickWidgetDimension(type, columns);
-    const capability = getChartCapability(loadedPayload, type);
-    const needsSecondDimension = type === 'stacked-bar' || type === 'heatmap';
-    const dimensionCandidates = columns.filter((column) => column !== defaultDimension);
-    const rowCountPreset = preset.aggregation === 'count' && !preset.measure;
-    const defaultMeasure = type === 'slicer' || isTextWidget || rowCountPreset ? undefined : numericColumns[0];
-    return {
-      id: `${type}-${idSuffix}`,
-      type,
-      title: WIDGET_NAME[type],
-      subtitle: isTextWidget ? '经营分析说明' : firstTable?.name,
-      textContent: isTextWidget ? '' : undefined,
-      tableKey: firstTable?.tableKey,
-      dimension: type === 'metric' || type === 'histogram' || isTextWidget ? undefined : defaultDimension,
-      secondaryDimension: needsSecondDimension ? dimensionCandidates[0] : undefined,
-      timeGrain: type === 'line' && defaultDimension && isDateLikeColumn(defaultDimension) ? 'month' : undefined,
-      measure: defaultMeasure,
-      secondaryMeasure: type === 'scatter' ? numericColumns[1] : undefined,
-      secondaryAggregation: type === 'scatter' ? 'sum' : undefined,
-      histogramBins: type === 'histogram' ? capabilityDefault(capability, 'bins', 12) : undefined,
-      aggregation: type === 'slicer' || isTextWidget ? 'count' : type === 'metric' ? (numericColumns[0] ? 'sum' : 'count') : numericColumns[0] ? 'sum' : 'count',
-      sortBy: 'metric',
-      sortDirection: type === 'line' ? 'asc' : 'desc',
-      topN: capabilityDefault(capability, 'topN', type === 'slicer' ? 8 : 12),
-      valueFormat: type === 'metric' && !numericColumns[0] ? 'plain' : 'auto',
-      decimalPlaces: numericColumns[0] ? 2 : 0,
-      tableColumnLimit: 6,
-      slicerDisplay: 'list',
-      slicerMultiSelect: false,
-      slicerSearchable: true,
-      showLegend: capabilityDefault(capability, 'showLegend', true),
-      showAxis: capabilityDefault(capability, 'showAxis', true),
-      rankingMode: 'standard',
-      xAxisTitle: '',
-      yAxisTitle: '',
-      legendTitle: '',
-      colorPalette: 'default',
-      barOrientation: capabilityDefault<'vertical' | 'horizontal'>(capability, 'orientation', 'vertical'),
-      lineSmooth: true,
-      areaFill: false,
-      pieShape: capabilityDefault<'donut' | 'pie'>(capability, 'shape', 'donut'),
-      crossFilter: !isTextWidget && capabilityBoolean(capability, 'supportsCrossFilter', false),
-      drillDown: !isTextWidget && capabilityBoolean(capability, 'supportsDrillDown', false),
-      globalFilterTarget: false,
-      ...preset,
-    };
-  }
+  const tableModules = payload.config.navigation.filter(isWorkspaceTableModule);
   async function runAgentAction(action: AgentCommandAction): Promise<AgentActionExecutionResult | null> {
     if (!payload) throw new Error('仪表盘数据尚未加载');
     const { executeAgentAction } = await import('./agentActionExecutor');
@@ -967,152 +906,6 @@ export default function App() {
         finish: finishConfigActionRequest,
       },
     });
-  }
-  function appendNewDashboardWidgets(nextWidgets: DashboardWidget[]) {
-    setWidgets((current) => [...current, ...nextWidgets]);
-    setLayout((current) => appendDashboardLayoutItems(
-      current,
-      nextWidgets.map((widget, index) => getDefaultLayoutForType(widget.type, widget.id, current.length + index)),
-    ));
-    setSelectedWidgetId(nextWidgets[0]?.id ?? '');
-  }
-
-  function addWidget(type: DashboardWidget['type'], preset: WidgetPreset = {}) {
-    if (type !== 'text' && (!preset.tableKey || !loadedPayload.tableColumns[preset.tableKey])) {
-      Toast.warning('请先为组件选择数据源');
-      return;
-    }
-    const nextWidget = createDashboardWidget(type, preset);
-    appendNewDashboardWidgets([nextWidget]);
-    Toast.success(`已添加${WIDGET_NAME[type]}`);
-  }
-  function canAddToDashboard() {
-    if (activeDashboardKey && loadedPayload.config.dashboards.some(d => d.key === activeDashboardKey)) return true;
-    Toast.warning('请先在仪表盘页面新建或选择一个仪表盘，再加入组件');
-    return false;
-  }
-  function addViewToDashboard(view: TableViewConfig, widgetType: 'table' | 'pivot', columnCount: number) {
-    if (!canAddToDashboard()) return;
-    const isPivot = widgetType === 'pivot';
-    if (!isPivot && !columnCount) {
-      Toast.warning('当前视图没有可用于仪表盘的字段');
-      return;
-    }
-    const nextWidget = createDashboardWidget(widgetType, {
-      title: isPivot ? view.name : `${view.name} 明细`,
-      subtitle: `视图：${view.name}`,
-      dataMode: 'view',
-      viewKey: view.viewKey,
-      tableKey: view.tableKey,
-      topN: isPivot ? 1000 : 100,
-      tableColumnLimit: Math.max(1, Math.min(20, columnCount)),
-      aggregation: 'count',
-      drillDown: true,
-    }, `view-${view.viewKey}-${Date.now()}`);
-    appendNewDashboardWidgets([nextWidget]);
-    setActiveTableContextKey(view.tableKey);
-    setDashboardEditMode(true);
-    setArea('dashboards');
-    Toast.success(`已把视图“${view.name}”加入当前仪表盘草稿，请保存改动`);
-  }
-  function addWidgetsFromRecommendations(recommendations: WidgetRecommendation[]): number {
-    if (!recommendations.length) {
-      Toast.warning('当前数据源暂无可用推荐组件');
-      return 0;
-    }
-    const existingKeys = new Set(widgets.map((widget) => getRecommendationDuplicateKey(widget)));
-    const selectedRecommendations = recommendations.filter((recommendation) => {
-      const key = getRecommendationDuplicateKey({
-        type: recommendation.type,
-        title: recommendation.preset.title ?? recommendation.title,
-        tableKey: recommendation.preset.tableKey,
-        viewKey: recommendation.preset.viewKey,
-        dataMode: recommendation.preset.dataMode,
-      });
-      return !existingKeys.has(key);
-    });
-    const duplicateCount = recommendations.length - selectedRecommendations.length;
-    if (!selectedRecommendations.length) {
-      Toast.info('这些推荐组件已经在当前仪表盘草稿里');
-      return 0;
-    }
-    const timestamp = Date.now();
-    const nextWidgets = selectedRecommendations.map((recommendation, index) => (
-      createDashboardWidget(recommendation.type, recommendation.preset, `${timestamp}-${index}`)
-    ));
-    appendNewDashboardWidgets(nextWidgets);
-    Toast.success(
-      duplicateCount > 0
-        ? `已添加 ${nextWidgets.length} 个推荐组件，跳过 ${duplicateCount} 个已存在组件，请保存改动`
-        : `已添加 ${nextWidgets.length} 个推荐组件，请保存改动`,
-    );
-    return nextWidgets.length;
-  }
-  function addAnalysisWidget(widget: DashboardWidget) {
-    if (!canAddToDashboard()) return;
-    appendNewDashboardWidgets([widget]);
-    setArea('dashboards');
-    Toast.success('已加入仪表盘草稿，请保存改动');
-  }
-  function getWidgetLocalFilterCount(target: DashboardWidget): number {
-    if (!Array.isArray(target.filters)) return 0;
-    return target.filters.filter((filter) => filter.enabled !== false && filter.field).length;
-  }
-  function commitDuplicateWidget(target: DashboardWidget, options: { keepFilters: boolean } = { keepFilters: true }) {
-    const copiedWidget: DashboardWidget = {
-      ...target,
-      id: `${target.type}-${Date.now()}`,
-      title: `${target.title} - 副本`,
-      filters: options.keepFilters ? target.filters : [],
-    };
-    const nextWidget = target.analysisDefinition
-      ? invalidateWidgetAnalysisReceipt(copiedWidget, '组件副本需要在新资产上重新验证分析口径')
-      : copiedWidget;
-    setWidgets((current) => [...current, nextWidget]);
-    setLayout((current) => appendCopiedDashboardWidgetLayout(
-      current,
-      target.id,
-      getDefaultLayoutForType(target.type, nextWidget.id, current.length),
-    ));
-    setSelectedWidgetId(nextWidget.id);
-    setWidgetDuplicateDialog(null);
-    Toast.success(options.keepFilters ? '已复制组件' : '已复制组件并清空局部筛选');
-  }
-  function duplicateWidget(target: DashboardWidget) {
-    const filterCount = getWidgetLocalFilterCount(target);
-    if (filterCount > 0) {
-      setWidgetDuplicateDialog({ widget: target, filterCount });
-      return;
-    }
-    commitDuplicateWidget(target, { keepFilters: true });
-  }
-  function updateWidget(nextWidget: DashboardWidget) {
-    setWidgets((current) => current.map((widget) => {
-      if (widget.id !== nextWidget.id) return widget;
-      if (!widget.analysisDefinition || getWidgetSemanticKey(widget) === getWidgetSemanticKey(nextWidget)) return nextWidget;
-      return invalidateWidgetAnalysisReceipt({
-        ...nextWidget,
-        analysisDefinition: widget.analysisDefinition,
-        analysisDefinitionDigest: widget.analysisDefinitionDigest,
-        analysisReceiptKey: widget.analysisReceiptKey,
-        analysisSemanticKey: widget.analysisSemanticKey || getWidgetSemanticKey(widget),
-      });
-    }));
-  }
-  function removeWidget(target: DashboardWidget) {
-    setWidgetDeleteDialog({ widget: target });
-  }
-  function confirmRemoveWidget() {
-    const target = widgetDeleteDialog?.widget;
-    if (!target) return;
-    setWidgets((current) => {
-      const next = current.filter((widget) => widget.id !== target.id);
-      if (selectedWidgetId === target.id) setSelectedWidgetId(next[0]?.id ?? '');
-      return next;
-    });
-    setLayout((current) => current.filter((item) => item.i !== target.id));
-    setWidgetDeleteDialog(null);
-    Toast.success('已删除组件');
   }
   function saveDashboard() {
     return persistDashboardDraft(true);
@@ -1263,14 +1056,9 @@ export default function App() {
             setFilters={setFilters}
             layout={layout}
             setLayout={setLayout}
-            addWidget={addWidget}
-            addWidgetsFromRecommendations={addWidgetsFromRecommendations}
+            {...editorActions}
             onCreateBusinessDashboard={createBusinessDashboard}
             businessDashboardBusy={businessDashboardBusy}
-            duplicateWidget={duplicateWidget}
-            updateWidget={updateWidget}
-            updateWidgets={setWidgets}
-            removeWidget={removeWidget}
             saveDashboard={saveDashboard}
             dashboardDirty={dashboardDirty}
             refreshingDashboard={refreshingDashboard}
@@ -1439,8 +1227,8 @@ export default function App() {
           <LazyAppDialogLayer
             dashboardDiscard={{ state: dashboardDiscardDialog, onClose: () => setDashboardDiscardDialog(null), onConfirm: confirmDiscardDashboardDraft }}
             businessDashboard={{ open: Boolean(businessDashboardDraft) && !dashboardDiscardDialog, context: businessDashboardDraft, stale: !businessDashboardBusy && !isTemplateCurrent(), busy: businessDashboardBusy, onClose: () => setBusinessDashboardDraft(null), onChoose: runBusinessDashboardAction }}
-            widgetDelete={{ state: widgetDeleteDialog, sourceName: widgetDeleteSourceName, onClose: () => setWidgetDeleteDialog(null), onConfirm: confirmRemoveWidget }}
-            widgetDuplicate={{ state: widgetDuplicateDialog, onClose: () => setWidgetDuplicateDialog(null), onDuplicate: ({ keepFilters }) => { if (widgetDuplicateDialog) commitDuplicateWidget(widgetDuplicateDialog.widget, { keepFilters }); } }}
+            widgetDelete={widgetDelete}
+            widgetDuplicate={widgetDuplicate}
             viewForm={{ state: viewDialog, busy: viewDialogBusy, sourceModules: tableModules, tableColumns: payload.tableColumns, onChange: (patch) => setViewDialog((current) => (current ? { ...current, ...patch } : current)), onClose: () => { if (!viewDialogBusy) setViewDialog(null); }, onSubmit: submitViewDialog }}
             viewDelete={{ state: viewDeleteDialog, busy: viewDeleteBusy, onClose: () => { if (!viewDeleteBusy) setViewDeleteDialog(null); }, onConfirm: confirmDeleteView }}
             sourceRename={{ state: sourceRenameDialog, busy: sourceRenameBusy, onChange: (name) => setSourceRenameDialog((current) => (current ? { ...current, name } : current)), onClose: () => { if (!sourceRenameBusy) setSourceRenameDialog(null); }, onSubmit: submitSourceRename }}

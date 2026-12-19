@@ -32,7 +32,6 @@ const LazyDashboardDrilldownPanel = lazy(async () => {
 });
 import {
   buildWidgetRecommendations,
-  type WidgetPreset,
   type WidgetRecommendation,
 } from './dashboardRecommendations';
 import { dashboardTableName, getAggregationLabel, getDashboardWidgetSourceSummary } from './dashboardModel';
@@ -41,6 +40,7 @@ import { INSPECTOR_WIDTH_MAX, INSPECTOR_WIDTH_MIN, useDashboardCanvasLifecycle }
 import { useDashboardEditorController } from './useDashboardEditorController';
 import { useDashboardLayoutSelection } from './useDashboardLayoutSelection';
 import { useDashboardWidgetShortcuts } from './useDashboardWidgetShortcuts';
+import type { DashboardWidgetEditorActions } from './useDashboardWidgetActions';
 import { resizeHorizontalPanelWithKeyboard, useHorizontalPanelResize } from './useHorizontalPanelResize';
 import { isWorkspaceTableModule, type PanelKind } from './workspaceNavigation';
 import { DASHBOARD_GRID_COLUMNS, type DashboardCanvasWidthMode } from './dashboardLayout';
@@ -82,7 +82,7 @@ export function DashboardEditor({
   businessDashboardBusy,
   duplicateWidget,
   updateWidget,
-  updateWidgets,
+  pasteWidget,
   removeWidget,
   saveDashboard,
   dashboardDirty,
@@ -93,7 +93,7 @@ export function DashboardEditor({
   openPanel,
   onOpenView,
   onVersionRestored,
-}: {
+}: DashboardWidgetEditorActions & {
   payload: DashboardDataPayload;
   widgets: DashboardWidget[];
   selectedWidgetId: string;
@@ -112,14 +112,8 @@ export function DashboardEditor({
   setFilters: Dispatch<SetStateAction<DashboardFilterRule[]>>;
   layout: Layout;
   setLayout: Dispatch<SetStateAction<Layout>>;
-  addWidget: (type: DashboardWidget['type'], preset?: WidgetPreset) => void;
-  addWidgetsFromRecommendations: (recommendations: WidgetRecommendation[]) => number;
   onCreateBusinessDashboard: (tableKey: string) => void;
   businessDashboardBusy: boolean;
-  duplicateWidget: (widget: DashboardWidget) => void;
-  updateWidget: (widget: DashboardWidget) => void;
-  updateWidgets: Dispatch<SetStateAction<DashboardWidget[]>>;
-  removeWidget: (widget: DashboardWidget) => void;
   saveDashboard: () => void;
   dashboardDirty: boolean;
   refreshingDashboard: boolean;
@@ -186,8 +180,7 @@ export function DashboardEditor({
     widgets,
     selectedWidgetId,
     setSelectedWidgetId,
-    updateWidgets,
-    setLayout,
+    pasteWidget,
     removeWidget,
   });
   const {

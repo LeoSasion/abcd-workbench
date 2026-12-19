@@ -103,6 +103,7 @@ from import_job_runtime import (
     update_import_job as update_persistent_import_job,
 )
 from relationship_tools import (
+    RelationshipConfigCheck,
     VALID_PRE_AGGREGATIONS,
     VALID_RELATION_AGGREGATIONS,
     VALID_RELATION_JOIN_TYPES,
@@ -4160,49 +4161,21 @@ def validate_relationship_widget_config(
     if not isinstance(relationship, dict):
         errors.append(f"跨表仪表盘组件缺少关系配置：{module_key}")
         return
-    left_table_key = str(relationship.get("leftTableKey", "")).strip()
-    right_table_key = str(relationship.get("rightTableKey", "")).strip()
-    if left_table_key not in table_keys:
-        errors.append(f"跨表组件左表不存在：{module_key} -> {left_table_key}")
-        left_columns: set[str] = set()
-    else:
-        left_columns = set(table_columns(connection, left_table_key))
-    if right_table_key not in table_keys:
-        errors.append(f"跨表组件右表不存在：{module_key} -> {right_table_key}")
-        right_columns: set[str] = set()
-    else:
-        right_columns = set(table_columns(connection, right_table_key))
-    if relationship.get("joinType") not in VALID_RELATION_JOIN_TYPES:
-        errors.append(f"跨表组件关系类型无效：{module_key} -> {relationship.get('joinType')}")
-    mappings = relationship.get("fieldMappings")
-    contract_error = relationship_contract_error(
-        connection,
-        left_table_key,
-        right_table_key,
-        mappings,
-        join_type=str(relationship.get("joinType") or ""),
-        talent_sync=relationship.get("talentSync"),
-        relation_filters=relationship.get("relationFilters", []),
-        pre_aggregation=relationship.get("preAggregation"),
-        validation=relationship.get("validation"),
+    check = RelationshipConfigCheck(
+        module_key,
+        str(relationship.get("leftTableKey", "")).strip(),
+        str(relationship.get("rightTableKey", "")).strip(),
+        relationship.get("joinType"),
+        widget=True,
     )
-    if contract_error:
-        errors.append(f"跨表组件关系合同无效：{module_key} -> {contract_error}")
+    columns = check.check_sources(table_keys, lambda key: set(table_columns(connection, key)), errors)
+    mappings = relationship.get("fieldMappings")
+    check.check_mappings(connection, mappings, relationship, columns, errors, strip_fields=True)
     if not isinstance(mappings, list) or not mappings:
         errors.append(f"跨表组件字段映射无效：{module_key}")
-    else:
-        for mapping in mappings:
-            if not isinstance(mapping, dict):
-                errors.append(f"跨表组件字段映射项无效：{module_key}")
-                continue
-            left_field = str(mapping.get("leftField", "")).strip()
-            right_field = str(mapping.get("rightField", "")).strip()
-            if left_columns and left_field not in left_columns:
-                errors.append(f"跨表组件左字段不存在：{module_key}.{left_field}")
-            if right_columns and right_field not in right_columns:
-                errors.append(f"跨表组件右字段不存在：{module_key}.{right_field}")
+    left_columns, right_columns = columns
     aggregation = relationship.get("aggregation")
-    if aggregation not in VALID_RELATION_AGGREGATIONS:
+    if not isinstance(aggregation, str) or aggregation not in VALID_RELATION_AGGREGATIONS:
         errors.append(f"跨表组件聚合方式无效：{module_key} -> {aggregation}")
     group_fields = relationship.get("groupFields", [])
     if not isinstance(group_fields, list):
@@ -4220,7 +4193,7 @@ def validate_relationship_widget_config(
             elif field not in columns:
                 errors.append(f"跨表组件分组字段不存在：{module_key}.{field}")
     measure = relationship.get("measure")
-    if aggregation not in {"count", "match-rate"}:
+    if aggregation not in ("count", "match-rate"):
         if not isinstance(measure, dict):
             errors.append(f"跨表组件指标字段无效：{module_key}")
         else:
@@ -4335,45 +4308,10 @@ def validate_config(
     if table_exists(connection, RELATION_TABLE):
         rows = read_relationship_validation_rows(connection)
         for row in rows:
-            relation_key = row["关系键"]
-            left_table_key = row["左数据表键"]
-            right_table_key = row["右数据表键"]
-            if left_table_key not in allowed_relationship_table_keys:
-                errors.append(f"数据源关系左表不存在或未导航：{relation_key} -> {left_table_key}")
-                left_columns = set()
-            else:
-                left_columns = columns_for(left_table_key)
-            if right_table_key not in allowed_relationship_table_keys:
-                errors.append(f"数据源关系右表不存在或未导航：{relation_key} -> {right_table_key}")
-                right_columns = set()
-            else:
-                right_columns = columns_for(right_table_key)
-            if row["连接类型"] not in VALID_RELATION_JOIN_TYPES:
-                errors.append(f"数据源关系连接类型无效：{relation_key} -> {row['连接类型']}")
-            mappings, scope = decode_stored_relationship_fields(row, relation_key, errors)
-            contract_error = relationship_contract_error(
-                connection,
-                left_table_key,
-                right_table_key,
-                mappings,
-                join_type=str(row["连接类型"] or ""),
-                talent_sync=scope.get("talentSync"),
-                relation_filters=scope.get("relationFilters", []),
-                pre_aggregation=scope.get("preAggregation"),
-                validation=scope.get("validation"),
-            )
-            if contract_error:
-                errors.append(f"数据源关系合同无效：{relation_key} -> {contract_error}")
-            for mapping in mappings if isinstance(mappings, list) else []:
-                if not isinstance(mapping, dict):
-                    errors.append(f"数据源关系字段映射项无效：{relation_key}")
-                    continue
-                left_field = str(mapping.get("leftField", "")).strip()
-                right_field = str(mapping.get("rightField", "")).strip()
-                if left_columns and left_field not in left_columns:
-                    errors.append(f"数据源关系左字段不存在：{relation_key}.{left_field}")
-                if right_columns and right_field not in right_columns:
-                    errors.append(f"数据源关系右字段不存在：{relation_key}.{right_field}")
+            check = RelationshipConfigCheck(row["关系键"], row["左数据表键"], row["右数据表键"], row["连接类型"])
+            columns = check.check_sources(allowed_relationship_table_keys, columns_for, errors)
+            mappings, scope = decode_stored_relationship_fields(row, check.key, errors)
+            check.check_mappings(connection, mappings, scope, columns, errors, strip_fields=True)
 
     if table_exists(connection, CONNECTOR_TABLE):
         rows = connection.execute(
@@ -7052,33 +6990,19 @@ def save_data_url_image(data_url: str, output_path: Path) -> str:
 
 
 def command_douyin_auth(args: argparse.Namespace) -> None:
-    import dashboard_server as server
+    import douyin_bridge
 
-    server.DB_PATH = Path(args.db)
-    workspace_info = getattr(args, "workspace_info", None)
-    user_workspace_key = str(
-        workspace_info.get("userWorkspaceKey") or server.DEFAULT_USER_WORKSPACE_KEY
-        if isinstance(workspace_info, dict)
-        else server.DEFAULT_USER_WORKSPACE_KEY
-    )
-    workspace_key = str(
-        workspace_info.get("key") or server.DEFAULT_WORKSPACE_KEY
-        if isinstance(workspace_info, dict)
-        else server.DEFAULT_WORKSPACE_KEY
-    )
-    server.ACTIVE_USER_WORKSPACE_KEY.set(user_workspace_key)
-    server.ACTIVE_WORKSPACE_KEY.set(workspace_key)
-
-    def bridge(path_name: str, payload: dict | None = None, timeout: int = 30) -> dict:
-        if path_name != "/status":
-            server.ensure_douyin_bridge_process()
-        return server.request_douyin_bridge(path_name, payload, timeout=timeout)
+    user_key, workspace_key, _ = cli_current_audit_scope(args)
+    descriptor = cli_workspace_storage_descriptor(args.db)
+    if (descriptor.user_workspace_key, descriptor.workspace_key) != (user_key, workspace_key):
+        raise CliError("抖音桥接工作区与目标数据库不匹配")
+    scope_key = douyin_bridge.douyin_bridge_scope_key(user_key, workspace_key)
 
     try:
         if args.status and not args.phone and not args.sms_code and not args.show_qr:
-            status = bridge("/status", timeout=8)
+            status = douyin_bridge.request_douyin_bridge("/status", scope_key=scope_key)
         else:
-            status = bridge("/start", {"keyword": args.keyword}, timeout=30)
+            status = douyin_bridge.run_bridge_action(scope_key, "/start", {"keyword": args.keyword})
     except Exception as error:
         if args.status:
             status = {
@@ -7093,18 +7017,22 @@ def command_douyin_auth(args: argparse.Namespace) -> None:
             raise
 
     if args.show_qr:
-        status = bridge("/qr", {}, timeout=30)
+        status = douyin_bridge.run_bridge_action(scope_key, "/qr", {})
     if args.phone:
-        status = bridge("/phone", {"phone": args.phone}, timeout=30)
+        status = douyin_bridge.run_bridge_action(scope_key, "/phone", {"phone": args.phone})
     if args.sms_code:
-        status = bridge("/sms", {"code": args.sms_code}, timeout=30)
+        status = douyin_bridge.run_bridge_action(scope_key, "/sms", {"code": args.sms_code})
 
-    with server.open_connection() as connection:
-        if status.get("authenticated") and status.get("cookie"):
-            server.require_douyin_bridge_scope(status)
-            auth_status = server.save_douyin_cookie(connection, str(status.get("cookie") or ""))
+    save_cookie = status.get("authenticated") and status.get("cookie")
+    if save_cookie:
+        douyin_bridge.require_douyin_bridge_scope(status, scope_key)
+    with connect_workspace_database(
+        descriptor, purpose="query", project_root=ROOT, close_on_context_exit=True,
+    ) as connection:
+        if save_cookie:
+            auth_status = douyin_bridge.save_douyin_cookie(connection, str(status["cookie"]))
         else:
-            auth_status = server.public_douyin_auth_status(server.load_douyin_auth(connection))
+            auth_status = douyin_bridge.public_douyin_auth_status(douyin_bridge.load_douyin_auth(connection))
 
     qr_path = ""
     qr_data_url = str(status.get("qrDataUrl") or "")

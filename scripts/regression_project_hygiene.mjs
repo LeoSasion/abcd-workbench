@@ -676,11 +676,19 @@ function checkAgentEntrypointFixture() {
     ['fixture_package/__init__.py', 'bi_cli.py'],
     ['bi_cli.py', 'web_agent/support.py'],
     ['scripts/coding_agent_migrate_workspace_storage.py', 'bi_cli.py'],
+    ['bi_cli.py', 'dashboard_server.py'],
+    ['scripts/fixture.py', 'dashboard_server.py'],
   ];
   const references = edges.map(([importer, target]) => ({
     importer, resolved: { path: target, tracked: true, exists: true },
   }));
-  const violations = findAgentEntrypointImportViolations([], references, new Set(edges.flat()));
+  const files = new Set(edges.flat());
+  const imports = buildPythonImportCycleReport([...files], references);
+  assert.deepEqual(imports.entrypointImports, [
+    'bi_cli.py -> dashboard_server.py',
+    'fixture_package/__init__.py -> bi_cli.py',
+  ], 'Production code must share modules without importing either application entry point');
+  const violations = findAgentEntrypointImportViolations([], references, files);
   assert.deepEqual(violations.map(({ dependency }) => dependency), [
     'web_agent/fixture.py -> fixture_package/__init__.py -> bi_cli.py',
   ], 'An Agent import must follow package initializers and respect each caller layer');
@@ -824,9 +832,12 @@ function buildPythonImportCycleReport(pythonFiles, references) {
 
   const reachable = new Map([...graph.keys()].map((file) => [file, reachableFrom(file)]));
   const cycleEdges = new Set();
+  const entrypointImports = [];
+  const entrypoints = new Set(['bi_cli.py', 'dashboard_server.py']);
   const components = [];
   for (const [file, dependencies] of graph) {
     for (const dependency of dependencies) {
+      if (entrypoints.has(dependency)) entrypointImports.push(`${file} -> ${dependency}`);
       if (reachable.get(dependency).has(file)) cycleEdges.add(`${file} -> ${dependency}`);
     }
     const component = [...reachable.get(file)]
@@ -844,6 +855,7 @@ function buildPythonImportCycleReport(pythonFiles, references) {
     edges: [...graph.values()].reduce((total, dependencies) => total + dependencies.size, 0),
     components,
     cyclicEdges: [...cycleEdges].sort(),
+    entrypointImports: entrypointImports.sort(),
   };
 }
 
@@ -886,6 +898,7 @@ const ok = ignoreFailures.length === 0
   && localModuleDependencies.parserFailures.length === 0
   && localModuleDependencies.failures.length === 0
   && localModuleDependencies.pythonImportCycles.ok
+  && localModuleDependencies.pythonImportCycles.entrypointImports.length === 0
   && localModuleDependencies.pythonJsonSerializerViolations.length === 0
   && localModuleDependencies.pythonAgentEntrypointImportViolations.length === 0
   && namingGovernance.ok;

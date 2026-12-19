@@ -1001,26 +1001,45 @@ const app = read('frontend/src/App.tsx');
 {
   // An empty sandbox can have saved views before its first dashboard. Run the
   // actual entry points without setters so any attempt to create a draft fails.
-  const source = ts.createSourceFile('App.tsx', app, ts.ScriptTarget.Latest, true);
-  const component = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'App');
-  const handlers = component.body.statements.filter(node => ts.isFunctionDeclaration(node)
-    && ['canAddToDashboard', 'addViewToDashboard', 'addAnalysisWidget'].includes(node.name.text));
-  const code = ts.transpileModule(handlers.map(node => node.getText(source)).join('\n'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2020 },
-  }).outputText;
-  const actions = new Function('activeDashboardKey', 'loadedPayload', 'Toast',
-    code + '\nreturn {canAddToDashboard, addViewToDashboard, addAnalysisWidget};');
+  const hooks = createHookFixture();
   const warnings = [];
-  const toast = { warning: text => warnings.push(text) };
+  const { useDashboardWidgetActions } = loadModel('./useDashboardWidgetActions', undefined, {
+    react: hooks.react,
+    '@douyinfe/semi-ui/lib/es/toast': { __esModule: true, default: { warning: text => warnings.push(text), success() {} } },
+  });
   for (const [key, dashboards] of [['', []], ['removed', [{ key: 'other' }]]]) {
-    const entry = actions(key, { config: { dashboards } }, toast);
+    const entry = hooks.render(() => useDashboardWidgetActions({ activeDashboardKey: key, payload: { config: { dashboards } } }));
     entry.addViewToDashboard({}, 'table', 2);
     entry.addViewToDashboard({}, 'pivot', 2);
     entry.addAnalysisWidget({});
   }
   assert.equal(warnings.length, 6);
   assert.ok(warnings.every(text => text.includes('仪表盘')));
-  assert.equal(actions('active', { config: { dashboards: [{ key: 'active' }] } }, toast).canAddToDashboard(), true);
+  const opened = [];
+  let widgets = [], layout = [], selected;
+  const view = { tableKey: 'sales', viewKey: 'detail', name: '销售' };
+  const actions = hooks.render(() => useDashboardWidgetActions({
+    activeDashboardKey: 'active',
+    payload: {
+      config: { dashboards: [{ key: 'active' }], navigation: [{ type: 'table', tableKey: 'sales' }] },
+      tableColumns: { sales: ['sku'] }, tableData: { sales: [] },
+    },
+    setWidgets: update => { widgets = update(widgets); },
+    setLayout: update => { layout = update(layout); },
+    setSelectedWidgetId: id => { selected = id; },
+    onOpenDashboard: source => opened.push(source),
+  }));
+  actions.addViewToDashboard(view, 'table', 0);
+  assert.equal(widgets.length, 0);
+  actions.addViewToDashboard(view, 'table', 22);
+  const pivot = { ...view, viewKey: 'pivot' };
+  actions.addViewToDashboard(pivot, 'pivot', 2);
+  actions.addAnalysisWidget({ id: 'relation', type: 'bar' });
+  assert.deepEqual(opened, [view, pivot, undefined]);
+  assert.deepEqual(widgets.slice(0, 2).map(item => [item.type, item.viewKey, item.tableColumnLimit, item.topN]),
+    [['table', 'detail', 20, 100], ['pivot', 'pivot', 2, 1000]]);
+  assert.equal(selected, 'relation');
+  assert.deepEqual(layout.map(cell => cell.i), widgets.map(item => item.id));
 }
 const assetPanel = read('frontend/src/AssetPanel.tsx');
 const assetOriginBadge = read('frontend/src/AssetOriginBadge.tsx');
@@ -1071,7 +1090,7 @@ const checks = [
     viewWorkspace.includes('<ViewDraftFilterEditor') && viewWorkspace.includes("getDefaultField={() => inferDimensionColumns(columns)[0] ?? columns[0] ?? ''}")
       && pivotWorkspace.includes('<ViewDraftFilterEditor') && pivotWorkspace.includes("getDefaultField={() => dimensionFields[0] ?? allFields[0] ?? ''}")],
   ['ViewWorkspace uses shared column parsing before supplying the dashboard projection', viewWorkspace.includes('getViewColumns(initial, columns, true)') && app.includes('onAddToDashboard={addViewToDashboard}')],
-  ['Dashboard accepts the verified detail projection including relationship columns', viewWorkspace.includes("onAddToDashboard(view, 'table', visibleColumns.length)") && app.includes('Math.min(20, columnCount)')],
+  ['Dashboard accepts the verified detail projection including relationship columns', viewWorkspace.includes("onAddToDashboard(view, 'table', visibleColumns.length)")],
   ['App panel composes the extracted dashboard filter panel', appPanelBody.includes('<LazyDashboardFilterPanel')],
   ['Dashboard filter panel uses shared filter field controls', dashboardFilterPanel.includes('<DashboardFilterRuleEditor') && dashboardFilterRuleEditor.includes("import { FilterFieldPicker } from './FieldPicker';") && dashboardFilterRuleEditor.includes("import { FilterValueEditor } from './FilterValueEditor';")],
   ['Source preview and export use bounded server-side table queries', dashboardFilterPanel.includes('useTableQueryResult') && dashboardFilterPanel.includes('exportDetailCsv(exportRequest, payload,') && detailExport.includes('TABLE_QUERY_EXPORT_LIMIT') && dashboardFilterPanel.includes('只用于本次预览与导出')],
@@ -1107,7 +1126,7 @@ const checks = [
   ['Pivot matrix supports multiple values and cell drilldown', pivotTable.includes('definition.values.map') && pivotWorkspace.includes('buildPivotCellFilters') && pivotWorkspace.includes('<DashboardDrilldownPanel')],
   ['Pivot view creation is available from both view and source flows', viewDialogs.includes('analysisType') && viewDialogs.includes('透视视图') && sourceWorkspace.includes('新建透视视图') && sourceViewActions.includes('createDefaultPivotConfig')],
   ['New view creation explicitly selects and validates its primary data source', viewDialogs.includes("import Select from '@douyinfe/semi-ui/lib/es/select';") && viewDialogs.includes('sourceModules: NavigationModule[];') && viewDialogs.includes("'analysisType' | 'module'") && viewDialogs.includes('<span>主数据源</span>') && viewDialogs.includes('aria-label="主数据源"') && viewDialogs.includes('placeholder="请选择主数据源"') && viewDialogs.includes('zIndex={1301}') && viewDialogs.includes('onSelect={(_value, option) => {') && viewDialogs.includes('String(option.value)') && !viewDialogs.includes('                filter') && app.includes('sourceModules: tableModules') && sourceViewActions.includes("Toast.warning('请选择有效的主数据源')")],
-  ['Saved pivot views render as dedicated dashboard widgets', pivotWorkspace.includes("onAddToDashboard(view, 'pivot', allFields.length)") && app.includes("createDashboardWidget(widgetType, {") && dashboardCard.includes("widget.type === 'pivot'") && dashboardPivotCard.includes('<PivotTable')],
+  ['Saved pivot views render as dedicated dashboard widgets', pivotWorkspace.includes("onAddToDashboard(view, 'pivot', allFields.length)") && dashboardCard.includes("widget.type === 'pivot'") && dashboardPivotCard.includes('<PivotTable')],
   ['Pivot styles provide internal matrix scrolling and sticky headers', main.includes("import './styles-pivot.css';") && pivotStyles.includes('.pivot-table-scroll') && pivotStyles.includes('overflow: auto;') && pivotStyles.includes('position: sticky;')],
 ];
 
@@ -1256,6 +1275,7 @@ console.log(JSON.stringify({
   ok: findings.length === 0,
   checked: [
     'frontend/src/App.tsx',
+    'frontend/src/useDashboardWidgetActions.ts',
     'frontend/src/AppPanelBody.tsx',
     'frontend/src/DashboardFilterPanel.tsx',
     'frontend/src/ViewWorkspace.tsx',

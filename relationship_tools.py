@@ -4,6 +4,7 @@ import math
 import re
 import sqlite3
 from collections.abc import Callable, Iterator, Set
+from dataclasses import dataclass
 from typing import Any
 
 from formula_engine import numeric_sql
@@ -36,6 +37,7 @@ RELATIONSHIP_REFERENCE_SOURCES = {
 }
 RELATIONSHIP_REFERENCE_TABLES = frozenset(RELATIONSHIP_REFERENCE_SOURCES)
 VALID_RELATION_JOIN_TYPES = {"left", "inner", "lookup"}
+VALID_RELATION_VALIDATION_STATUSES = ("draft", "validated")
 _NUMERIC_AGGREGATE_SQL_FUNCTIONS = {"sum": "SUM", "avg": "AVG", "min": "MIN", "max": "MAX"}
 VALID_RELATION_AGGREGATIONS = {"count", "count-distinct", "match-rate", *_NUMERIC_AGGREGATE_SQL_FUNCTIONS}
 VALID_PRE_AGGREGATIONS = {"none", "count", *_NUMERIC_AGGREGATE_SQL_FUNCTIONS}
@@ -310,7 +312,7 @@ def relationship_scope_contract_error(
         if not isinstance(validation, dict):
             return "关系验证状态格式错误"
         status = validation.get("status")
-        if status not in {"draft", "validated"}:
+        if status not in VALID_RELATION_VALIDATION_STATUSES:
             return "关系验证状态格式错误"
         if "validatedAt" in validation and not isinstance(validation.get("validatedAt"), str):
             return "关系验证时间格式错误"
@@ -618,6 +620,75 @@ def decode_stored_relationship_fields(
         errors.append(f"数据源关系作用域 JSON 无效：{relation_key}")
         scope = {}
     return mappings, scope
+
+
+@dataclass(frozen=True)
+class RelationshipConfigCheck:
+    """按调用方的 JSON 解码顺序，分两步报告关系两端和字段映射问题。"""
+
+    key: str
+    left: str
+    right: str
+    join_type: object
+    widget: bool = False
+
+    def check_sources(
+        self,
+        table_keys: Set[str],
+        columns_for: Callable[[str], Set[str]],
+        errors: list[str],
+    ) -> tuple[Set[str], Set[str]]:
+        def columns(key: str, side: str) -> Set[str]:
+            if key in table_keys:
+                return columns_for(key)
+            message = f"跨表组件{side}表不存在" if self.widget else f"数据源关系{side}表不存在或未导航"
+            errors.append(f"{message}：{self.key} -> {key}")
+            return set()
+
+        left_columns = columns(self.left, "左")
+        right_columns = columns(self.right, "右")
+        if not isinstance(self.join_type, str) or self.join_type not in VALID_RELATION_JOIN_TYPES:
+            message = "跨表组件关系类型无效" if self.widget else "数据源关系连接类型无效"
+            errors.append(f"{message}：{self.key} -> {self.join_type}")
+        return left_columns, right_columns
+
+    def check_mappings(
+        self,
+        connection: sqlite3.Connection,
+        mappings: Any,
+        scope: dict[str, Any],
+        columns: tuple[Set[str], Set[str]],
+        errors: list[str],
+        *,
+        strip_fields: bool,
+        allowed_table_keys: Set[str] | None = None,
+        columns_for: Callable[[str], Set[str]] | None = None,
+        pre_aggregation_errors: dict[tuple[str, tuple[str, ...]], str] | None = None,
+    ) -> None:
+        contract_error = relationship_contract_error(
+            connection, self.left, self.right, mappings,
+            join_type=str(self.join_type or ""),
+            talent_sync=scope.get("talentSync"),
+            relation_filters=scope.get("relationFilters", []),
+            pre_aggregation=scope.get("preAggregation"),
+            validation=scope.get("validation"),
+            allowed_table_keys=allowed_table_keys,
+            columns_for=columns_for,
+            pre_aggregation_errors=pre_aggregation_errors,
+        )
+        if contract_error:
+            message = "跨表组件关系合同无效" if self.widget else "数据源关系合同无效"
+            errors.append(f"{message}：{self.key} -> {contract_error}")
+
+        prefix = "跨表组件" if self.widget else "数据源关系"
+        for mapping in mappings if isinstance(mappings, list) else []:
+            if not isinstance(mapping, dict):
+                errors.append(f"{prefix}字段映射项无效：{self.key}")
+                continue
+            for name, side, fields in (("leftField", "左", columns[0]), ("rightField", "右", columns[1])):
+                field = str(mapping.get(name, "")).strip() if strip_fields else str(mapping.get(name) or "")
+                if fields and field not in fields:
+                    errors.append(f"{prefix}{side}字段不存在：{self.key}.{field}")
 
 
 def _iter_relationships(

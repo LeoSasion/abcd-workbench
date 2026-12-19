@@ -32,11 +32,10 @@ from product_hardening import (
 )
 from query_observability import query_diagnostic_summary
 from relationship_tools import (
-    VALID_RELATION_JOIN_TYPES,
+    RelationshipConfigCheck,
     decode_stored_relationship_fields,
     ensure_relationship_table,
     read_relationship_validation_rows,
-    relationship_contract_error,
     relationship_table_keys,
 )
 from stored_json import decode_stored_json
@@ -160,47 +159,30 @@ def validate_system_config(
     pre_aggregation_errors: dict[tuple[str, tuple[str, ...]], str] | None = (
         {} if connection.in_transaction else None
     )
-    for relationship in relationships:
-        relation_key = str(relationship.get("relationKey") or "")
-        left_key = str(relationship.get("leftTableKey") or "")
-        right_key = str(relationship.get("rightTableKey") or "")
-        if left_key not in allowed_relationship_table_keys:
-            errors.append(f"数据源关系左表不存在或未导航：{relation_key} -> {left_key}")
-        if right_key not in allowed_relationship_table_keys:
-            errors.append(f"数据源关系右表不存在或未导航：{relation_key} -> {right_key}")
-        if relationship.get("joinType") not in VALID_RELATION_JOIN_TYPES:
-            errors.append(f"数据源关系连接类型无效：{relation_key} -> {relationship.get('joinType')}")
+
+    def check_relationship(key: str, relationship: dict[str, Any], *, widget: bool) -> None:
+        check = RelationshipConfigCheck(
+            key,
+            str(relationship.get("leftTableKey") or ""),
+            str(relationship.get("rightTableKey") or ""),
+            relationship.get("joinType"),
+            widget=widget,
+        )
+        columns = check.check_sources(allowed_relationship_table_keys, columns_for, errors)
         mappings = relationship.get("fieldMappings")
         if not isinstance(mappings, list) or not mappings:
-            errors.append(f"数据源关系字段映射 JSON 无效：{relation_key}")
-        contract_error = relationship_contract_error(
-            connection,
-            left_key,
-            right_key,
-            mappings,
-            join_type=str(relationship.get("joinType") or ""),
-            talent_sync=relationship.get("talentSync"),
-            relation_filters=relationship.get("relationFilters", []),
-            pre_aggregation=relationship.get("preAggregation"),
-            validation=relationship.get("validation"),
+            message = "跨表组件字段映射无效" if widget else "数据源关系字段映射 JSON 无效"
+            errors.append(f"{message}：{key}")
+        check.check_mappings(
+            connection, mappings, relationship, columns, errors,
+            strip_fields=False,
             allowed_table_keys=allowed_relationship_table_keys,
             columns_for=columns_for,
             pre_aggregation_errors=pre_aggregation_errors,
         )
-        if contract_error:
-            errors.append(f"数据源关系合同无效：{relation_key} -> {contract_error}")
-        left_columns = columns_for(left_key) if left_key in allowed_relationship_table_keys else set()
-        right_columns = columns_for(right_key) if right_key in allowed_relationship_table_keys else set()
-        for mapping in mappings if isinstance(mappings, list) else []:
-            if not isinstance(mapping, dict):
-                errors.append(f"数据源关系字段映射项无效：{relation_key}")
-                continue
-            left_field = str(mapping.get("leftField") or "")
-            right_field = str(mapping.get("rightField") or "")
-            if left_columns and left_field not in left_columns:
-                errors.append(f"数据源关系左字段不存在：{relation_key}.{left_field}")
-            if right_columns and right_field not in right_columns:
-                errors.append(f"数据源关系右字段不存在：{relation_key}.{right_field}")
+
+    for relationship in relationships:
+        check_relationship(str(relationship.get("relationKey") or ""), relationship, widget=False)
 
     connectors = config.get("connectors") if isinstance(config.get("connectors"), list) else []
     for connector in connectors:
@@ -271,45 +253,7 @@ def validate_system_config(
             if not isinstance(relationship, dict):
                 errors.append(f"跨表仪表盘组件缺少关系配置：{module_key}")
                 continue
-            left_key = str(relationship.get("leftTableKey") or "")
-            right_key = str(relationship.get("rightTableKey") or "")
-            mappings = relationship.get("fieldMappings")
-            if left_key not in allowed_relationship_table_keys:
-                errors.append(f"跨表组件左表不存在：{module_key} -> {left_key}")
-            if right_key not in allowed_relationship_table_keys:
-                errors.append(f"跨表组件右表不存在：{module_key} -> {right_key}")
-            if relationship.get("joinType") not in VALID_RELATION_JOIN_TYPES:
-                errors.append(f"跨表组件关系类型无效：{module_key} -> {relationship.get('joinType')}")
-            if not isinstance(mappings, list) or not mappings:
-                errors.append(f"跨表组件字段映射无效：{module_key}")
-            contract_error = relationship_contract_error(
-                connection,
-                left_key,
-                right_key,
-                mappings,
-                join_type=str(relationship.get("joinType") or ""),
-                talent_sync=relationship.get("talentSync"),
-                relation_filters=relationship.get("relationFilters", []),
-                pre_aggregation=relationship.get("preAggregation"),
-                validation=relationship.get("validation"),
-                allowed_table_keys=allowed_relationship_table_keys,
-                columns_for=columns_for,
-                pre_aggregation_errors=pre_aggregation_errors,
-            )
-            if contract_error:
-                errors.append(f"跨表组件关系合同无效：{module_key} -> {contract_error}")
-            left_columns = columns_for(left_key) if left_key in allowed_relationship_table_keys else set()
-            right_columns = columns_for(right_key) if right_key in allowed_relationship_table_keys else set()
-            for mapping in mappings if isinstance(mappings, list) else []:
-                if not isinstance(mapping, dict):
-                    errors.append(f"跨表组件字段映射项无效：{module_key}")
-                    continue
-                left_field = str(mapping.get("leftField") or "")
-                right_field = str(mapping.get("rightField") or "")
-                if left_columns and left_field not in left_columns:
-                    errors.append(f"跨表组件左字段不存在：{module_key}.{left_field}")
-                if right_columns and right_field not in right_columns:
-                    errors.append(f"跨表组件右字段不存在：{module_key}.{right_field}")
+            check_relationship(module_key, relationship, widget=True)
 
     ai_errors, ai_warnings = validate_ai_metadata(connection)
     errors.extend(ai_errors)

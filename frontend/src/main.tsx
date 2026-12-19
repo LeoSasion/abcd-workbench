@@ -2,7 +2,8 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import ConfigContext from '@douyinfe/semi-ui/lib/es/configProvider/context';
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
-import '../node_modules/@douyinfe/semi-ui/dist/css/semi.min.css';
+// Semi components already import their individual styles. Load the shared theme once.
+import '@douyinfe/semi-ui/lib/es/_base/base.css';
 import 'react-grid-layout/css/styles.css';
 import './styles.css';
 import './styles-foundation-responsive.css';
@@ -22,7 +23,6 @@ import './styles-governance.css';
 import './styles-views.css';
 import './styles-pivot.css';
 import './styles-data-workspaces.css';
-import './styles-source-quality.css';
 import App from './App';
 import { installToastAccessibility } from './toastAccessibility';
 import { installViewportFloor } from './viewportFloor';

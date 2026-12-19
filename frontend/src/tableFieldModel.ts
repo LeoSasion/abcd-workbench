@@ -14,6 +14,12 @@ export function getMetricColumns(payload: DashboardDataPayload, tableKey: string
   return [...columns, ...calculated.filter((field) => !columns.includes(field))];
 }
 
+// Projected fields are valid for detail SQL only. They must not enter aggregate selectors.
+export function getDetailColumns(payload: DashboardDataPayload, tableKey: string | undefined, native = getMetricColumns(payload, tableKey)) {
+  const fields = tableKey && payload.detailFieldSources?.[tableKey];
+  return fields ? [...native, ...Object.keys(fields)] : native;
+}
+
 export function getCalculatedFieldsForTable(
   payload: DashboardDataPayload,
   tableKey: string | undefined,

@@ -10,6 +10,7 @@ import tempfile
 from datetime import datetime
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -18,8 +19,11 @@ import bi_cli  # noqa: E402
 from analysis_planner import is_semantic_data_action, replace_duplicate_agent_widget_actions  # noqa: E402
 from dashboard_schema import ensure_dashboard_tables, insert_dashboard_config, insert_dashboard_widget  # noqa: E402
 from dashboard_widget_catalog import existing_dashboard_widgets, normalize_widget_filters  # noqa: E402
+from product_hardening import DASHBOARD_VERSION_TABLE, dashboard_snapshot  # noqa: E402
 from sqlite_helpers import quote_identifier  # noqa: E402
 from storage_engine import WorkspaceStorageDescriptor, load_duckdb  # noqa: E402
+from web_agent.application_service import capture_web_agent_confirmation_high_water  # noqa: E402
+from workspace_bootstrap import create_empty_workspace_database  # noqa: E402
 from workspace_database import connect_workspace_database  # noqa: E402
 from workspace_schema import DASHBOARD_CONFIG_TABLE, DASHBOARD_WIDGET_TABLE  # noqa: E402
 
@@ -66,12 +70,92 @@ def assert_retarget_source_reads(directory: Path) -> None:
         assert raw_columns.call_count == 1 and analysis_columns.call_count == roles.call_count == role_reads
 
 
+def check_dashboard_versions(database: Path, table: str, env: dict[str, str]) -> None:
+    key = "cli-versions"
+
+    def cli(*command):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "bi_cli.py"), "--db", str(database), "--json", *command],
+            cwd=ROOT, capture_output=True, encoding="utf-8", env=env, timeout=45,
+        )
+        assert result.returncode == 0, (command, result.stderr)
+        return json.loads(result.stdout)
+
+    def check_version(number, request_key, dashboard=key):
+        with closing(bi_cli.open_connection(database)) as connection:
+            versions = connection.execute(
+                f'SELECT * FROM "{DASHBOARD_VERSION_TABLE}" WHERE "仪表盘键" = ? ORDER BY "版本号"', (dashboard,),
+            ).fetchall()
+            assert len(versions) == number, (number, len(versions), request_key)
+            latest = versions[-1]
+            assert latest["来源"] == "cli" and latest["操作记录键"] == request_key
+            snapshot = dashboard_snapshot(connection, dashboard)
+            assert json.loads(latest["配置快照JSON"]) == snapshot
+            assert snapshot["config"]["canvasWidthMode"] == "stretch"
+            return snapshot
+
+    create = ["add-dashboard", "--id", key, "--name", "CLI 版本基线", "--request-key", "cli-create"]
+    args = bi_cli.build_parser().parse_args(create)
+    args.db = database
+    with patch.object(bi_cli, "record_dashboard_version", side_effect=RuntimeError("模拟版本保存失败")):
+        try:
+            bi_cli.command_add_dashboard(args)
+        except RuntimeError as error:
+            assert str(error) == "模拟版本保存失败"
+        else:
+            raise AssertionError("保存版本失败必须一并撤销看板与审计")
+    with closing(bi_cli.open_connection(database)) as connection:
+        assert not bi_cli.dashboard_exists(connection, key)
+    assert not cli(*create)["audit"]["replayed"]
+    assert check_version(1, "cli-create")["widgets"] == []
+    append = ["add-recommended-widgets", "--dashboard", key, "--table", table, "--limit", "2"]
+    assert cli(*append, "--request-key", "cli-append")["dryRun"]
+    check_version(1, "cli-create")
+    assert cli(*append, "--request-key", "cli-append", "--yes")["addedCount"] == 2
+    baseline = check_version(2, "cli-append")
+    assert len(baseline["widgets"]) == 2
+    with closing(bi_cli.open_connection(database)) as connection:
+        binding = capture_web_agent_confirmation_high_water(
+            connection, {
+                "id": "web-action-cli-baseline", "kind": "insert-widget", "dashboardKey": key, "tableKey": table,
+                "widgetType": "metric", "title": "订单数", "aggregation": "count",
+            },
+            action_key="cli-baseline", user_workspace_key="local-db",
+            workspace_key=bi_cli.cli_local_database_key(database), actor="local-owner", role="owner",
+        )
+        assert binding["dashboardBaseline"]["version"] == 2
+        assert len(binding["dashboardEffectBaseline"]["widgets"]) == 2
+    assert cli(*append, "--request-key", "cli-append", "--yes")["audit"]["replayed"]
+    assert check_version(2, "cli-append") == baseline
+    assert cli(*append, "--request-key", "cli-duplicate", "--yes")["addedCount"] == 0
+    assert check_version(2, "cli-append") == baseline
+
+    widget = baseline["widgets"][0]["模块键"]
+    cli("set-widget", widget, "--title", "改名", "--request-key", "cli-edit")
+    assert check_version(3, "cli-edit")["widgets"][0]["标题"] == "改名"
+    cli("add-filter", "--dashboard", key, "--id", "category", "--table", table,
+        "--field", "category", "--value", "A", "--request-key", "cli-filter")
+    assert check_version(4, "cli-filter")["config"]["filters"][0]["value"] == "A"
+    cli("remove-filter", "category", "--dashboard", key, "--yes", "--request-key", "cli-clear")
+    assert check_version(5, "cli-clear")["config"]["filters"] == []
+
+    target = "cli-target"
+    cli("add-dashboard", "--id", target, "--name", "目标看板", "--request-key", "cli-target")
+    cli("copy-widget", widget, "--dashboard", target, "--id", "cli-copy", "--request-key", "cli-copy")
+    assert check_version(2, "cli-copy", target)["widgets"][0]["模块键"] == "cli-copy"
+    cli("remove-widget", "cli-copy", "--yes", "--request-key", "cli-delete")
+    assert check_version(3, "cli-delete", target)["widgets"] == []
+    check_version(5, "cli-clear")
+
+
 def main() -> None:
     temp_root = ROOT / "tmp"
     temp_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="abcd-widget-idempotency-", dir=temp_root) as temp_dir:
         db_path = Path(temp_dir) / "test.duckdb"
-        load_duckdb(ROOT).connect(str(db_path)).close()
+        create_empty_workspace_database(WorkspaceStorageDescriptor(
+            "duckdb", db_path, "local-db", bi_cli.cli_local_database_key(db_path),
+        ))
 
         with closing(bi_cli.open_connection(db_path)) as connection:
             # The regression owns its fixture. A user's current default dashboard may
@@ -101,6 +185,11 @@ def main() -> None:
             connection.execute(
                 f'CREATE TABLE IF NOT EXISTS {quote_identifier(fixture_table)} '
                 '("category" TEXT, "amount" REAL)'
+            )
+            connection.execute(f"INSERT INTO {quote_identifier(fixture_table)} VALUES ('A', 10), ('B', 20), ('A', 30)")
+            connection.execute(
+                'INSERT INTO "应用导航" ("模块键", "模块名称", "模块类型", "数据表键", "排序", "创建时间", "更新时间") '
+                "VALUES ('fixture', '订单', 'table', ?, 10, ?, ?)", (fixture_table, timestamp, timestamp),
             )
             connection.execute(
                 f'INSERT INTO {quote_identifier(DASHBOARD_CONFIG_TABLE)} '
@@ -223,12 +312,14 @@ def main() -> None:
             after_count = bi_cli.dashboard_widget_count(connection, "default")
         assert after_count == before_count + 1, (before_count, after_count)
         assert_retarget_source_reads(Path(temp_dir))
+        check_dashboard_versions(db_path, fixture_table, subprocess_env)
 
         print(json.dumps({
             "ok": True,
             "baselineWidgetId": baseline["widgetId"],
             "blockedDuplicate": True,
             "explicitDuplicateAdded": True,
+            "cliDashboardVersions": True,
             "aiAction": "open-dashboard",
         }, ensure_ascii=False, indent=2))
 

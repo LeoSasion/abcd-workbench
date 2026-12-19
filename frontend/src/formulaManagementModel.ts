@@ -1,4 +1,19 @@
 import type { CalculatedFieldConfig, NavigationModule } from './types';
+import { isDateLikeColumn } from './dashboardModel';
+import type { FormulaTemplateKey } from './FormulaEditorDialog';
+
+export function buildFormulaTemplate(template: FormulaTemplateKey, columns: string[]): string {
+  const amount = columns.find((column) => /动账金额|金额|费用|GMV|成交|收入|支出/.test(column)) ?? columns[0] ?? '';
+  const direction = columns.find((column) => /动账方向|方向|收支/.test(column)) ?? columns[0] ?? '';
+  const first = columns.find((column) => column !== amount && column !== direction) ?? columns[0] ?? '';
+  const second = columns.find((column) => column !== first && column !== amount && column !== direction) ?? columns[1] ?? first;
+  if (template === 'signedAmount') return `IF([${direction}]="出账",-ABS([${amount}]),IF([${direction}]="入账",ABS([${amount}]),[${amount}]))`;
+  if (template === 'arithmetic') return `[${amount}] + [${second || amount}]`;
+  if (template === 'conditional') return `IF([${first || amount}]="条件","结果","其他")`;
+  if (template === 'concat') return `CONCAT([${first || amount}],"-",[${second || first || amount}])`;
+  if (template === 'datePart') return `[${columns.find(isDateLikeColumn) ?? first ?? amount}]`;
+  return '';
+}
 
 const LOOKUP_DEPENDENCY_KEYS = new Set(['lookupTable', 'lookupIdField', 'lookupNicknameField']);
 export const LEGACY_TALENT_LOOKUP_FORMULA = 'talent_nickname_lookup';

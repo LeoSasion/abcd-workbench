@@ -12,10 +12,10 @@ from contextlib import closing
 from datetime import datetime
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
-from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from scripts.lib.regression_fixtures import create_regression_database
 
+import bi_cli  # noqa: E402
 import dashboard_server  # noqa: E402
 import product_hardening as product_hardening_module  # noqa: E402
 import storage_engine as storage_engine_module  # noqa: E402
@@ -44,7 +45,7 @@ from operation_runtime import (  # noqa: E402
     TaskSpec,
     ThreadBackend,
 )
-from product_hardening import AUDIT_EVENT_TABLE, DASHBOARD_VERSION_TABLE, record_audit_event  # noqa: E402
+from product_hardening import AUDIT_EVENT_TABLE, DASHBOARD_VERSION_TABLE, record_audit_event, record_dashboard_version  # noqa: E402
 from storage_engine import WorkspaceStorageDescriptor  # noqa: E402
 from workspace_database import connect_workspace_database, database_index_exists  # noqa: E402
 from workspace_operation_lock import workspace_operation_lifecycle  # noqa: E402
@@ -201,6 +202,160 @@ def assert_session_clear_commits_before_reply(
     assert status == 404 and after.get("code") == "SESSION_NOT_FOUND", after
 
 
+def check_widget_relationship_effect(db) -> None:
+    from web_agent.application_service import _confirmed_widget_effect, _persisted_widget_effect
+
+    relationship = {
+        "leftTableKey": "table_1", "rightTableKey": "table_2",
+        "fieldMappings": [{"leftField": "id", "rightField": "id"}],
+        "groupFields": [{"side": "left", "field": "状态"}],
+        "measure": {"side": "left", "field": "金额"}, "aggregation": "sum", "minimumGroupCount": 2,
+    }
+    confirmed = _confirmed_widget_effect(db, {"widgetType": "bar", "relationship": relationship})
+
+    def saved(**changes):
+        row = {"配置JSON": json.dumps({"relationship": {**relationship, **changes}})}
+        return _persisted_widget_effect(db, row)["config"]["relationship"]
+
+    expected = confirmed["config"]["relationship"]
+    assert saved() == expected
+    assert saved(minimumGroupCount=1) != expected
+    assert saved(groupFields=[{"side": "right", "field": "状态"}]) != expected
+    assert saved(measure={"side": "left", "field": "id"}) != expected
+    assert saved(aggregation="avg") != expected
+    relationship.pop("aggregation")
+    relationship["measure"] = None
+    count = _confirmed_widget_effect(db, {
+        "widgetType": "bar", "aggregation": "count", "relationship": relationship,
+    })["config"]["relationship"]
+    assert saved(aggregation="count") == count
+    assert saved() != count
+
+
+def check_preserved_cli_widget(base_url: str, database: Path, dashboard: str, grant) -> None:
+    old_id, new_id = "cli-original", "web-appended"
+    # CLI ordering is global, so the first card in one dashboard can start above 10.
+    args = bi_cli.build_parser().parse_args([
+        "add-widget", "--dashboard", dashboard, "--table", "table_1", "--id", old_id,
+        "--type", "metric", "--title", "原始金额", "--measure", "金额", "--agg", "sum",
+    ])
+    with closing(open_business_database(database)) as db:
+        title, source, config = bi_cli.build_widget_config(db, args.type, args.table, old_id, 0, args)
+        db.execute(
+            f'INSERT INTO "{DASHBOARD_WIDGET_TABLE}" '
+            '("仪表盘键", "模块键", "标题", "图表类型", "数据源键", "配置JSON", "启用", "排序", "创建时间", "更新时间") '
+            'VALUES (?, ?, ?, ?, ?, ?, 1, 30, ?, ?)',
+            (dashboard, old_id, title, args.type, source, json.dumps(config, ensure_ascii=False, separators=(",", ":")),
+             "2026-01-01T00:00:00", "2026-01-02T00:00:00"),
+        )
+        db.execute(
+            f'INSERT INTO "{DASHBOARD_WIDGET_TABLE}" '
+            '("仪表盘键", "模块键", "标题", "图表类型", "数据源键", "配置JSON", "启用", "排序", "创建时间", "更新时间") '
+            'VALUES (?, ?, ?, ?, ?, ?, 0, 50, ?, ?)',
+            (dashboard, "cli-disabled", title, args.type, source, json.dumps({**config, "id": "cli-disabled"}),
+             "2026-01-01T00:00:00", "2026-01-02T00:00:00"),
+        )
+        record_dashboard_version(db, dashboard, source="cli")
+        db.commit()
+
+    cli_filter = bi_cli.build_parser().parse_args([
+        "add-filter", "--dashboard", dashboard, "--table", "table_1", "--field", "金额",
+        "--operator", "equals", "--value", "10", "--id", "cli-rule",
+    ])
+    cli_filter.db = database
+    cli_filter.workspace_info = {"userWorkspaceKey": "user-main", "key": "main"}
+    with (
+        patch.object(bi_cli, "open_connection", open_business_database),
+        patch.object(bi_cli, "refresh_payload_files", return_value=False),
+        patch.object(bi_cli, "print_payload"),
+    ):
+        bi_cli.command_add_filter(cli_filter)
+    with closing(open_business_database(database)) as db:
+        legacy = bi_cli.load_dashboard_state(db, dashboard)
+        filters = legacy["filters"]
+        assert filters[0].pop("sourceWidgetId") == ""
+        # Simulate the published CLI's omitted defaults. An append must not
+        # rewrite the stored config or allow a different canvas or filter.
+        legacy.pop("canvasWidthMode", None)
+        bi_cli.save_dashboard_state(db, legacy, dashboard)
+        record_dashboard_version(db, dashboard, source="cli")
+        db.commit()
+
+    def state():
+        with closing(open_business_database(database)) as db:
+            rows = db.execute(
+                f'SELECT * FROM "{DASHBOARD_WIDGET_TABLE}" WHERE "仪表盘键" = ? ORDER BY "排序", "id"', (dashboard,),
+            ).fetchall()
+            versions = db.execute(
+                f'SELECT COUNT(*) FROM "{DASHBOARD_VERSION_TABLE}" WHERE "仪表盘键" = ?', (dashboard,),
+            ).fetchone()[0]
+            settings = db.execute(
+                f'SELECT * FROM "{DASHBOARD_CONFIG_TABLE}" WHERE "配置键" = ?', (dashboard,),
+            ).fetchone()
+            return [{column: row[column] for column in row.keys()} for row in rows], versions, tuple(settings)
+
+    before, version, settings = state()
+    assert [row["模块键"] for row in before] == [old_id, "cli-disabled"]
+    action = {
+        "kind": "insert-widget", "id": "web-action-append-to-cli", "dashboardKey": dashboard,
+        "widgetType": "metric", "tableKey": "table_1", "title": "记录数", "aggregation": "count", "valueFormat": "plain",
+    }
+    high_water = grant(action, "append-to-cli")
+    payload = {
+        "dashboardKey": dashboard, "changeSource": "ai", "preserveWidgetIds": [old_id],
+        "widgets": [{"id": new_id, "type": "metric", "title": action["title"], "subtitle": "测试表", "tableKey": "table_1",
+                     "dataMode": "table", "aggregation": "count", "valueFormat": "plain", "filters": []}],
+        "layout": [{"i": new_id, "x": 3, "y": 0, "w": 3, "h": 4, "minW": 2, "minH": 4}],
+        "filters": filters,
+    }
+
+    def submit(key, *, headers=None, **changes):
+        return request_json(base_url, "POST", "/api/dashboard-modules",
+                            {**payload, "actionLogKey": key, **changes},
+                            headers={"X-BI-Operation-Key": key, **(headers or {})})
+
+    for header in ("X-BI-User-Workspace-Key", "X-BI-Workspace-Key"):
+        status, denied = submit(action["id"], headers={header: "other-scope"})
+        assert status == 400 and denied["code"] == "WORKSPACE_SCOPE_INVALID", denied
+    status, denied = submit("web-action-unconfirmed-append")
+    assert status == 403 and denied["code"] == "WEB_AGENT_GRANT_REQUIRED", denied
+    status, denied = submit("manual-append", changeSource="human")
+    assert status == 403, denied
+    other = {**action, "dashboardKey": "default", "id": "web-action-append-other-dashboard"}
+    grant(other, "append-other-dashboard")
+    status, denied = submit(other["id"])
+    assert status == 409 and denied["code"] == "WEB_AGENT_GRANT_INTENT_MISMATCH", denied
+    status, denied = submit(action["id"], preserveWidgetIds=["unknown-original"])
+    assert status == 409, denied
+    status, denied = submit(action["id"], layout=[*payload["layout"], {"i": old_id, "x": 7, "y": 6}])
+    assert status == 400, denied
+    assert state() == (before, version, settings)
+
+    status, denied = submit(action["id"], filters=[])
+    assert status == 409 and denied["code"] == "WEB_AGENT_GRANT_INTENT_MISMATCH", denied
+    status, denied = submit(action["id"], canvasWidthMode="center")
+    assert status == 409 and denied["code"] == "WEB_AGENT_GRANT_INTENT_MISMATCH", denied
+    status, saved = submit(action["id"])
+    assert status == 200 and not saved["audit"]["replayed"], saved
+    after, next_version, current_settings = state()
+    assert after[:2] == before and next_version == version + 1 and current_settings == settings
+    assert [(row["模块键"], row["排序"]) for row in after] == [(old_id, 30), ("cli-disabled", 50), (new_id, 60)]
+    status, replay = submit(action["id"])
+    assert status == 200 and replay["audit"]["replayed"], replay
+    status, altered = submit(action["id"], widgets=[{**payload["widgets"][0], "title": "同键改写"}])
+    assert status == 409 and altered["committed"] is False, altered
+    assert state() == (after, next_version, settings)
+    with closing(open_business_database(database)) as db:
+        result = verify_web_agent_action_result(
+            db, action, {"success": True, "result": {"dashboardKey": dashboard, "widgetId": new_id}},
+            confirmed_after=high_water["confirmedAt"], confirmation_high_water=high_water,
+            user_workspace_key="user-main", workspace_key="main", actor="local-owner", role="owner",
+        )
+    assert result["success"] and result["result"]["widgetIds"] == [new_id], result
+    audit = result["verificationReceipt"]["audit"]
+    assert (audit["userWorkspaceKey"], audit["workspaceKey"], audit["requestKey"]) == ("user-main", "main", action["id"])
+
+
 def wait_run(base_url: str, run_key: str, expected: set[str] | None = None, timeout: float = 5) -> dict:
     deadline = time.time() + timeout
     latest: dict = {}
@@ -342,6 +497,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-web-agent-http-", dir=temp_root) a
             ],
         )
         connection.commit()
+        check_widget_relationship_effect(connection)
     finally:
         connection.close()
     load_workspace_registry(project_root, main_db)
@@ -497,6 +653,45 @@ with tempfile.TemporaryDirectory(prefix="abcd-web-agent-http-", dir=temp_root) a
         assert status == 200, calculated_saved
         calculated_field = calculated_saved["savedCalculatedField"]
         assert calculated_field["domainEnhancementSource"]["state"] == "active"
+
+        formula = {"name": "有效金额", "formulaText": "SUM([金额])"}
+        conditions = [{"field": "状态", "operator": "equals", "value": "有效"}]
+        preview_request = {**formula, "scope": "metric", "tableKey": "table_1", "groupField": "状态", "filters": conditions}
+        status, calculated = request_json(base_url, "POST", "/api/formula-preview", preview_request)
+        assert status == 200 and calculated["formulaPreview"]["rows"] == [{"有效金额": 10}], calculated
+        assert calculated["formulaPreview"]["groupRows"] == [{"状态": "有效", "有效金额": 10}]
+        status, _ = request_json(base_url, "POST", "/api/formula-preview", {**preview_request, "groupAlias": "有效金额"})
+        assert status == 400
+        # Preview and the chart must rank the combined NULL/empty category identically.
+        status, preview = request_json(base_url, "POST", "/api/formula-preview", {**preview_request, "filters": []})
+        assert status == 200, preview
+        status, chart = request_json(base_url, "POST", "/api/table-query", {
+            "mode": "aggregate", "tableKey": "table_1", "groupFields": ["状态"],
+            "metricFormulaText": formula["formulaText"], "metricFormulaName": formula["name"],
+        })
+        assert status == 200, chart
+        assert preview["formulaPreview"]["groupRows"] == chart["tableQuery"]["rows"] == [
+            {"状态": "", "有效金额": 50}, {"状态": "有效", "有效金额": 10},
+        ]
+        formula_url = "/api/metric-formulas/table_1"
+        for invalid in ("invalid", [{"field": "不存在"}], [{"field": "状态", "operator": "unknown"}]):
+            status, result = request_json(base_url, "POST", formula_url, {"metric": {**formula, "filters": invalid}})
+            assert status == 400, result.get("error")
+        status, result = request_json(base_url, "POST", formula_url, {"metric": {**formula, "filters": conditions}})
+        assert status == 200, result.get("error")
+        formula_key = result["savedMetricFormula"]["metricKey"]
+        status, result = request_json(base_url, "POST", formula_url, {
+            "metric": {**formula, "metricKey": formula_key, "name": "有效金额改名"},
+        })
+        assert status == 200 and result["savedMetricFormula"]["filters"] == conditions, result.get("error")
+        for mode in ("aggregate", "detail"):
+            status, data = request_json(base_url, "POST", "/api/table-query", {
+                "mode": mode, "tableKey": "table_1", "metricKey": formula_key,
+            })
+            assert status == 200 and data["tableQuery"]["filteredRows"] == 1, data
+            assert data["tableQuery"]["rows"][0]["金额" if mode == "detail" else "有效金额改名"] == 10
+        status, _ = request_json(base_url, "POST", formula_url, {"action": "delete", "metricKey": formula_key})
+        assert status == 200
 
         status, metric_saved = request_json(base_url, "POST", "/api/metric-formulas/table_1", {
             "action": "upsert",
@@ -763,6 +958,93 @@ with tempfile.TemporaryDirectory(prefix="abcd-web-agent-http-", dir=temp_root) a
         assert disabled_impact["transition"] == "disable"
         assert disabled_impact["summary"]["modified"] == 1
         assert disabled_impact["summary"]["byStatus"] == {"inactive": 6}
+
+        created_key = created_dashboard["key"]
+        versions_url = f"/api/dashboard-versions?dashboardKey={created_key}"
+        status, versions = request_json(base_url, "GET", versions_url)
+        assert status == 200 and versions["count"] == 1
+        assert versions["canRestore"] is True
+        restore_id = versions["versions"][0]["id"]
+        preview_url = f"{versions_url}&previewVersionId={restore_id}"
+        status, first_preview = request_json(base_url, "GET", preview_url)
+        assert status == 200 and first_preview["version"] == 1 and first_preview["versionId"] == restore_id, first_preview
+        assert first_preview["dashboardKey"] == created_key and first_preview["hasRecoveryMetadata"]
+        assert not ({"widgets", "config", "widgetSources"} & first_preview.keys())
+        for invalid in ("0", "-1", "a", "9999999999999999999999", "1&previewVersionId=2"):
+            status, _ = request_json(base_url, "GET", f"{versions_url}&previewVersionId={invalid}")
+            assert status == 400, invalid
+        for _ in range(2):
+            status, updated = request_json(base_url, "POST", f"/api/dashboards/{created_key}", {
+                "name": "已更新的来源测试看板",
+            }, headers={"X-BI-Operation-Key": "audit-dashboard-update-1"})
+            assert status == 200, updated
+        status, versions = request_json(base_url, "GET", versions_url)
+        assert status == 200 and [v["version"] for v in versions["versions"]] == [2, 1]
+        status, preview = request_json(base_url, "GET", preview_url)
+        assert status == 200 and preview["currentSignature"] != first_preview["currentSignature"], preview
+        restore = {"dashboardKey": created_key, "versionId": restore_id}
+        restore_url = "/api/dashboard-versions/restore"
+        signed = {**restore, "expectedCurrentSignature": preview["currentSignature"]}
+        signed_headers = {"X-BI-Operation-Key": "audit-dashboard-restore-preview"}
+        for invalid in (True, False, None, 0, -1, restore_id + .9, f"0{restore_id}", "1e1", "9" * 19):
+            status, rejected = request_json(base_url, "POST", restore_url, {**restore, "versionId": invalid})
+            assert status == 400 and "有效的看板版本" in rejected["error"], (invalid, rejected)
+        status, rejected = request_json(base_url, "POST", restore_url, {
+            **signed, "versionId": versions["versions"][0]["id"],
+        }, headers=signed_headers)
+        assert status == 400 and "预览" in rejected["error"], rejected
+        for invalid in (None, "", 7, first_preview["currentSignature"]):
+            status, rejected = request_json(base_url, "POST", restore_url, {
+                **restore, "expectedCurrentSignature": invalid,
+            })
+            assert status == 400 and "预览" in rejected["error"], rejected
+        assert request_json(base_url, "GET", versions_url)[1] == versions
+        with patch.object(dashboard_server, "build_payload", side_effect=RuntimeError("模拟配置读取失败")):
+            status, failed = request_json(base_url, "POST", restore_url, signed, headers=signed_headers)
+        assert status == 500 and failed["committed"] is False, failed
+        assert request_json(base_url, "GET", versions_url)[1] == versions
+        for replayed in (False, True):
+            with patch.object(dashboard_server, "write_payload_files", side_effect=OSError("模拟文件写入失败")):
+                status, restored = request_json(base_url, "POST", restore_url, signed, headers=signed_headers)
+            assert status == 200 and restored["audit"]["replayed"] is replayed, restored.get("error")
+            assert restored["committed"] and any("模拟文件写入失败" in warning for warning in restored["warnings"])
+            assert restored["dashboardVersionRestore"]["restoredVersion"] == 1
+            assert restored["dashboardVersionRestore"]["newVersion"] == 3
+        with patch.object(dashboard_server, "build_payload", side_effect=RuntimeError("模拟回放读取失败")):
+            status, failed = request_json(base_url, "POST", restore_url, signed, headers=signed_headers)
+        assert status == 500 and failed["committed"] and failed["code"] == "DASHBOARD_RESTORE_REFRESH_FAILED", failed
+        assert failed["audit"] == restored["audit"]
+        for different in (restore, {**signed, "expectedCurrentSignature": "0" * 64}):
+            status, conflict = request_json(base_url, "POST", restore_url, different, headers=signed_headers)
+            assert status == 409 and conflict["code"] == "AUDIT_REQUEST_CONFLICT", conflict
+        # Legacy unsigned callers may restore an identical snapshot and retry without creating a version.
+        legacy = {**restore, "versionId": str(restore_id)}
+        legacy_headers = {"X-BI-Operation-Key": "audit-dashboard-restore-legacy"}
+        for replayed in (False, True):
+            status, same = request_json(base_url, "POST", restore_url, legacy, headers=legacy_headers)
+            assert status == 200 and same["audit"]["replayed"] is replayed, same.get("error")
+            assert same["dashboardVersionRestore"] == restored["dashboardVersionRestore"]
+        current = request_json(base_url, "GET", versions_url)[1]
+        assert current["count"] == 3
+        latest_url = f"{versions_url}&previewVersionId={current['versions'][0]['id']}"
+        assert request_json(base_url, "GET", latest_url)[1]["currentSignature"] != request_json(base_url, "GET", preview_url)[1]["currentSignature"]
+        status, _ = request_json(base_url, "POST", f"/api/dashboards/{created_key}", {"name": "恢复后再编辑"})
+        assert status == 200
+        for version in (4, 5):
+            # Neither another edit nor a later restore of the same content belongs to the original receipt.
+            before = request_json(base_url, "GET", versions_url)[1]
+            assert before["versions"][0]["version"] == version
+            for body, headers in ((signed, signed_headers), (legacy, legacy_headers)):
+                status, superseded = request_json(base_url, "POST", restore_url, body, headers=headers)
+                assert status == 409 and superseded["code"] == "DASHBOARD_RESTORE_SUPERSEDED", superseded
+                assert superseded["committed"] and superseded["audit"]["replayed"]
+            assert request_json(base_url, "GET", versions_url)[1] == before
+            if version == 4:
+                renewed = request_json(base_url, "GET", preview_url)[1]
+                status, _ = request_json(base_url, "POST", restore_url, {
+                    **restore, "expectedCurrentSignature": renewed["currentSignature"],
+                }, headers={"X-BI-Operation-Key": "audit-dashboard-restore-renewed"})
+                assert status == 200
 
         status, created = request_json(base_url, "POST", "/api/web-agent/runs", {
             "eventType": "start-request",
@@ -2005,6 +2287,8 @@ with tempfile.TemporaryDirectory(prefix="abcd-web-agent-http-", dir=temp_root) a
                 persist_web_agent_execution_grant(grant_connection, action, high_water)
                 grant_connection.commit()
                 return high_water
+
+        check_preserved_cli_widget(base_url, business_db, metric_dashboard_key, persist_direct_execution_grant)
 
         calculated_injection_action = {
             "kind": "save-calculated-field",

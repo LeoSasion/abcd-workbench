@@ -96,8 +96,10 @@ async function checkRuntimeResponseDeadline() {
   const writes = [];
   let lastPreferences = original;
   let fixtureError;
+  let scenario;
   const server = createServer(async (request, response) => {
     try {
+      if (request.url === '/') request.url = scenario;
       if (request.url === '/packaged-theme' || request.url === '/mismatched-theme') {
         const body = request.url === '/packaged-theme' ? olderArtifact : mismatchedArtifact;
         response.writeHead(200, {
@@ -140,20 +142,21 @@ async function checkRuntimeResponseDeadline() {
   const timeoutMs = 750;
   const run = promisify(execFile);
   const cases = [
-    ['regression_runtime_initial_theme.mjs', '/slow-html', '/slow-html'],
+    ['regression_runtime_initial_theme.mjs', '/slow-html', '/'],
     ['regression_runtime_theme_preference_roundtrip.mjs', '/roundtrip', '/api/preferences'],
   ];
   await new Promise((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
   const origin = `http://127.0.0.1:${server.address().port}`;
   try {
     for (const [script, route, timedOutPath] of cases) {
+      scenario = route;
       const failure = await run(process.execPath, [path.join(projectRoot, 'scripts', script)], {
         timeout: 5000,
         env: {
           ...process.env,
           NODE_USE_ENV_PROXY: '0',
           NO_PROXY: '127.0.0.1',
-          UI_AUDIT_URL: origin + route,
+          UI_AUDIT_URL: origin,
           UI_AUDIT_REQUEST_TIMEOUT_MS: String(timeoutMs),
         },
       }).then(() => null, (error) => error);
@@ -167,6 +170,7 @@ async function checkRuntimeResponseDeadline() {
       ['/packaged-theme', ''],
       ['/mismatched-theme', 'The HTML tag and its packaged first-paint background must agree.'],
     ]) {
+      scenario = route;
       const result = await run(process.execPath, [
         path.join(projectRoot, 'scripts', 'regression_runtime_initial_theme.mjs'),
       ], {
@@ -175,7 +179,7 @@ async function checkRuntimeResponseDeadline() {
           ...process.env,
           NODE_USE_ENV_PROXY: '0',
           NO_PROXY: '127.0.0.1',
-          UI_AUDIT_URL: origin + route,
+          UI_AUDIT_URL: origin,
         },
       }).then(() => null, (error) => error);
       assert(expectedError ? result?.stderr.includes(expectedError) : result === null,

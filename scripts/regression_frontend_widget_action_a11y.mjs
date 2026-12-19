@@ -409,7 +409,7 @@ if (!/function persistDashboardDraft[\s\S]*?appendDashboardLayoutItems\(\[\], wi
   || !/function commitDuplicateWidget[\s\S]*?setLayout\(\(current\) => appendCopiedDashboardWidgetLayout\(\s*current,\s*target\.id,\s*getDefaultLayoutForType\(target\.type, nextWidget\.id, current\.length\)/.test(appSource)
   || !/setLayout\(\(current\) => appendCopiedDashboardWidgetLayout\(\s*current,\s*copiedWidget\.id,\s*getDefaultLayoutForType\(copiedWidget\.type, nextWidget\.id, current\.length\)/.test(dashboardShortcutsSource)
   || !/appendDashboardLayoutItems\(\[\], \[\.\.\.retained, \.\.\.missing\]\)/.test(dashboardControllerSource)
-  || !/function resolveDashboardMutationState[\s\S]*?appendDashboardLayoutItems\(\[\], baseWidgets\.map\([\s\S]*?function persistDashboardAction[\s\S]*?appendDashboardLayoutItems\(state\.baseLayout,[\s\S]*?newWidgets\.map\([\s\S]*?function insertRecommendedWidgets[\s\S]*?persistDashboardAction\(context, targetDashboard, state, nextWidgets\)[\s\S]*?function insertWidget[\s\S]*?persistDashboardAction\(context, targetDashboard, state, \[nextWidget\]\)/.test(agentDashboardExecutorSource)) {
+  || !/function resolveDashboardMutationState[\s\S]*?restoreDashboardState\(context\.payload, dashboardKey, false\)[\s\S]*?function persistDashboardAction[\s\S]*?appendDashboardLayoutItems\(state\.baseLayout,[\s\S]*?newWidgets\.map\([\s\S]*?function insertRecommendedWidgets[\s\S]*?persistDashboardAction\(context, targetDashboard, state, nextWidgets\)[\s\S]*?function insertWidget[\s\S]*?persistDashboardAction\(context, targetDashboard, state, \[nextWidget\]\)/.test(agentDashboardExecutorSource)) {
   findings.push({
     file: 'frontend/src/dashboardLayout.ts',
     line: 1,

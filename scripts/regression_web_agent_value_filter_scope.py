@@ -8,7 +8,7 @@ from unittest.mock import call, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from field_profiles import load_or_refresh_field_profiles, match_value_filter_candidates
+from field_profiles import RequestValueProfiles, load_or_refresh_field_profiles, match_value_filter_candidates
 from runtime_dependencies import load_duckdb
 from sqlite_helpers import table_data_columns
 from storage_engine import WorkspaceStorageDescriptor
@@ -69,6 +69,14 @@ assert any(
     for candidate in candidates
 )
 assert all("重复取值" not in str(candidate.get("reason") or "") for candidate in candidates)
+
+connection.execute("CREATE TABLE whitespace AS SELECT unnest(?) AS amount",
+                   [["0", "", None, " ", "\t", "\n", "22.5", "1,000"]])
+profile = load_or_refresh_field_profiles(connection, "whitespace", ["amount"], 8)[0]
+assert profile["emptyCount"] == 5 and profile["nonEmptyCount"] == 3
+assert profile["valueType"] == "number" and profile["numericRatio"] == 1
+assert {item["value"] for item in profile["values"]} == {"0", "22.5", "1,000"}
+assert RequestValueProfiles(connection).read("whitespace", ["amount"])[0]["values"] == profile["values"]
 
 calculated_profiles = load_or_refresh_field_profiles(
     connection,

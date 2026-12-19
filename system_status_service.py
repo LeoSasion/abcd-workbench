@@ -44,6 +44,7 @@ from sqlite_helpers import quote_identifier, table_columns, table_data_columns, 
 from table_query_tools import queryable_analysis_field_names
 from workspace_database import WorkspaceDatabaseConnection
 from workspace_schema import DASHBOARD_WIDGET_TABLE, RELATION_TABLE
+from workspace_registry import count_pending_workspace_repairs
 
 
 _SCHEMA_LOCK = threading.Lock()
@@ -316,6 +317,16 @@ def validate_system_config(
     return errors, warnings
 
 
+def pending_repair_count(project_root: Path, *, user_workspace_key: str, workspace_key: str) -> int | None:
+    try:
+        return count_pending_workspace_repairs(
+            project_root, user_workspace_key=user_workspace_key, workspace_key=workspace_key,
+        )
+    except (sqlite3.Error, OSError, ValueError):
+        # A missing or busy control database must not be reported as a clean queue.
+        return None
+
+
 def build_system_status(
     connection: WorkspaceDatabaseConnection,
     db_path: Path,
@@ -480,6 +491,9 @@ def build_system_status(
             "connectors": len(connectors),
             "importJobs": len(import_jobs),
             "failedImportJobs": import_failed,
+            "pendingRepairs": pending_repair_count(
+                Path(project_root or db_path.parent), user_workspace_key=user_workspace_key, workspace_key=workspace_key,
+            ),
             "semanticFields": len(semantics),
             "metrics": len(metrics),
             "indexRecommendations": len(index_recommendations),

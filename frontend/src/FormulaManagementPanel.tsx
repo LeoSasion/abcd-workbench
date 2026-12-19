@@ -20,7 +20,7 @@ import { getFormulaMetrics } from './dashboardWidgetModel';
 import { FormulaMetricList, FormulaRowFieldList } from './FormulaCatalogLists';
 import { FormulaEditorDialog } from './FormulaEditorDialog';
 import type { FormulaEditorDraft, FormulaEditorMode, FormulaEditorScope, FormulaTemplateKey } from './FormulaEditorDialog';
-import { calculatedDependencyEntries, FORMULA_MANAGEMENT_COPY, isLegacyTalentLookupField, missingCalculatedDependencies, resolveFormulaCatalogTable } from './formulaManagementModel';
+import { buildFormulaTemplate, calculatedDependencyEntries, FORMULA_MANAGEMENT_COPY, isLegacyTalentLookupField, missingCalculatedDependencies, resolveFormulaCatalogTable } from './formulaManagementModel';
 import { buildFormulaUsageIndex, getCalculatedFieldUsage, getMetricFormulaUsage } from './formulaUsageIndex';
 import { renderTabList } from './renderTabList';
 import { calculatedFieldChanged, useFormulaCatalogDraft } from './useFormulaCatalogDraft';
@@ -73,7 +73,7 @@ export default function FormulaManagementPanel({
   useEffect(() => {
     setActiveFormulaAction(null); setFormulaEditor(null); setFormulaPreview(null);
     return cancel;
-  }, [userWorkspaceKey, workspaceKey, cancel]);
+  }, [userWorkspaceKey, workspaceKey, calculatedTableKey, cancel]);
 
   useEffect(() => {
     const followNavigation = lastNavigation.current !== navigationKey;
@@ -105,18 +105,6 @@ export default function FormulaManagementPanel({
       finishFormulaRequest(lease);
     }
   }
-  function buildFormulaTemplate(template: FormulaTemplateKey, columns: string[]): string {
-    const amount = columns.find((column) => /动账金额|金额|费用|GMV|成交|收入|支出/.test(column)) ?? columns[0] ?? '';
-    const direction = columns.find((column) => /动账方向|方向|收支/.test(column)) ?? columns[0] ?? '';
-    const first = columns.find((column) => column !== amount && column !== direction) ?? columns[0] ?? '';
-    const second = columns.find((column) => column !== first && column !== amount && column !== direction) ?? columns[1] ?? first;
-    if (template === 'signedAmount') return `IF([${direction}]="出账",-ABS([${amount}]),IF([${direction}]="入账",ABS([${amount}]),[${amount}]))`;
-    if (template === 'arithmetic') return `[${amount}] + [${second || amount}]`;
-    if (template === 'conditional') return `IF([${first || amount}]="条件","结果","其他")`;
-    if (template === 'concat') return `CONCAT([${first || amount}],"-",[${second || first || amount}])`;
-    if (template === 'datePart') return `[${columns.find(isDateLikeColumn) ?? first ?? amount}]`;
-    return '';
-  }
   function openFormulaEditor(scope: FormulaEditorScope, mode: FormulaEditorMode, source?: CalculatedFieldConfig | MetricDefinitionConfig) {
     cancelFormulaRequest();
     const sourceColumns = payload.tableColumns[calculatedTableKey] ?? [];
@@ -132,6 +120,8 @@ export default function FormulaManagementPanel({
       requestScope,
       fieldKey: mode === 'edit' ? fieldSource?.fieldKey : undefined,
       metricKey: mode === 'edit' ? metricSource?.metricKey : undefined,
+      filters: metricSource?.filters ?? [],
+      timeField: metricSource?.timeField ?? '',
       name: `${isMetric ? metricSource?.name ?? '新公式计算' : fieldSource?.name ?? '新附加字段'}${copySuffix}`,
       label: `${fieldSource?.label ?? fieldSource?.name ?? ''}${mode === 'copy' && fieldSource ? ' 副本' : ''}`,
       formulaText: String((isMetric ? metricSource?.formulaText : fieldSource?.formulaText) || buildFormulaTemplate(isMetric ? 'manual' : 'signedAmount', sourceColumns)),
@@ -189,6 +179,7 @@ export default function FormulaManagementPanel({
         metricName: formulaEditor.scope === 'metric' ? formulaEditor.name.trim() : undefined,
         formulaText: formulaEditor.formulaText.trim(),
         groupField: formulaEditor.scope === 'metric' ? formulaEditor.groupField : undefined,
+        filters: formulaEditor.scope === 'metric' ? formulaEditor.filters : undefined,
       }, requestOptions(lease, formulaEditor.requestScope));
       if (!canPublish(lease, formulaEditor.requestScope)) return;
       const preview = response.formulaPreview;
@@ -240,8 +231,8 @@ export default function FormulaManagementPanel({
           tableName: '',
           field: '',
           aggregation: 'formula',
-          timeField: '',
-          filters: [],
+          timeField: formulaEditor.timeField,
+          filters: formulaEditor.filters,
         }, options);
       if (!canPublish(lease, formulaEditor.requestScope)) return;
       onCalculatedFieldsSaved(nextPayload);

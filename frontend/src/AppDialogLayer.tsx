@@ -1,4 +1,4 @@
-import type { ComponentProps } from 'react';
+import { lazy, type ComponentProps } from 'react';
 import {
   BusinessDashboardChoiceDialog,
   DashboardDeleteDialog,
@@ -9,7 +9,9 @@ import {
   WidgetDuplicateDialog,
 } from './DashboardDialogs';
 import { ConnectorActionDialog, RelationshipDeleteDialog } from './MetadataDialogs';
-import { SourceDeleteDialog, SourceRenameDialog, ViewDeleteDialog, ViewFormDialog } from './ViewSourceDialogs';
+import { SourceDeleteDialog, SourceRenameDialog, ViewDeleteDialog } from './ViewSourceDialogs';
+
+const ViewFormDialog = lazy(() => import('./ViewFormDialog'));
 
 export type AppDialogLayerProps = {
   dashboardDiscard: ComponentProps<typeof DashboardDiscardDialog>;
@@ -34,7 +36,7 @@ export function AppDialogLayer(props: AppDialogLayerProps) {
       <BusinessDashboardChoiceDialog {...props.businessDashboard} />
       <WidgetDeleteDialog {...props.widgetDelete} />
       <WidgetDuplicateDialog {...props.widgetDuplicate} />
-      <ViewFormDialog {...props.viewForm} />
+      {props.viewForm.state && <ViewFormDialog {...props.viewForm} />}
       <ViewDeleteDialog {...props.viewDelete} />
       <SourceRenameDialog {...props.sourceRename} />
       <SourceDeleteDialog {...props.sourceDelete} />

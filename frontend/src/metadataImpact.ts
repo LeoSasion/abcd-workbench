@@ -1,5 +1,7 @@
+import { relationSide, relationshipOutputs } from './dashboardModel';
+import type { RelationshipPreAggregationFieldCapability } from './fieldSemantics';
 import type { DashboardDataPayload, DashboardWidgetRelationshipQuery, DataRelationshipConfig, DataRelationshipJoinType, NavigationModule, ReferenceSourceConfig, RelationshipRecommendation } from './types';
-export function buildSourceDeleteImpact(payload: DashboardDataPayload, module: NavigationModule) {
+export function getSourceAssets(payload: DashboardDataPayload, module: NavigationModule) {
   const config = payload.config;
   const tableKey = module.tableKey;
   const viewTableByKey = new Map(config.tableViews.map((view) => [view.viewKey, view.tableKey]));
@@ -13,10 +15,20 @@ export function buildSourceDeleteImpact(payload: DashboardDataPayload, module: N
       && (relationship?.leftTableKey === tableKey || relationship?.rightTableKey === tableKey);
   });
   return {
+    views: config.tableViews.filter((view) => view.tableKey === tableKey || view.moduleKey === module.moduleKey),
+    relationships: config.relationships.filter((item) => item.leftTableKey === tableKey || item.rightTableKey === tableKey),
+    widgets,
+  };
+}
+export function buildSourceDeleteImpact(payload: DashboardDataPayload, module: NavigationModule) {
+  const { config } = payload;
+  const { tableKey } = module;
+  const { views, relationships, widgets } = getSourceAssets(payload, module);
+  return {
     fieldConfigs: config.tableFields.filter((item) => item.tableKey === tableKey).length,
     importPolicies: config.tableImportPolicies.filter((item) => item.tableKey === tableKey).length,
-    views: config.tableViews.filter((view) => view.tableKey === tableKey || view.moduleKey === module.moduleKey).length,
-    relationships: config.relationships.filter((item) => item.leftTableKey === tableKey || item.rightTableKey === tableKey).length,
+    views: views.length,
+    relationships: relationships.length,
     widgets: widgets.length,
   };
 }
@@ -33,6 +45,10 @@ export function getRelationshipValidationState(payload: DashboardDataPayload, re
     const committedAt = Date.parse(job.committedAt ?? '');
     if (Number.isFinite(committedAt)) return committedAt > validatedAt;
     if (['staging', 'planning', 'preview-ready'].includes(job.status)) return false;
+    // A successful post-import check may predate the job's final metadata update.
+    const receipts = job.result?.relationshipValidationReceipts;
+    if (Array.isArray(receipts) && receipts.some((item) =>
+      item?.relationKey === relationship.relationKey && item.status === 'validated')) return false;
     const importedAt = Date.parse(job.createdAt ?? '');
     return Number.isFinite(importedAt) && importedAt > validatedAt;
   });
@@ -62,7 +78,7 @@ export function relationshipDefinitionSignature(
     preAggregation: preAggregation ?? null,
   })}`;
 }
-function querySignature(relationship: Pick<DashboardWidgetRelationshipQuery, 'leftTableKey' | 'rightTableKey' | 'fieldMappings' | 'joinType' | 'relationFilters' | 'preAggregation'>) {
+export function querySignature(relationship: Pick<DashboardWidgetRelationshipQuery, 'leftTableKey' | 'rightTableKey' | 'fieldMappings' | 'joinType' | 'relationFilters' | 'preAggregation'>) {
   return relationshipDefinitionSignature(
     relationship.leftTableKey,
     relationship.rightTableKey,
@@ -71,6 +87,10 @@ function querySignature(relationship: Pick<DashboardWidgetRelationshipQuery, 'le
     relationship.relationFilters,
     relationship.preAggregation,
   );
+}
+export function confirmedRelationshipWidgets(payload: DashboardDataPayload, items: RelationshipEdgeUsageItem[]) {
+  const revisions = new Map(payload.config.dashboards.map(d => [d.key, d.templateRevision]));
+  return items.map(({ dashboardKey, moduleKey }) => ({ dashboardKey, moduleKey, revision: revisions.get(dashboardKey) }));
 }
 export function relationshipUsageDashboardNames(items: RelationshipEdgeUsageItem[]) {
   return Array.from(new Set(items.map((item) => item.dashboardName)));
@@ -87,18 +107,25 @@ export function buildRelationshipDeleteReview(payload: DashboardDataPayload, rel
   if (!relationship) return;
   const definition = querySignature(relationship);
   const affectedWidgets = relationshipUsageLookup(payload)(definition, relationKey);
-  return { relationship, affectedWidgets, signature: JSON.stringify([relationship.name, relationship.enabled, definition, affectedWidgets]) };
+  const confirmedWidgets = confirmedRelationshipWidgets(payload, affectedWidgets);
+  const signature = JSON.stringify([
+    relationship.name, relationship.enabled, definition, relationship.relationshipRevision,
+    affectedWidgets, confirmedWidgets, relationship.dependentViews,
+  ]);
+  return { relationship, affectedWidgets, confirmedWidgets, signature };
 }
 
 function relationshipUsageLookup(payload: DashboardDataPayload) {
   const dashboardNames = new Map(payload.config.dashboards.map((item) => [item.key, item.name]));
+  const savedKeys = new Set(payload.config.relationships.map(r => r.relationKey));
   const bySignature = new Map<string, number[]>();
   const items: RelationshipEdgeUsageItem[] = [];
   payload.config.dashboardModules.forEach((module) => {
     const relationship = module.config?.relationship as DashboardWidgetRelationshipQuery | undefined;
     const dataMode = String(module.config?.dataMode ?? '');
     if (!relationship || (dataMode && dataMode !== 'relationship')) return;
-    const keys = [`definition:${querySignature(relationship)}`];
+    const keys = relationship.relationKey && savedKeys.has(relationship.relationKey)
+      ? [] : [`definition:${querySignature(relationship)}`];
     if (relationship.relationKey) keys.push(`key:${relationship.relationKey}`);
     for (const key of keys) {
       const indices = bySignature.get(key) ?? [];
@@ -116,22 +143,21 @@ function relationshipUsageLookup(payload: DashboardDataPayload) {
   });
   return (signature: string, relationKey?: string) => {
     const byKey = relationKey ? bySignature.get(`key:${relationKey}`) ?? [] : [];
-    // Match by either saved identity or definition, once per component, in its original order.
+    // Existing identities take precedence. Only legacy and orphaned cards fall back to a definition.
     return [...new Set([...byKey, ...bySignature.get(`definition:${signature}`) ?? []])].sort((a, b) => a - b).map((index) => items[index]);
   };
 }
 export function buildRelationshipWidgetMigrationPlan(
   payload: DashboardDataPayload,
   usageItems: RelationshipEdgeUsageItem[],
-  nextRelationship: Pick<DataRelationshipConfig, 'leftTableKey' | 'rightTableKey' | 'preAggregation'>,
+  nextRelationship: Pick<DataRelationshipConfig, 'leftTableKey' | 'rightTableKey' | 'preAggregation' | 'joinType'>,
+  capabilities: Record<string, RelationshipPreAggregationFieldCapability>,
 ): RelationshipMigrationPlanItem[] {
   const modules = new Map(payload.config.dashboardModules.map((module) => [module.moduleKey, module]));
   const leftColumns = new Set(payload.tableColumns[nextRelationship.leftTableKey] ?? []);
   const rightColumns = new Set(payload.tableColumns[nextRelationship.rightTableKey] ?? []);
   const preAggregation = nextRelationship.preAggregation?.enabled ? nextRelationship.preAggregation : null;
-  const rightGroupFields = new Set(preAggregation?.groupFields ?? []);
-  const rightMeasureFields = new Set((preAggregation?.measures ?? []).flatMap((measure) => [measure.field, measure.outputField]));
-  const rightAvailableFields = new Set([...rightGroupFields, ...rightMeasureFields]);
+  const { rightGroupFields, rightMeasureFields } = relationshipOutputs(preAggregation);
 
   return usageItems.map((usage) => {
     const issues: string[] = [];
@@ -141,31 +167,36 @@ export function buildRelationshipWidgetMigrationPlan(
       issues.push('组件关系配置不存在');
       return { ...usage, compatible: false, issues };
     }
+    if (relationship.aggregation === 'match-rate' && nextRelationship.joinType !== 'left') issues.push('匹配率只能使用左连接');
 
     const validateField = (
       item: { side: 'left' | 'right'; field: string },
       label: string,
-      rightAllowed: Set<string> = rightAvailableFields,
+      rightAllowed: Set<string> = rightGroupFields,
     ) => {
-      const columns = item.side === 'left' ? leftColumns : rightColumns;
+      const columns = item.side === 'left' ? leftColumns : preAggregation ? rightAllowed : rightColumns;
       if (!columns.has(item.field)) {
-        issues.push(`${label}“${item.field}”不在新的${item.side === 'left' ? '左表' : '右表'}中`);
-      } else if (item.side === 'right' && preAggregation && !rightAllowed.has(item.field)) {
-        issues.push(`${label}“${item.field}”未包含在新的右表预聚合输出中`);
+        issues.push(`${label}“${item.field}”不在新的${item.side === 'left' ? '左表' : preAggregation ? '右表预聚合输出' : '右表'}中`);
       }
     };
 
     (relationship.groupFields ?? []).forEach((field) => validateField(field, '维度字段'));
-    if (relationship.measure) validateField(relationship.measure, '指标字段', rightMeasureFields);
+    const measure = relationship.measure;
+    if (measure) validateField(measure, '指标字段', rightMeasureFields);
+    if (preAggregation && measure?.side === 'right' && ['sum', 'avg', 'min', 'max'].includes(relationship.aggregation)) {
+      const { measures } = preAggregation, { field } = measure;
+      const source = measures.find(m => m.outputField === field) ?? measures.find(m => m.field === field);
+      const cap = source?.aggregation === 'none' && capabilities[source.field];
+      if (cap && !cap.numeric && !['未知字段', '空字段'].includes(cap.typeLabel)
+        && payload.fieldProfiles?.[nextRelationship.rightTableKey]?.find(p => p.field === source?.field)?.nonEmptyCount !== 0)
+        issues.push(`指标字段“${field}”不支持数值计算`);
+    }
     const widgetFilters = Array.isArray(module.config.filters) ? module.config.filters : [];
     widgetFilters.forEach((filter) => {
       if (!filter || typeof filter !== 'object') return;
       const field = String((filter as { field?: unknown }).field ?? '').trim();
       if (!field) return;
-      const existsOnLeft = leftColumns.has(field);
-      const existsOnRight = rightColumns.has(field);
-      if (!existsOnLeft && !existsOnRight) issues.push(`组件筛选字段“${field}”不在新的左右表中`);
-      else if (!existsOnLeft && preAggregation && !rightAvailableFields.has(field)) issues.push(`组件筛选字段“${field}”未包含在新的右表预聚合输出中`);
+      if (!relationSide(payload, nextRelationship, { ...filter, field })) issues.push(`组件筛选字段“${field}”在新关系中不可用`);
     });
     return { ...usage, compatible: issues.length === 0, issues };
   });
@@ -173,7 +204,9 @@ export function buildRelationshipWidgetMigrationPlan(
 export function findSavedRelationshipForQuery(payload: DashboardDataPayload, relationship: DashboardWidgetRelationshipQuery): DataRelationshipConfig | undefined {
   if (!relationship.fieldMappings?.length) return undefined;
   const signature = querySignature(relationship);
-  return payload.config.relationships.find((item) => querySignature(item) === signature);
+  const matches = payload.config.relationships.filter(item => querySignature(item) === signature);
+  return relationship.relationKey ? matches.find(r => r.relationKey === relationship.relationKey)
+    : matches.length === 1 ? matches[0] : undefined;
 }
 export function buildRelationshipGraphEdges(payload: DashboardDataPayload) {
   return projectRelationshipGraphEdges(payload, createRelationshipUsageReader(payload));
@@ -207,7 +240,8 @@ function projectRelationshipGraphEdges(payload: DashboardDataPayload, readUsage:
       if (leftField && rightField) savedMappings.add(mappingKey(relationship.leftTableKey, relationship.rightTableKey, leftField, rightField));
     });
     const joinType = normalizeRelationshipJoinType(relationship.joinType);
-    const key = querySignature(relationship);
+    // Identical rules can have different names, histories and edit revisions.
+    const key = JSON.stringify([relationship.relationKey, querySignature(relationship)]);
     const validationState = getRelationshipValidationState(payload, relationship);
     edgeMap.set(key, {
       key,
@@ -239,7 +273,7 @@ function projectRelationshipGraphEdges(payload: DashboardDataPayload, readUsage:
   });
   return Array.from(edgeMap.values())
     .map((edge) => {
-      const signature = querySignature({ ...edge, relationFilters: edge.relationship?.relationFilters, preAggregation: edge.relationship?.preAggregation });
+      const signature = querySignature(edge.relationship ?? edge);
       const usedWidgets = readUsage(signature, edge.relationship?.relationKey);
       return { ...edge, usedWidgets, usedDashboardNames: relationshipUsageDashboardNames(usedWidgets) };
     })

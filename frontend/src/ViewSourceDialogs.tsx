@@ -1,14 +1,12 @@
 import Button from './Button';
 import Input from '@douyinfe/semi-ui/lib/es/input';
-import Select from '@douyinfe/semi-ui/lib/es/select';
-import { IconGridView, IconListView } from '@douyinfe/semi-icons';
 
 import { AppDialogFrame } from './AppDialogFrame';
 import { formatCompactNumber } from './dashboardModel';
 import type { buildSourceDeleteImpact } from './metadataImpact';
 import type { AnalysisViewType, NavigationModule, TableViewConfig } from './types';
 
-export type ViewDialogMode = 'create' | 'saveSource' | 'saveDrilldown' | 'rename' | 'duplicate';
+export type ViewDialogMode = 'create' | 'recover' | 'saveSource' | 'saveDrilldown' | 'rename' | 'duplicate';
 export type ViewDialogState = {
   mode: ViewDialogMode;
   name: string;
@@ -16,114 +14,16 @@ export type ViewDialogState = {
   module?: NavigationModule;
   view?: TableViewConfig;
   config?: Record<string, unknown>;
+  summary?: string;
   analysisType?: AnalysisViewType;
 };
-export type ViewDeleteDialogState = { view: TableViewConfig };
+export type ViewDeleteDialogState = { view: TableViewConfig; dirty?: boolean };
 export type SourceRenameDialogState = { module: NavigationModule; name: string };
 export type SourceDeleteDialogState = {
   module: NavigationModule;
   confirmName: string;
   impact: ReturnType<typeof buildSourceDeleteImpact>;
 };
-
-export function ViewFormDialog({
-  state,
-  busy,
-  sourceModules,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  state: ViewDialogState | null;
-  busy: boolean;
-  sourceModules: NavigationModule[];
-  onChange: (patch: Partial<Pick<ViewDialogState, 'name' | 'tagName' | 'analysisType' | 'module'>>) => void;
-  onClose: () => void;
-  onSubmit: () => void;
-}) {
-  if (!state) return null;
-  const sourceName = state.module?.name ?? state.view?.name ?? '当前数据源';
-  const actionLabel = state.mode === 'rename' ? '更新视图' : state.mode === 'duplicate' ? '复制视图' : '保存视图';
-  const title = state.mode === 'create'
-    ? '新建分析视图'
-    : state.mode === 'saveSource'
-      ? '保存为分析视图'
-      : state.mode === 'saveDrilldown'
-        ? '保存下钻视图'
-        : state.mode === 'duplicate'
-          ? '复制分析视图'
-          : '重命名分析视图';
-  const metaText = state.mode === 'saveSource'
-    ? '会保存当前数据源预览的字段、搜索和排序口径'
-    : state.mode === 'saveDrilldown'
-      ? '会保存当前下钻明细的字段、筛选、搜索和排序口径'
-      : state.mode === 'create' && state.analysisType === 'pivot'
-        ? '按行、列和值交叉汇总，计算在服务端完成'
-        : '保存字段、筛选、排序和搜索口径';
-  return (
-    <AppDialogFrame
-      ariaLabel={title}
-      eyebrow="分析视图"
-      title={title}
-      busy={busy}
-      onClose={onClose}
-      onSubmit={onSubmit}
-      actions={<><Button onClick={onClose} disabled={busy}>取消</Button><Button htmlType="submit" theme="solid" loading={busy}>{actionLabel}</Button></>}
-    >
-          {state.mode === 'create' ? (
-            <div className="app-modal-field">
-              <span>主数据源</span>
-              <Select
-                aria-label="主数据源"
-                value={state.module?.moduleKey ?? ''}
-                optionList={sourceModules.map((module) => ({ label: module.name, value: module.moduleKey }))}
-                placeholder="请选择主数据源"
-                disabled={busy}
-                zIndex={1301}
-                onSelect={(_value, option) => {
-                  const module = sourceModules.find((item) => item.moduleKey === String(option.value));
-                  if (module) onChange({ module });
-                }}
-              />
-            </div>
-          ) : (
-            <div className="app-modal-meta"><span>来源</span><strong>{sourceName}</strong><em>{metaText}</em></div>
-          )}
-          {state.mode === 'create' && (
-            <div className="view-type-picker" role="radiogroup" aria-label="分析视图类型">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={(state.analysisType ?? 'detail') === 'detail'}
-                className={(state.analysisType ?? 'detail') === 'detail' ? 'active' : ''}
-                onClick={() => onChange({ analysisType: 'detail' })}
-              >
-                <IconListView />
-                <span><strong>明细视图</strong><em>字段、筛选、排序与逐行查看</em></span>
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={state.analysisType === 'pivot'}
-                className={state.analysisType === 'pivot' ? 'active' : ''}
-                onClick={() => onChange({ analysisType: 'pivot' })}
-              >
-                <IconGridView />
-                <span><strong>透视视图</strong><em>行列交叉、多个值与总计</em></span>
-              </button>
-            </div>
-          )}
-          <label className="app-modal-field">
-            <span>视图名称</span>
-            <Input value={state.name} onChange={(value) => onChange({ name: value })} placeholder="例如：月度业务复盘" autoFocus />
-          </label>
-          <label className="app-modal-field">
-            <span>副标题</span>
-            <Input value={state.tagName} onChange={(value) => onChange({ tagName: value })} placeholder="例如：常用筛选口径" />
-          </label>
-    </AppDialogFrame>
-  );
-}
 
 export function ViewDeleteDialog({ state, busy, onClose, onConfirm }: {
   state: ViewDeleteDialogState | null;
@@ -134,7 +34,7 @@ export function ViewDeleteDialog({ state, busy, onClose, onConfirm }: {
   if (!state) return null;
   return (
     <AppDialogFrame ariaLabel="删除分析视图" eyebrow="删除视图" title={state.view.name} busy={busy} compact onClose={onClose} actions={<><Button onClick={onClose} disabled={busy}>取消</Button><Button type="danger" theme="solid" loading={busy} onClick={onConfirm}>删除视图</Button></>}>
-      <div className="app-modal-warning">这只会删除当前视图配置，不会删除源数据表和业务明细。删除后如果要恢复，需要重新创建视图。</div>
+      <div className="app-modal-warning">删除后要重新创建视图，源表和业务明细保留。{state.dirty && '当前标签页还有未保存的草稿，删除时会一并丢弃。'}</div>
     </AppDialogFrame>
   );
 }

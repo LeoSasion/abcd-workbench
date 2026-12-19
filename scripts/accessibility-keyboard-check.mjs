@@ -13,9 +13,11 @@ for (const candidate of candidates) { try { ({ chromium } = require(candidate));
 if (!chromium) throw new Error('Playwright runtime unavailable');
 
 const executablePath = process.env.UI_AUDIT_BROWSER || ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(existsSync);
-const url = process.env.UI_AUDIT_URL || process.argv[2] || 'http://localhost:8765/';
+import { fixtureUrl } from './lib/fixture_url.mjs';
+const url = fixtureUrl();
 const browser = await chromium.launch({ headless: true, executablePath });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+await page.route('**/*', route => route.request().url().startsWith(url) ? route.continue() : route.abort());
 const consoleIssues = [];
 page.on('console', (message) => {
   if (!['warning', 'error'].includes(message.type())) return;
@@ -164,14 +166,22 @@ try {
   const portraitScaled = await readLayoutSignature();
   check('viewport-portrait-layout-frozen', JSON.stringify(portraitScaled) === JSON.stringify(portraitReference), JSON.stringify({ reference: portraitReference, scaled: portraitScaled }));
 
+  // A scaled canvas can look correct at boot, then drift when navigation moves focus.
+  await page.locator('.left-rail .rail-button[title="仪表盘"]').click();
+  await page.locator('.canvas-frame, .workspace-empty').first().waitFor();
+  const focused = await readViewportContract();
+  check('viewport-pinned-after-navigation', focused.canvas && Math.abs(focused.canvas.left) <= 1
+    && Math.abs(focused.canvas.top) <= 1 && Math.abs(focused.canvas.bottom - focused.viewportHeight) <= 1.5,
+    JSON.stringify(focused));
   await page.setViewportSize({ width: 688, height: 1032 });
   await settleLayout();
   await page.locator('.left-rail .rail-button[title="数据源"]').click();
   await page.locator('.source-workspace').waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator('.source-workspace .asset-origin-badge').first().waitFor({ state: 'visible', timeout: 5000 });
   const portraitSourceHeader = await page.evaluate(() => {
     const topbar = document.querySelector('.bi-topbar');
     const header = document.querySelector('.source-page-header');
-    const badge = document.querySelector('.source-context-strip .asset-origin-badge');
+    const badge = document.querySelector('.source-workspace .asset-origin-badge');
     if (!(topbar instanceof HTMLElement) || !(header instanceof HTMLElement) || !(badge instanceof HTMLElement)) return null;
     const topbarRect = topbar.getBoundingClientRect();
     const headerRect = header.getBoundingClientRect();
@@ -448,10 +458,17 @@ try {
   await page.setViewportSize({ width: 2200, height: 900 });
   await settleLayout();
   const wideTopbar = page.locator('.bi-topbar');
-  for (const label of ['设置', 'AI 助手', '口径管理', '系统体检', '达人ID管理', '配置代码']) {
-    check(`wide-topbar-${label}`, await wideTopbar.getByRole('button', { name: label, exact: true }).count() === 1);
+  for (const label of ['AI 助手', '口径管理']) {
+    check(`wide-topbar-${label}`, await wideTopbar.getByRole('button', { name: label, exact: true }).isVisible());
   }
-  check('wide-topbar-more-hidden', await page.locator('summary[aria-label="打开更多工具"]:visible').count() === 0);
+  const wideMore = wideTopbar.locator('summary[aria-label="打开更多工具"]');
+  check('wide-topbar-more-visible', await wideMore.isVisible());
+  await wideMore.press('Enter');
+  for (const label of ['设置', '系统体检', '达人ID管理', '配置代码']) {
+    check(`wide-topbar-${label}`, await wideTopbar.getByRole('button', { name: label, exact: true }).isVisible());
+  }
+  await wideMore.press('Escape');
+  await wideTopbar.locator('details[open]').waitFor({ state: 'hidden' });
 
   await page.setViewportSize({ width: 520, height: 900 });
   await settleLayout();
@@ -556,6 +573,7 @@ try {
 
   await page.setViewportSize({ width: 2200, height: 900 });
   await settleLayout();
+  await wideMore.press('Enter');
   const talent = page.getByRole('button', { name: '达人ID管理', exact: true });
   await talent.focus();
   await talent.press('Enter');
@@ -593,7 +611,9 @@ try {
   await page.keyboard.press('Escape');
   await talentDialog.waitFor({ state: 'hidden', timeout: 5000 });
   check('nested-parent-close-escape', !(await talentDialog.isVisible()));
-  check('nested-parent-focus-return', await talent.evaluate((node) => document.activeElement === node));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  check('nested-parent-focus-return', await wideMore.evaluate(node => document.activeElement === node),
+    await page.evaluate(() => document.activeElement?.getAttribute('aria-label') || document.activeElement?.tagName || ''));
 
   await page.setViewportSize({ width: 400, height: 600 });
   await settleLayout();

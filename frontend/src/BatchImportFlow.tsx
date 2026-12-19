@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Button from './Button';
+import GroupedImportPanel from './GroupedImportPanel';
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
 import { IconAlertTriangle, IconFile, IconTickCircle, IconUpload } from '@douyinfe/semi-icons';
 
@@ -38,13 +39,8 @@ function formatElapsed(elapsedMs: number): string {
 }
 
 export function BatchImportFlow({
-  existingTableCount,
-  displayedScope,
-  onActivated,
-  onExit,
-  onActivityChange,
-  onRefreshDashboardData,
-  initialSelection = null,
+  existingTableCount, displayedScope, onActivated, onExit, onActivityChange,
+  onRefreshDashboardData, renderAnalysis, initialSelection = null,
 }: {
   existingTableCount: number;
   displayedScope?: WorkspaceRequestScope;
@@ -52,14 +48,17 @@ export function BatchImportFlow({
   onExit: () => void;
   onActivityChange: (blocked: boolean) => void;
   onRefreshDashboardData: (scope: WorkspaceRequestScope) => Promise<void>;
+  renderAnalysis: (tableKeys: string[]) => React.ReactNode;
   initialSelection?: BatchFolderSelection | null;
 }) {
+  const [grouped, setGrouped] = useState(false);
+  const [groupLocked, setGroupLocked] = useState(false);
   const [warningOpen, setWarningOpen] = useState(true);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const task = useBatchImportTask(displayedScope);
+  const task = useBatchImportTask(displayedScope, groupLocked);
   const busy = task.phase === 'running';
   const hasStarted = task.startedAt > 0;
-  const totalBytes = useMemo(() => task.items.reduce((total, item) => total + item.file.size, 0), [task.items]);
+  const totalBytes = useMemo(() => (initialSelection?.importFiles ?? task.items.map(item => item.file)).reduce((sum, f) => sum + f.size, 0), [initialSelection, task.items]);
   const completedFiles = task.items.filter((item) => item.status === 'succeeded').length;
   const importedRows = task.groups.reduce((total, group) => total + group.importedRows, 0);
   const workspaceEligible = existingTableCount === 0 || hasStarted;
@@ -68,13 +67,13 @@ export function BatchImportFlow({
     return () => onActivityChange(false);
   }, [onActivityChange, task.exitBlocked]);
   const requestExit = async () => {
-    if (task.exitBlocked) {
-      Toast.warning('批量导入仍在处理或结果尚未确认；请先停止并完成核对。');
+    if (!task.canRelease) return;
+    if (!(await task.release())) {
+      Toast.error('预留释放未确认，请重试。');
       return;
     }
-    if (!(await task.release())) {
-      Toast.error('批量导入预留或文件夹副本尚未安全释放，请重试后再退出。');
-      return;
+    if (completedFiles && task.phase !== 'succeeded' && task.requestScope && task.canPublish()) {
+      try { await onRefreshDashboardData(task.requestScope); } catch { if (task.canPublish()) Toast.warning('请刷新核对已导入的文件。'); }
     }
     onExit();
   };
@@ -83,36 +82,24 @@ export function BatchImportFlow({
     else void requestExit();
   };
 
-  const handleFileSelection = (files: File[]) => {
-    if (files.length < 2) {
-      Toast.warning('批量导入请至少选择 2 个文件；单个文件请使用左侧普通上传。');
-      return;
-    }
-    task.replaceFiles(files, displayedScope);
+  const handleFileSelection = (files: File[], copyToProject = false) => {
+    if (existingTableCount > 0) return Toast.error('请在空白工作区批量导入。');
+    if (!initialSelection && files.length < 2) return Toast.warning('请至少选择 2 个文件，或改用单文件上传。');
+    setGrouped(!copyToProject && files.length >= 2 && files.length <= 200);
+    if (initialSelection) {
+      const { requestScope, rootName, allFiles } = initialSelection;
+      task.replaceFiles(files, requestScope, { rootName, allFiles, copyToProject });
+    } else task.replaceFiles(files, displayedScope);
     setWarningOpen(false);
     onActivated();
   };
 
   const confirmFolderSelection = (copyToProject: boolean) => {
-    if (!initialSelection) return;
-    if (existingTableCount > 0) {
-      Toast.error('当前工作区已有数据源；文件夹首次导入只能在空白新工作区执行。');
-      return;
-    }
-    task.replaceFiles(initialSelection.importFiles, initialSelection.requestScope, {
-      rootName: initialSelection.rootName,
-      allFiles: initialSelection.allFiles,
-      copyToProject,
-    });
-    setWarningOpen(false);
-    onActivated();
+    if (initialSelection) handleFileSelection(initialSelection.importFiles, copyToProject);
   };
 
   const runBatch = async () => {
-    if (!workspaceEligible) {
-      Toast.error('当前工作区已有数据源；批量首次导入只能在空白新工作区执行。');
-      return;
-    }
+    if (!workspaceEligible) return;
     const result = await task.run();
     if (!result?.canPublish()) return;
     try {
@@ -121,7 +108,7 @@ export function BatchImportFlow({
         Toast.success(`批量导入完成：${task.items.length} 个文件已归并为 ${result.groups.length} 个数据源。`);
       }
     } catch {
-      if (result.canPublish()) Toast.warning('批量数据已经导入，但界面刷新未完成；请手动刷新，勿重复导入。');
+      if (result.canPublish()) Toast.warning('已导入，请刷新页面，勿重复导入。');
     }
   };
 
@@ -137,7 +124,7 @@ export function BatchImportFlow({
           actions={(
             <>
               <Button onClick={closeWarning}>取消</Button>
-              {initialSelection ? <>
+              {initialSelection && (
                 <Button
                   theme="solid"
                   type="primary"
@@ -146,26 +133,16 @@ export function BatchImportFlow({
                 >
                   仅链接，文件夹在原路径
                 </Button>
-                <Button
-                  theme="solid"
-                  type="danger"
-                  icon={<IconUpload aria-hidden="true" />}
-                  disabled={existingTableCount > 0}
-                  onClick={() => confirmFolderSelection(true)}
-                >
-                  导入文件夹副本到项目
-                </Button>
-              </> : (
-                <Button
-                  theme="solid"
-                  type="danger"
-                  icon={<IconUpload aria-hidden="true" />}
-                  disabled={existingTableCount > 0}
-                  onClick={() => inputRef.current?.click()}
-                >
-                  确认规则并选择文件
-                </Button>
               )}
+              <Button
+                theme="solid"
+                type="danger"
+                icon={<IconUpload aria-hidden="true" />}
+                disabled={existingTableCount > 0}
+                onClick={() => initialSelection ? confirmFolderSelection(true) : inputRef.current?.click()}
+              >
+                {initialSelection ? '导入文件夹副本到项目' : '确认规则并选择文件'}
+              </Button>
             </>
           )}
         >
@@ -174,20 +151,18 @@ export function BatchImportFlow({
             <div>
               <strong>仅适用于新工作区首次批量导入</strong>
               {initialSelection && (
-                <p>已选择“{initialSelection.rootName}”：共 {initialSelection.allFiles.length} 个文件，其中 {initialSelection.importFiles.length} 个 CSV/Excel 工作簿可导入，合计 {formatCompactNumber(totalBytes)} 字节数据文件。</p>
+                <p>“{initialSelection.rootName}”共 {initialSelection.allFiles.length} 个文件，可导入 {initialSelection.importFiles.length} 个 CSV/Excel 文件，共 {formatCompactNumber(totalBytes)} 字节。</p>
               )}
-              <p>表头匹配的同格式月表会按文件夹顺序直接连续导入；不比较记录交集、不去重、不覆盖。</p>
-              <p>表头不同的文件不会混合，只合并同类表；每一种不同表头会新建为一个独立数据源。</p>
-              <p>系统会忽略字段顺序，仅按完整字段集合判断是否同类。每个文件只上传、解析一次。</p>
+              <p>按完整字段集合分组，忽略字段顺序。每组建一张表，按文件夹顺序连续追加，不查重、不覆盖。</p>
               {initialSelection && (
-                <p>选择“导入文件夹副本到项目”会额外占用约 {formatCompactNumber(initialSelection.allFiles.reduce((total, file) => total + file.size, 0))} 字节项目磁盘空间，并原样保留所选文件夹的文件层级；副本不会进入 Git，也不会作为第二份数据再次解析。</p>
+                <p>副本另占 {formatCompactNumber(initialSelection.allFiles.reduce((total, file) => total + file.size, 0))} 字节，保留目录结构，不进 Git，不重复导入。</p>
               )}
-              <p>批量处理为连续任务；如果中途失败，已经完成的数据源仍会保留，请先到任务中心核对，再使用原批次重试。</p>
+              <p>整批导入先核对分组，失败整批回滚。保存副本或超过 200 个文件时逐个导入，失败时保留已完成的数据源。</p>
             </div>
           </div>
           {existingTableCount > 0 && (
             <div className="batch-import-ineligible" role="status">
-              当前工作区已有 {existingTableCount} 个数据源。请先新建空白工作区，再使用批量首次导入。
+              已有 {existingTableCount} 个数据源，请新建空白工作区。
             </div>
           )}
           {!initialSelection && (
@@ -208,7 +183,9 @@ export function BatchImportFlow({
         </AppDialogFrame>
       )}
 
-      {!warningOpen && (
+      {!warningOpen && grouped && <GroupedImportPanel task={task} exit={onExit} block={setGroupLocked}
+        analysis={renderAnalysis} refresh={onRefreshDashboardData} serial={() => setGrouped(false)} />}
+      {!warningOpen && !grouped && (
         <section className="batch-import-flow" aria-label="批量首次导入">
           <header className="batch-import-head">
             <div>
@@ -216,10 +193,9 @@ export function BatchImportFlow({
               <strong>{task.items.length} 个文件 · {formatCompactNumber(totalBytes)} 字节</strong>
             </div>
             <div className="batch-import-head-actions">
-              {!hasStarted && initialSelection && <Button disabled={busy} onClick={() => void requestExit()}>重新选择文件夹</Button>}
-              {!hasStarted && !initialSelection && <Button disabled={busy} onClick={() => setWarningOpen(true)}>重新选择</Button>}
-              {!hasStarted && initialSelection && <Button disabled={busy} onClick={() => setWarningOpen(true)}>更改副本选项</Button>}
-              <Button disabled={task.exitBlocked} onClick={() => void requestExit()}>返回单文件</Button>
+              {!hasStarted && initialSelection && <Button disabled={busy} onClick={requestExit}>重新选择文件夹</Button>}
+              {!hasStarted && <Button disabled={busy} onClick={() => setWarningOpen(true)}>{initialSelection ? '更改副本选项' : '重新选择'}</Button>}
+              <Button disabled={!task.canRelease} onClick={requestExit}>{task.exitBlocked ? '释放预留并返回' : '返回单文件'}</Button>
             </div>
           </header>
 
@@ -229,7 +205,7 @@ export function BatchImportFlow({
           </div>
           {!workspaceEligible && (
             <div className="batch-import-ineligible" role="status">
-              当前工作区已不再是空白工作区，本批次不能开始。
+              工作区已有数据源，无法开始导入。
             </div>
           )}
           <ImportTaskError message={task.error} uncertain={task.phase === 'outcome-unknown'} />
@@ -251,6 +227,7 @@ export function BatchImportFlow({
             </div>
           )}
 
+          {task.phase === 'succeeded' && task.canPublish() && renderAnalysis(task.groups.map((group) => group.tableKey))}
           <div className="batch-import-file-list">
             {task.items.map((item, index) => (
               <article key={item.id} className={`batch-import-file ${item.status}`}>
@@ -290,16 +267,16 @@ export function BatchImportFlow({
 
           <footer className="batch-import-actions">
             {busy ? (
-              <Button type="danger" onClick={() => void task.cancel()}>停止后续导入</Button>
-            ) : task.phase !== 'succeeded' ? (
+              <Button type="danger" onClick={task.cancel}>停止后续导入</Button>
+            ) : task.phase === 'ready' || task.phase === 'outcome-unknown' ? (
               <Button
                 theme="solid"
                 type="primary"
                 icon={<IconUpload aria-hidden="true" />}
                 disabled={task.items.length < (initialSelection ? 1 : 2) || !workspaceEligible}
-                onClick={() => void runBatch()}
+                onClick={runBatch}
               >
-                {hasStarted ? '使用原批次继续核对并重试' : '开始批量导入'}
+                {task.completing ? '核对完成回执' : hasStarted ? '使用原批次继续核对并重试' : '开始批量导入'}
               </Button>
             ) : null}
           </footer>

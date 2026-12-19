@@ -57,6 +57,8 @@ python bi_cli.py --workspace <workspace-key> --json remove-widget <widget-id> --
 
 ## 筛选规则
 
+网页保存的[滚动日期](../../product/scope.md#经营看板和日常复盘)在 `list-filters` 中带有 `rollingDays`，`value` 显示当前有效日期。复制看板和单独启停规则会保留滚动设置。显式修改筛选值会改为固定区间。更换来源、字段或运算符时需一并指定新值。
+
 ```powershell
 python bi_cli.py --workspace <workspace-key> --json list-filters --dashboard <dashboard-key>
 python bi_cli.py --workspace <workspace-key> --json add-filter --dashboard <dashboard-key> --table <table-key> --field <field> --operator equals --value <value>

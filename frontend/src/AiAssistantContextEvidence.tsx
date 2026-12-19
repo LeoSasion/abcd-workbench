@@ -57,7 +57,8 @@ export default function AiAssistantContextEvidence({ result }: { result: AgentAs
   };
   const requestedChartType = String(chartAction?.requestedType ?? '');
   const effectiveChartType = String(chartAction?.effectiveType ?? '');
-  if (!webAgentContextReceipt && !knowledgeReferences.length && !effectiveChartType && !fallbackReasons.length) return null;
+  const cost = result.efficiency;
+  if (!cost && !webAgentContextReceipt && !knowledgeReferences.length && !effectiveChartType && !fallbackReasons.length) return null;
   return (
     <section
       className="status-section agent-context-evidence"
@@ -75,6 +76,17 @@ export default function AiAssistantContextEvidence({ result }: { result: AgentAs
       </div>
       {webAgentContextEvidence && <p>上下文回执记录：{webAgentContextEvidence}</p>}
       {knowledgeReferences.length > 0 && <p>业务知识：{knowledgeReferences.map((item) => item.name).join('、')}</p>}
+      {cost && Array.isArray(cost.calls) && <details>
+        <summary>本次规划用时 {cost.elapsedMs} 毫秒 · {cost.calls.length ? '模型调用 ' + cost.calls.length + ' 次' : '本地处理'}</summary>
+        <p>检查 {cost.profileColumns} 列取值，其中 {cost.groupedColumns} 列做了全列分组。耗时不含排队和后续操作。</p>
+        {cost.calls.map((call, i) => <p key={i}>
+          {{ brief: '简要规划', match: '匹配对象', plan: '分析规划' }[call.stage]}
+          {call.ok ? '' : '（未取得有效结果）'} · {call.ms} 毫秒 · 输入 {call.inputChars} 字符 ·
+          {call.inputTokens == null || call.outputTokens == null ? ' 未返回完整用量' :
+            ' 输入 ' + call.inputTokens + ' / 输出 ' + call.outputTokens + ' Token'}
+          {call.cacheHits != null && ' · 缓存命中 ' + call.cacheHits + ' Token'}
+        </p>)}
+      </details>}
       {effectiveChartType && (
         <p>
           图表能力：{requestedChartType && requestedChartType !== effectiveChartType

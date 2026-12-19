@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import uuid
 from datetime import datetime
 from functools import cached_property
 from typing import Any, Literal, Mapping
@@ -21,6 +22,8 @@ from stored_json import (
     decode_nonnull_json_or_default,
 )
 from sqlite_helpers import quote_identifier, table_count, table_exists
+from field_equivalence_store import source_changed as equivalence_source_changed
+from trade_history_store import source_deleted as delete_trade_evidence
 from workspace_database import database_table_info
 from workspace_schema import (
     CALCULATED_FIELD_TABLE,
@@ -191,6 +194,7 @@ def delete_table_source(
         (module_key, "table"),
     )
     prune_stale_ai_metadata(connection)
+    invalidate_deleted_source_evidence(connection, table_key)
 
 
 def read_source_delete_audit_replay(
@@ -241,6 +245,12 @@ def read_source_delete_audit_replay(
         "recoverySnapshotKey": str(details.get("recoverySnapshotKey") or ""),
         "recoverySnapshotDigest": str(details.get("recoverySnapshotDigest") or ""),
     }
+
+
+def invalidate_deleted_source_evidence(connection: sqlite3.Connection, table_key: str) -> None:
+    """Run in the deletion transaction before the source key can be reused."""
+    equivalence_source_changed(connection, {"tableKey": table_key, "action": "delete", "jobKey": uuid.uuid4().hex})
+    delete_trade_evidence(connection, table_key)
 
 
 def _source_module(connection: sqlite3.Connection, module_ref: str) -> dict[str, Any]:
@@ -580,6 +590,7 @@ def cleanup_source(
         ):
             if table_exists(connection, table_name):
                 connection.execute(f"DELETE FROM {quote_identifier(table_name)} WHERE {where_sql}", params)
+        invalidate_deleted_source_evidence(connection, table_key)
         connection.execute(f"DROP TABLE IF EXISTS {quote_identifier(table_key)}")
         connection.execute(
             f'DELETE FROM {quote_identifier(NAV_TABLE)} WHERE "模块键" = ? AND "模块类型" = ?',

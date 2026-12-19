@@ -9,6 +9,8 @@ import {
 } from './fieldSemantics';
 import {
   buildRelationshipWidgetMigrationPlan,
+  confirmedRelationshipWidgets,
+  querySignature,
   findSavedRelationshipForQuery,
   getRelationshipValidationState,
   relationshipDefinitionSignature,
@@ -16,12 +18,14 @@ import {
   type RelationshipGraphEdge,
   type RelationshipUsageReader,
 } from './metadataImpact';
+import { enrichmentSubject } from './relationshipModel';
 import { previewRelationship, queryRelationship } from './relationshipApi';
 import { createRelationshipValidation, getRelationshipValidationIssues } from './relationshipValidation';
 import type {
   DashboardDataPayload,
   DashboardWidget,
   DataRelationshipConfig,
+  RelationshipSaveDraft,
   DataRelationshipFieldMapping,
   DataRelationshipFilterRule,
   DataRelationshipJoinType,
@@ -34,24 +38,13 @@ import { useMetadataActionChannel } from './useMetadataActionChannel';
 import { getPayloadRequestScope } from './workspaceClient';
 import type { ScopedRequestOptions } from './types';
 
-export type RelationshipSaveDraft = {
-  relationKey?: string;
-  name: string;
-  leftTableKey: string;
-  rightTableKey: string;
-  fieldMappings: DataRelationshipFieldMapping[];
-  relationFilters: DataRelationshipFilterRule[];
-  preAggregation?: DataRelationshipConfig['preAggregation'];
-  validation?: DataRelationshipConfig['validation'];
-  talentSync?: DataRelationshipConfig['talentSync'];
-  joinType: DataRelationshipJoinType;
-  enabled: boolean;
-  force?: boolean;
-  migrateWidgets?: boolean;
-};
-
+export type FieldPair = DataRelationshipFieldMapping & { leftTableKey: string; rightTableKey: string };
 type DraftState = {
+  pendingPair?: FieldPair;
+  autoMapping?: boolean;
+  selectedMapping?: number;
   editingKey: string;
+  baseRevision?: string;
   name: string;
   leftTableKey: string;
   rightTableKey: string;
@@ -83,16 +76,13 @@ function normalizePreAggregationMeasureForField(
     : { ...measure, aggregation: 'none' };
 }
 
-function createEmptyDraft(payload: DashboardDataPayload): DraftState {
-  const tables = payload.config.navigation.filter(isWorkspaceTableModule);
-  const leftTableKey = tables[0]?.tableKey ?? '';
-  const rightTableKey = (tables[1] ?? tables[0])?.tableKey ?? '';
+function createEmptyDraft(): DraftState {
   return {
     editingKey: '',
     name: '',
-    leftTableKey,
-    rightTableKey,
-    fieldMappings: [preferredRelationshipMapping(payload, leftTableKey, rightTableKey)],
+    leftTableKey: '',
+    rightTableKey: '',
+    fieldMappings: [{ leftField: '', rightField: '' }],
     relationFilters: [],
     preAggregationEnabled: false,
     preAggregationMeasures: [],
@@ -135,7 +125,7 @@ export function useRelationshipWorkbenchController({
   openEditor: () => void;
 }) {
   const tableModules = payload.config.navigation.filter(isWorkspaceTableModule);
-  const [draft, setDraft] = useState<DraftState>(() => createEmptyDraft(payload));
+  const [draft, setDraft] = useState<DraftState>(createEmptyDraft);
   const [analysis, setAnalysis] = useState<AnalysisState>({
     dimensionSide: 'right',
     dimensionField: '',
@@ -173,7 +163,7 @@ export function useRelationshipWorkbenchController({
   const previewValidationIssues = preview ? getRelationshipValidationIssues(preview.metrics) : [];
   const previewValidationPassed = Boolean(preview && !previewValidationIssues.length);
   const hasRelationshipDraft = Boolean(
-    draft.leftTableKey && draft.rightTableKey && draft.fieldMappings.length
+    draft.leftTableKey && draft.rightTableKey && draft.leftTableKey !== draft.rightTableKey && draft.fieldMappings.length
     && validFieldMappings.length === draft.fieldMappings.length,
   );
   const hasActiveRelationshipDraft = hasRelationshipDraft;
@@ -187,32 +177,19 @@ export function useRelationshipWorkbenchController({
       draftPreAggregation,
     )
     : '';
-  const savedMatch = hasActiveRelationshipDraft
-    ? payload.config.relationships.find((relationship) => relationship.fieldMappings?.length
-      && relationshipDefinitionSignature(
-        relationship.leftTableKey,
-        relationship.rightTableKey,
-        relationship.fieldMappings,
-        relationship.joinType,
-        relationship.relationFilters,
-        relationship.preAggregation,
-      ) === draftSignature)
-    : undefined;
-  const draftUsageItems = hasActiveRelationshipDraft ? readUsage(relationshipDefinitionSignature(
-    draft.leftTableKey,
-    draft.rightTableKey,
-    validFieldMappings,
-    draft.joinType,
-    savedMatch?.relationFilters,
-    savedMatch?.preAggregation,
-  ), savedMatch?.relationKey) : [];
+  const matches = hasActiveRelationshipDraft ? payload.config.relationships.filter(
+    r => r.fieldMappings?.length && querySignature(r) === draftSignature,
+  ) : [];
+  const savedMatch = matches.find(r => r.relationKey === draft.editingKey) ?? matches[0];
+  const draftUsageItems = hasActiveRelationshipDraft ? readUsage(draftSignature, savedMatch?.relationKey) : [];
   const originalEditingEdge = draft.editingKey
     ? relationshipGraphEdges.find((edge) => edge.relationship?.relationKey === draft.editingKey)
     : undefined;
   const originalEditingUsageItems = originalEditingEdge?.usedWidgets ?? [];
   const originalEditingUsageNames = relationshipUsageDashboardNames(originalEditingUsageItems);
   const relationshipSignatureChanged = Boolean(
-    draft.editingKey && originalEditingEdge && hasActiveRelationshipDraft && originalEditingEdge.key !== draftSignature,
+    draft.editingKey && originalEditingEdge?.relationship && hasActiveRelationshipDraft
+    && querySignature(originalEditingEdge.relationship) !== draftSignature,
   );
   const preservedRelationship = draft.editingKey
     ? (!relationshipSignatureChanged ? originalEditingEdge?.relationship : undefined)
@@ -228,7 +205,9 @@ export function useRelationshipWorkbenchController({
       leftTableKey: draft.leftTableKey,
       rightTableKey: draft.rightTableKey,
       preAggregation: draftPreAggregation,
+      joinType: draft.joinType,
     },
+    rightPreAggregationFieldCapabilities,
   ) : [];
   const relationshipMigrationCompatible = relationshipMigrationItems.length > 0
     && relationshipMigrationItems.every((item) => item.compatible);
@@ -259,37 +238,32 @@ export function useRelationshipWorkbenchController({
     setAnalysisResult(null);
   };
   useEffect(() => {
-    if (!draft.fieldMappings.length || !draft.fieldMappings[0]?.leftField || !draft.fieldMappings[0]?.rightField) {
-      patchDraft({ fieldMappings: [preferredRelationshipMapping(payload, draft.leftTableKey, draft.rightTableKey)] }, false);
-    }
-  }, [leftColumns, rightColumns, draft.fieldMappings]);
-  useEffect(() => {
     relationshipRequest.cancel();
     setPreview(null);
     setAnalysisResult(null);
   }, [draft.leftTableKey, draft.rightTableKey, draft.fieldMappings, draft.relationFilters, draft.preAggregationEnabled, draft.preAggregationMeasures, draft.joinType, relationshipRequest.cancel]);
   useEffect(() => {
-    if (!analysis.dimensionField || !dimensionColumns.includes(analysis.dimensionField)) {
+    if (!dimensionColumns.includes(analysis.dimensionField) && analysis.dimensionField !== (dimensionColumns[0] ?? '')) {
       setAnalysis((current) => ({ ...current, dimensionField: dimensionColumns[0] ?? '' }));
     }
   }, [analysis.dimensionSide, analysis.dimensionField, dimensionColumns]);
   useEffect(() => {
-    if (analysis.aggregation !== 'count' && (!analysis.measureField || !measureColumns.includes(analysis.measureField))) {
+    if (analysis.aggregation !== 'count' && !measureColumns.includes(analysis.measureField) && analysis.measureField !== (measureColumns[0] ?? '')) {
       setAnalysis((current) => ({ ...current, measureField: measureColumns[0] ?? '' }));
     }
   }, [analysis.measureSide, analysis.aggregation, analysis.measureField, measureColumns]);
   useEffect(() => { relationshipRequest.cancel(); setAnalysisResult(null);
   }, [analysis.dimensionSide, analysis.dimensionField, analysis.measureSide, analysis.measureField, analysis.aggregation, relationshipRequest.cancel]);
   useEffect(() => {
-    relationshipRequest.cancel(); setDraft(createEmptyDraft(payload));
+    relationshipRequest.cancel(); setDraft(createEmptyDraft());
     setAnalysis({ dimensionSide: 'right', dimensionField: '', measureSide: 'left', measureField: '', aggregation: 'sum' });
     setPreview(null); setAnalysisResult(null);
   }, [workspaceScopeKey, relationshipRequest.cancel]);
   function updateFieldMapping(index: number, patch: Partial<DataRelationshipFieldMapping>) {
-    patchDraft({ fieldMappings: draft.fieldMappings.map((mapping, itemIndex) => itemIndex === index ? { ...mapping, ...patch } : mapping) });
+    patchDraft({ autoMapping: false, fieldMappings: draft.fieldMappings.map((mapping, itemIndex) => itemIndex === index ? { ...mapping, ...patch } : mapping) });
   }
-  function addFieldMapping() {
-    patchDraft({ fieldMappings: [...draft.fieldMappings, { leftField: leftColumns[0] ?? '', rightField: rightColumns[0] ?? '' }] });
+  function addFieldMapping(field?: string) {
+    patchDraft({ autoMapping: false, fieldMappings: [...draft.fieldMappings, { leftField: field ?? leftColumns[0] ?? '', rightField: field ?? rightColumns[0] ?? '' }] });
   }
   function removeFieldMapping(index: number) {
     patchDraft({ fieldMappings: draft.fieldMappings.filter((_, itemIndex) => itemIndex !== index) });
@@ -302,15 +276,10 @@ export function useRelationshipWorkbenchController({
   }
   function addPreAggregationMeasure() {
     const mapped = new Set(draft.fieldMappings.map((mapping) => mapping.rightField));
-    const availableFields = rightColumns.filter((column) => !mapped.has(column));
-    const field = inferMeasureColumns(rightRows, rightColumns).find((column) => (
-      !mapped.has(column) && rightPreAggregationFieldCapabilities[column]?.numeric
-    ))
-      ?? availableFields.find((column) => rightPreAggregationFieldCapabilities[column]?.numeric)
-      ?? availableFields[0]
-      ?? '';
-    const aggregation = rightPreAggregationFieldCapabilities[field]?.numeric ? 'sum' : 'none';
-    patchDraft({ preAggregationMeasures: [...draft.preAggregationMeasures, { field, aggregation, outputField: field }] });
+    const used = new Set(draft.preAggregationMeasures.map((measure) => measure.field));
+    const field = rightColumns.find((column) => !mapped.has(column) && !used.has(column)) ?? '';
+    if (field) patchDraft({ preAggregationMeasures: [...draft.preAggregationMeasures, { field, aggregation: 'none', outputField: field }] });
+
   }
   function updatePreAggregationMeasure(index: number, patch: Partial<DataRelationshipPreAggregationMeasure>) {
     patchDraft({
@@ -320,13 +289,14 @@ export function useRelationshipWorkbenchController({
     });
   }
   function resetDraft() {
-    setDraft(createEmptyDraft(payload));
+    setDraft(createEmptyDraft());
     setPreview(null);
     setAnalysisResult(null);
   }
   function editRelationship(relationship: DataRelationshipConfig, shouldOpen = true) {
     loadDraft({
       editingKey: relationship.relationKey,
+      baseRevision: relationship.relationshipRevision,
       name: relationship.name,
       leftTableKey: relationship.leftTableKey,
       rightTableKey: relationship.rightTableKey,
@@ -341,7 +311,8 @@ export function useRelationshipWorkbenchController({
   function loadRelationshipEdge(edge: RelationshipGraphEdge) {
     loadDraft({
       editingKey: edge.relationship?.relationKey ?? '',
-      name: edge.relationship?.name ?? `${tableName(edge.leftTableKey)}-${tableName(edge.rightTableKey)}关系`,
+      baseRevision: edge.relationship?.relationshipRevision,
+      name: edge.relationship?.name ?? '',
       leftTableKey: edge.leftTableKey,
       rightTableKey: edge.rightTableKey,
       fieldMappings: edge.fieldMappings.map((mapping) => ({ ...mapping })),
@@ -351,26 +322,53 @@ export function useRelationshipWorkbenchController({
       joinType: edge.joinType,
       enabled: edge.relationship?.enabled ?? true,
     });
-    Toast.info(edge.saved ? '已载入关系编辑弹窗' : '已载入候选关系，请先预览后保存');
+    if (!edge.saved) Toast.info('已载入候选关系，请先预览后保存');
   }
-  function createRelationshipDraftFromCanvas(connection: { leftTableKey: string; leftField: string; rightTableKey: string; rightField: string }) {
-    loadDraft({
-      ...createEmptyDraft(payload),
-      name: `${tableName(connection.leftTableKey)}-${tableName(connection.rightTableKey)}关系`,
-      leftTableKey: connection.leftTableKey,
-      rightTableKey: connection.rightTableKey,
-      fieldMappings: [{ leftField: connection.leftField, rightField: connection.rightField }],
-    });
-    Toast.info('已从建模画布生成关系草案，请预览后保存');
+  function createRelationshipDraftFromCanvas(pair: FieldPair, fresh = false) {
+    if (fresh) {
+      loadDraft({ ...createEmptyDraft(), pendingPair: pair });
+      return;
+    }
+    const tables = [pair.leftTableKey, pair.rightTableKey];
+    if ([draft.leftTableKey, draft.rightTableKey].some((key) => key && !tables.includes(key))) {
+      Toast.warning('请先完成当前草案再连接其他表');
+      openEditor();
+      return;
+    }
+    if (!draft.leftTableKey && !draft.rightTableKey) {
+      patchDraft({ pendingPair: pair });
+    } else {
+      const target = draft.leftTableKey || tables.find((key) => key !== draft.rightTableKey)!;
+      const reverse = target !== pair.leftTableKey;
+      const mapping = { leftField: reverse ? pair.rightField : pair.leftField, rightField: reverse ? pair.leftField : pair.rightField };
+      const mappings = draft.autoMapping ? [] : draft.fieldMappings.filter((item) => item.leftField && item.rightField);
+      const index = mappings.findIndex((item) => item.leftField === mapping.leftField && item.rightField === mapping.rightField);
+      patchDraft({ autoMapping: false, leftTableKey: target, rightTableKey: tables.find((key) => key !== target)!, fieldMappings: index < 0 ? [...mappings, mapping] : mappings, selectedMapping: index < 0 ? mappings.length : index });
+    }
+    openEditor();
+  }
+  function chooseTable(side: 'left' | 'right', key: string) {
+    const pair = draft.pendingPair;
+    if (pair && key) {
+      const reverse = side === 'left' ? key === pair.rightTableKey : key === pair.leftTableKey;
+      patchDraft({ leftTableKey: reverse ? pair.rightTableKey : pair.leftTableKey, rightTableKey: reverse ? pair.leftTableKey : pair.rightTableKey,
+        fieldMappings: [{ leftField: reverse ? pair.rightField : pair.leftField, rightField: reverse ? pair.leftField : pair.rightField }], pendingPair: undefined, selectedMapping: 0 });
+      return;
+    }
+    const leftTableKey = side === 'left' ? key : draft.leftTableKey;
+    const rightTableKey = side === 'right' ? key : draft.rightTableKey;
+    patchDraft({ autoMapping: true, leftTableKey, rightTableKey, fieldMappings: [preferredRelationshipMapping(payload, leftTableKey, rightTableKey)],
+      ...(side === 'right' ? { relationFilters: [], preAggregationMeasures: [] } : {}) });
   }
   function buildRelationshipDraft(): Omit<RelationshipSaveDraft, 'validation'> | null {
     if (!hasRelationshipDraft) {
-      Toast.warning('请完整选择左右数据源和关联字段');
+      Toast.warning('请选定两表和匹配字段');
       return null;
     }
     return {
       relationKey: draft.editingKey || savedMatch?.relationKey || undefined,
-      name: draft.name.trim() || `${tableName(draft.leftTableKey)} -> ${tableName(draft.rightTableKey)}`,
+      expectedRelationshipRevision: draft.editingKey ? draft.baseRevision : savedMatch?.relationshipRevision,
+      name: draft.name.trim() || enrichmentSubject(tableName(draft.leftTableKey), draftPreAggregation?.measures),
       leftTableKey: draft.leftTableKey,
       rightTableKey: draft.rightTableKey,
       fieldMappings: validFieldMappings,
@@ -383,6 +381,10 @@ export function useRelationshipWorkbenchController({
   async function submitRelationship() {
     const relationship = buildRelationshipDraft();
     if (!relationship) return false;
+    if (!draft.editingKey && matches.length > 1) {
+      Toast.warning('已有多条相同条件的关系，请从列表选中要修改的关系');
+      return false;
+    }
     if (relationshipSaveBlocked) {
       Toast.warning('这条关联已被看板组件使用，不能直接修改字段映射或连接方式');
       return false;
@@ -409,6 +411,7 @@ export function useRelationshipWorkbenchController({
     return onSave({
       ...relationship,
       relationKey: undefined,
+      expectedRelationshipRevision: undefined,
       name: `${relationship.name}（新关系）`,
       validation: preview ? createRelationshipValidation(preview) : { status: 'draft' },
     });
@@ -428,6 +431,7 @@ export function useRelationshipWorkbenchController({
       ...relationship,
       force: true,
       migrateWidgets: true,
+      confirmedWidgets: confirmedRelationshipWidgets(payload, originalEditingUsageItems),
       validation: createRelationshipValidation(preview),
     });
   }
@@ -442,8 +446,9 @@ export function useRelationshipWorkbenchController({
   async function runPreview() {
     const relationship = buildRelationshipDraft();
     if (!relationship) return;
+    const { relationKey: _key, expectedRelationshipRevision: _base, ...definition } = relationship;
     await runRequest('preview',
-      (options) => previewRelationship({ ...relationship, limit: 20 }, options),
+      (options) => previewRelationship({ ...definition, limit: 20 }, options),
       (response) => setPreview(response.relationshipPreview),
       '预览关系失败',
       '已生成关联预览');
@@ -503,6 +508,7 @@ export function useRelationshipWorkbenchController({
     const relationship = buildRelationshipDraft();
     if (!relationship) return;
     const query = {
+      relationKey: relationship.relationKey,
       leftTableKey: draft.leftTableKey,
       rightTableKey: draft.rightTableKey,
       fieldMappings: relationship.fieldMappings,
@@ -557,16 +563,8 @@ export function useRelationshipWorkbenchController({
     tableName,
     (name: string) => patchDraft({ name }),
     (enabled: boolean) => patchDraft({ enabled }),
-    (leftTableKey: string) => patchDraft({
-      leftTableKey,
-      fieldMappings: [preferredRelationshipMapping(payload, leftTableKey, draft.rightTableKey)],
-    }),
-    (rightTableKey: string) => patchDraft({
-      rightTableKey,
-      fieldMappings: [preferredRelationshipMapping(payload, draft.leftTableKey, rightTableKey)],
-      relationFilters: [],
-      preAggregationMeasures: [],
-    }),
+    (key: string) => chooseTable('left', key),
+    (key: string) => chooseTable('right', key),
     (preAggregationEnabled: boolean) => patchDraft({ preAggregationEnabled }),
     (joinType: DataRelationshipJoinType) => patchDraft({ joinType }),
     updateFieldMapping,

@@ -237,11 +237,41 @@ unsafe_paths = find_relationship_paths([
 require(unsafe_paths and not unsafe_paths[0]["safe"] and "relationship-not-validated" in unsafe_paths[0]["risks"], "unvalidated-hop-blocked", unsafe_paths)
 checks.append("unvalidated-hop-blocked")
 
-fanout_paths = find_relationship_paths([
-    relationship("orders-items", "orders", "items", inflation=1.6),
-], "orders", "items")
-require(fanout_paths and not fanout_paths[0]["safe"] and "row-inflation" in fanout_paths[0]["risks"], "fanout-path-blocked", fanout_paths)
+for inflation in (1.6, 1.000001):
+    fanout_paths = find_relationship_paths([
+        relationship("orders-items", "orders", "items", inflation=inflation),
+    ], "orders", "items")
+    require(fanout_paths and not fanout_paths[0]["safe"] and "row-inflation" in fanout_paths[0]["risks"], "fanout-path-blocked", fanout_paths)
+    require(fanout_paths[0]["hops"][0]["risk"]["rowInflationRate"] == inflation, "fanout-rate-precision", fanout_paths)
 checks.append("fanout-path-blocked")
+
+for evidence, safe in (
+    ({"ok": False}, False),
+    ({"preAggregationDifference": -0.02}, False),
+    ({"joinedDifference": 0.01}, False),
+    ({"duplicateAttributionGroups": 2, "duplicateAttributionTotal": 0}, False),
+    ({"joinedDifference": float("nan")}, False),
+    ({"preAggregationDifference": 0.000001, "joinedDifference": -0.000001}, True),
+):
+    edge = relationship("orders-refunds", "orders", "refunds")
+    edge["validation"]["metrics"]["refundReconciliation"] = [{"field": "退款", **evidence}]
+    path = find_relationship_paths([edge], "orders", "refunds")[0]
+    require(path["safe"] is safe and ("metric-reconciliation-failed" in path["risks"]) == (not safe),
+            "reconciliation-path-evidence", (evidence, path))
+checks.append("reconciliation-path-evidence")
+
+for metric, value, risk in (
+    ("passthroughDuplicateMatchedKeyGroups", 1, "passthrough-duplicate-matches"),
+    ("matchedLeftRows", 0, "no-matched-rows"),
+    ("leftRows", 0, "no-matched-rows"),
+    ("rowInflationRate", float("inf"), "invalid-row-inflation"),
+):
+    edge = relationship("orders-refunds", "orders", "refunds")
+    edge["validation"]["metrics"][metric] = value
+    path = find_relationship_paths([edge], "orders", "refunds")[0]
+    require(not path["safe"] and risk in path["risks"], "unsafe-path-metrics", (metric, path))
+    json.dumps(path, allow_nan=False)
+checks.append("unsafe-path-metrics")
 
 reverse_paths = find_relationship_paths([
     relationship("orders-refunds", "orders", "refunds", join_type="left"),

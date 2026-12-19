@@ -2,8 +2,9 @@ import Button from './Button';
 import Input from '@douyinfe/semi-ui/lib/es/input';
 
 import { AppDialogFrame } from './AppDialogFrame';
+import { DependentViews } from './DependentViews';
 import { connectorStatusLabel, connectorTypeLabel } from './connectorModel';
-import type { RelationshipEdgeUsageItem } from './metadataImpact';
+import type { confirmedRelationshipWidgets, RelationshipEdgeUsageItem } from './metadataImpact';
 import { relationshipJoinTypeLabel } from './relationshipModel';
 import type { DataConnectorConfig, DataRelationshipConfig } from './types';
 
@@ -16,6 +17,7 @@ export type RelationshipDeleteDialogState = {
   relationship: DataRelationshipConfig;
   confirmName: string;
   affectedWidgets: RelationshipEdgeUsageItem[];
+  confirmedWidgets: ReturnType<typeof confirmedRelationshipWidgets>;
 };
 
 export function ConnectorActionDialog({ state, requireNameConfirmation, busy, onChange, onClose, onConfirm }: {
@@ -65,7 +67,7 @@ export function RelationshipDeleteDialog({ state, requireNameConfirmation, busy,
   if (!state) return null;
   const affectedWidgets = state.affectedWidgets ?? [];
   const hasAffectedWidgets = affectedWidgets.length > 0;
-  const requiresExactName = requireNameConfirmation || hasAffectedWidgets;
+  const requiresExactName = requireNameConfirmation || hasAffectedWidgets || Boolean(state.relationship.dependentViews?.length);
   const matched = !requiresExactName || state.confirmName.trim() === state.relationship.name;
   const mappings = state.relationship.fieldMappings
     .map((mapping) => `${state.relationship.leftTableKey}.${mapping.leftField} = ${state.relationship.rightTableKey}.${mapping.rightField}`)
@@ -86,6 +88,7 @@ export function RelationshipDeleteDialog({ state, requireNameConfirmation, busy,
     >
       <div className="app-modal-warning">{hasAffectedWidgets ? `这条关联被 ${affectedWidgets.length} 个组件使用。删除仅移除元数据，组件保留独立配置。` : '这只会删除关联配置，不会删除左右两张源数据表，也不会改写业务明细。'}</div>
       <div className="app-modal-meta danger"><span>将删除</span><strong>{state.relationship.relationKey}</strong><em>{mappings || '未配置字段映射'} · {relationshipJoinTypeLabel(state.relationship.joinType)}</em></div>
+      <DependentViews views={state.relationship.dependentViews} />
       {hasAffectedWidgets && <div className="app-modal-note">影响组件：{affectedWidgets.slice(0, 5).map((item) => `${item.dashboardName}.${item.title}`).join('、')}{affectedWidgets.length > 5 ? ' 等' : ''}</div>}
       {requiresExactName ? <label className="app-modal-field"><span>输入“{state.relationship.name}”确认删除</span><Input value={state.confirmName} onChange={onChange} placeholder={state.relationship.name} autoFocus /></label> : <div className="app-modal-note">已按设置关闭名称输入确认，请确认这是要删除的数据源关系。</div>}
     </AppDialogFrame>

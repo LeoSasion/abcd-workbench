@@ -10,11 +10,17 @@ type PivotTableProps = {
   loading: boolean;
   compact?: boolean;
   dimensionLabels?: Record<string, string>;
+  onTotalClick?: (row?: PivotMatrixRow, column?: PivotMatrixColumn) => void;
   onCellClick?: (row: PivotMatrixRow, column: PivotMatrixColumn, valueIndex: number) => void;
 };
 
-export function PivotTable({ definition, matrix, loading, compact = false, dimensionLabels = {}, onCellClick }: PivotTableProps) {
+export function PivotTable({ definition, matrix, loading, compact = false, dimensionLabels = {}, onCellClick, onTotalClick }: PivotTableProps) {
   const formatters = useMemo(() => definition.values.map(createPivotValueFormatter), [definition.values]);
+  function total(number: number | null, index: number, row?: PivotMatrixRow, column?: PivotMatrixColumn) {
+    const formatted = formatters[index](number);
+    return onTotalClick && number !== null ? <button type="button" className="su-total" aria-label={'查看总计 ' + formatted + ' 的构成明细'}
+      onClick={() => onTotalClick(row, column)}>{formatted}</button> : formatted;
+  }
   const showRowTotals = matrix.hasColumnDimension && definition.showRowTotals;
   const showColumnTotals = definition.showColumnTotals;
   if (loading && !matrix.rows.length) {
@@ -74,7 +80,7 @@ export function PivotTable({ definition, matrix, loading, compact = false, dimen
                 }))}
                 {showRowTotals && definition.values.map((value, valueIndex) => (
                   <td key={`${row.key}-total-${value.id}`} className="pivot-number-cell pivot-total-cell">
-                    {formatters[valueIndex](row.totals[valueIndex] ?? null)}
+                    {total(row.totals[valueIndex] ?? null, valueIndex, row)}
                   </td>
                 ))}
               </tr>
@@ -86,16 +92,13 @@ export function PivotTable({ definition, matrix, loading, compact = false, dimen
                 <th className="pivot-grand-label" colSpan={Math.max(definition.rows.length, 1)}>总计</th>
                 {matrix.columns.flatMap((column) => definition.values.map((value, valueIndex) => (
                   <td key={`column-total-${column.key}-${value.id}`} className="pivot-number-cell pivot-total-cell">
-                    {formatters[valueIndex](
-                      matrix.hasColumnDimension
-                        ? matrix.columnTotals[column.key]?.[valueIndex] ?? null
-                        : matrix.grandTotals[valueIndex] ?? null,
-                    )}
+                    {total(matrix.hasColumnDimension ? matrix.columnTotals[column.key]?.[valueIndex] ?? null
+                      : matrix.grandTotals[valueIndex] ?? null, valueIndex, undefined, matrix.hasColumnDimension ? column : undefined)}
                   </td>
                 )))}
                 {showRowTotals && definition.values.map((value, valueIndex) => (
                   <td key={`grand-total-${value.id}`} className="pivot-number-cell pivot-grand-total-cell">
-                    {formatters[valueIndex](matrix.grandTotals[valueIndex] ?? null)}
+                    {total(matrix.grandTotals[valueIndex] ?? null, valueIndex)}
                   </td>
                 ))}
               </tr>

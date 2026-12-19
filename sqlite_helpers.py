@@ -20,6 +20,16 @@ def table_data_columns(connection: WorkspaceDatabaseConnection, table_name: str)
     return [column for column in table_columns(connection, table_name) if column != "id"]
 
 
+# DuckDB's default TRIM leaves tabs in exported identifiers. Match str.strip()
+# on both sides of comparisons without converting identifiers into numbers.
+STRIP_CHARACTERS = "".join(chr(i) for i in [*range(9, 14), *range(28, 33), 133, 160, 5760,
+                                            *range(8192, 8203), 8232, 8233, 8239, 8287, 12288])
+
+
+def stripped_text_sql(expression: str) -> str:
+    return f"TRIM(CAST({expression} AS VARCHAR), '{STRIP_CHARACTERS}')"
+
+
 def table_count(connection: WorkspaceDatabaseConnection, table_name: str) -> int:
     if not table_exists(connection, table_name):
         return 0

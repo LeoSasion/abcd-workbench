@@ -77,15 +77,7 @@ def excel_header_projection(values) -> tuple[list[str], list[int]]:
     return make_unique_headers(materialized[index] for index in indexes), indexes
 
 
-def _fastexcel_named_column_indexes(reader, sheet: int | str) -> list[int]:
-    """Resolve named worksheet columns before loading data batches.
-
-    fastexcel 0.20 does not expose ``column_name_from`` while invoking a
-    ``use_columns`` callback.  A metadata-only sheet view does expose it, so
-    resolve the absolute indexes once and reuse them for every batch.  This
-    keeps generated ``__UNNAMED__`` columns out without guessing from names.
-    """
-
+def fastexcel_named_columns(reader, sheet: int | str = 0) -> list:
     metadata = reader.load_sheet(
         sheet,
         dtypes="string",
@@ -94,7 +86,7 @@ def _fastexcel_named_column_indexes(reader, sheet: int | str) -> list[int]:
         whitespace_as_null=True,
     )
     return [
-        int(column.absolute_index)
+        column
         for column in metadata.available_columns()
         if str(getattr(column, "column_name_from", "looked_up")) != "generated"
     ]
@@ -109,7 +101,9 @@ class FastexcelSheet:
         load_pyarrow(project_root)
         self._reader = fastexcel.read_excel(path)
         self._sheet = sheet
-        self._column_indexes = _fastexcel_named_column_indexes(self._reader, sheet)
+        columns = fastexcel_named_columns(self._reader, sheet)
+        self._column_indexes = [int(column.absolute_index) for column in columns]
+        self._header = make_unique_headers(str(column.name) for column in columns)
 
     def close(self) -> None:
         # The fastexcel reader has no close method of its own.
@@ -129,13 +123,13 @@ class FastexcelSheet:
     def read_header(self) -> list[str] | None:
         if not self._column_indexes:
             return None
-        batch = self._read_batch(0, 1)
-        return make_unique_headers(str(field.name) for field in batch.schema)
+        return self._header.copy()
 
     def iter_batches(self):
         if not self._column_indexes:
             return
-        rows_per_batch = 65_536
+        # Limit materialized cells on wide worksheets.
+        rows_per_batch = min(131_072, max(4096, 6_000_000 // len(self._column_indexes)))
         offset = 0
         while True:
             batch = self._read_batch(offset, rows_per_batch)

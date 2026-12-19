@@ -11,7 +11,7 @@ const ALIGNMENT_ACTIONS: Array<{ value: DashboardLayoutAlignment; label: string 
 
 export function DashboardLayoutSelectionToolbar({
   selectedCount,
-  primaryTitle,
+  primaryTitle, navigator,
   onAlign,
   onSelectAll,
   onClearMultiSelection,
@@ -20,6 +20,7 @@ export function DashboardLayoutSelectionToolbar({
 }: {
   selectedCount: number;
   primaryTitle?: string;
+  navigator?: React.ReactNode;
   onAlign: (alignment: DashboardLayoutAlignment) => void;
   onSelectAll: () => void;
   onClearMultiSelection: () => void;
@@ -49,6 +50,7 @@ export function DashboardLayoutSelectionToolbar({
         </div>
       )}
       <div className="dashboard-layout-selection-global-actions">
+        {navigator}
         <button type="button" onClick={onSelectAll}>全选组件</button>
         {selectedCount > 1 && <button type="button" onClick={onClearMultiSelection}>取消多选</button>}
         <button

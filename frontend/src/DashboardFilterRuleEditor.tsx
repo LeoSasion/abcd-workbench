@@ -80,11 +80,12 @@ export function DashboardFilterRuleEditor({
         optionList={FILTER_OPERATOR_OPTIONS}
         onChange={(operator) => onOperatorChange(operator as DashboardFilterOperator)}
       />
-      <FilterValueEditor
+      {filter.rollingDays ? <Button size="small" onClick={() => onPatch({ value: filter.value })}
+        title="停止每日滚动，固定为当前日期区间">每日滚动 {filter.rollingDays} 天 · 改为固定</Button> : <FilterValueEditor
         filter={filter}
         fieldIsDateLike={isFilterFieldDateLike(filter.field, context.calculatedFieldConfigs)}
         onChange={(value) => onPatch({ value })}
-      />
+      />}
       {scope === 'dashboard' && (
         <div className="dashboard-filter-target-scope">
           <Select

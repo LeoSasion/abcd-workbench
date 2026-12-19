@@ -5,7 +5,6 @@ import re
 import sqlite3
 import sys
 from contextlib import closing
-from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +21,9 @@ from calculated_fields import (
     list_calculated_fields,
     numeric_field_expression,
 )
-from field_profiles import FieldValueProfileSampler, match_value_filter_candidates
+from field_profiles import RequestValueProfiles, match_value_filter_candidates
+from analysis_efficiency import PlanningMeter, plain_field_request
+from semantic_vocabulary import planning_vocabulary_snapshot
 from relationship_tools import load_relationships
 from web_agent.context import (
     build_web_agent_prompt_context,
@@ -1008,11 +1009,20 @@ def asset_semantic_match(
     prompt: str,
     table_context: dict[str, Any],
     dashboard_context: dict[str, Any],
+    *,
+    candidates=None,
+    meter: PlanningMeter | None = None,
 ) -> dict[str, Any]:
     status = load_llm_status(connection)
     if not status.get("configured"):
         return {"enabled": False, "ok": False, "reason": "LLM 未配置，使用离线匹配兜底。"}
-    field_pool = semantic_field_candidate_pool(connection)
+    field_pool = candidates() if candidates else semantic_field_candidate_pool(connection)
+    # Keep ambiguity across tables unless the question identifies one table.
+    if table_context.get("selectionConfidence") == "explicit":
+        selected_key = (table_context.get("selectedTable") or {}).get("tableKey")
+        local = [item for item in field_pool if item["tableKey"] == selected_key]
+        if local and not text_has_any(prompt, ["关联", "跨表", "其他表", "所有表", "全部表", "对照"]):
+            field_pool = local
     categorical_patterns = semantic_categorical_patterns(connection, table_context, dashboard_context, field_pool)
     context = {
         "question": prompt,
@@ -1101,8 +1111,8 @@ def asset_semantic_match(
     last_error = ""
     for attempt in attempts:
         try:
-            result = chat_llm(
-                connection,
+            result = (meter or PlanningMeter()).invoke(
+                "match", chat_llm, connection,
                 messages,
                 max_tokens=1800,
                 temperature=0.0,
@@ -1111,9 +1121,11 @@ def asset_semantic_match(
                 thinking_override=bool(attempt["thinking"]),
                 reasoning_effort_override=str(attempt["reasoning"] or "low"),
             )
-            parsed = parse_llm_json_content(result.get("content", ""))
-            if not isinstance(parsed, dict):
-                parsed = {}
+            parsed = parse_json_content(result.get("content", ""))
+            if not isinstance(parsed, dict) or not parsed:
+                if meter:
+                    meter.calls[-1]["ok"] = False
+                raise ValueError("未返回有效候选，改用本地匹配")
             parsed.update(
                 {
                     "enabled": True,
@@ -1799,6 +1811,9 @@ def build_llm_ask_plan(
     semantic_query_plan: dict[str, Any] | None = None,
     business_context: dict[str, Any] | None = None,
     analysis_definition: dict[str, Any] | None = None,
+    *,
+    meter: PlanningMeter | None = None,
+    simple: bool = False,
 ) -> dict[str, Any]:
     status = load_llm_status(connection)
     if not status.get("configured"):
@@ -1858,7 +1873,16 @@ def build_llm_ask_plan(
         },
     ]
     try:
-        result = chat_llm(connection, messages, max_tokens=2400, temperature=0.2, timeout=60)
+        accounting = meter or PlanningMeter()
+        options = {"thinking_override": False, "reasoning_effort_override": "low"} if simple else {}
+        result = accounting.invoke("brief" if simple else "plan", chat_llm, connection, messages,
+                                   max_tokens=2400, temperature=0.2, timeout=60, **options)
+        brief = parse_json_content(result.get("content") or "") if simple else None
+        if simple and (not isinstance(brief, dict) or not isinstance(brief.get("summary"), str)
+                       or not brief["summary"].strip()):
+            accounting.calls[-1]["ok"] = False
+            result = accounting.invoke("plan", chat_llm, connection, messages,
+                                       max_tokens=2400, temperature=0.2, timeout=60)
         if not str(result.get("content") or "").strip():
             return {
                 "enabled": True,
@@ -1869,15 +1893,19 @@ def build_llm_ask_plan(
                 "usage": result.get("usage", {}),
             }
         parsed = parse_llm_json_content(result.get("content", ""))
+        if not isinstance(parsed, dict) or not parsed:
+            accounting.calls[-1]["ok"] = False
+            return {"enabled": True, "ok": False, "error": "未取得有效的分析方案，请核对本地匹配。",
+                    "usage": result.get("usage", {})}
         allowed_commands = {
             str(command.get("command") or "")
             for command in commands
             if not command.get("writes") and not command.get("destructive") and not command.get("requiresConfirmation")
         }
-        if isinstance(parsed, dict):
-            safe_commands = parsed.get("safeCommands")
-            if isinstance(safe_commands, list):
-                parsed["safeCommands"] = [command for command in safe_commands if str(command) in allowed_commands]
+        if "safeCommands" in parsed:
+            safe_commands = parsed["safeCommands"]
+            parsed["safeCommands"] = [cmd for cmd in safe_commands if isinstance(cmd, str) and cmd in allowed_commands
+                                     ] if isinstance(safe_commands, list) else []
         return {
             "enabled": True,
             "ok": True,
@@ -2110,11 +2138,12 @@ def build_analysis_plan(
     if not prompt:
         raise AnalysisPlannerError("请输入自然语言需求，例如：ask 帮我给商品分析推荐看板组件")
 
+    meter = PlanningMeter()
     with closing(open_connection(
         db_path,
         workspace_key=workspace_key,
         workspace_info=workspace_info,
-    )) as connection:
+    )) as connection, connection.read_snapshot(preload_columns=True), planning_vocabulary_snapshot():
         refund_analysis_enabled = web_agent_has_capability("refund-analysis")
         relationship_match = refund_composite_relationship_match(connection, prompt) if refund_analysis_enabled else None
         relationship_match_confirmed = bool(
@@ -2136,8 +2165,30 @@ def build_analysis_plan(
             initial_field_context,
         )
         if metadata_summary:
+            metadata_summary["efficiency"] = meter.report()
             return metadata_summary
         explicit_local_match = has_explicit_local_asset_match(table_context, initial_field_context)
+        plain_request = (explicit_local_match and not relationship_match and not calculated_field_request
+                         and plain_field_request(prompt, initial_table, initial_field_context["referencedFields"]))
+        only_table = initial_table_key if plain_request else ""
+        confirmed_scope_requested = "业务口径确认：" in prompt
+        value_scope = initial_table_key if (
+            table_context.get("selectionConfidence") == "explicit" and not relationship_match
+            and not text_has_any(prompt, ["关联", "跨表", "其他表", "所有表", "全部表", "对照"])
+        ) else ""
+        profiles = RequestValueProfiles(connection, value_scope)
+        pool = None
+
+        def candidates():
+            nonlocal pool
+            if pool is None:
+                pool = semantic_field_candidate_pool(
+                    connection, only_table=only_table, profiles_for_request=profiles,
+                    with_values=confirmed_scope_requested or not (
+                        explicit_local_match or calculated_field_request or relationship_match),
+                )
+            return pool
+
         semantic_match = (
             {
                 "enabled": False,
@@ -2147,15 +2198,9 @@ def build_analysis_plan(
                 "reason": "已通过明确的数据表和字段完成本地匹配。" if explicit_local_match else "使用确定性专项匹配。",
             }
             if relationship_match or calculated_field_request or explicit_local_match
-            else asset_semantic_match(connection, prompt, table_context, dashboard_context)
+            else asset_semantic_match(connection, prompt, table_context, dashboard_context,
+                                      candidates=candidates, meter=meter)
         )
-
-        # Share local samples after model matching has finished.
-        value_profiles = FieldValueProfileSampler(connection)
-
-        @cache
-        def read_field_pool() -> list[dict[str, Any]]:
-            return semantic_field_candidate_pool(connection, value_profiles=value_profiles)
 
         apply_semantic_asset_match(table_context, dashboard_context, semantic_match)
         explicit_dashboard_missing = constrain_dashboard_context_to_explicit_terms(dashboard_context, explicit_dashboard_terms)
@@ -2189,7 +2234,7 @@ def build_analysis_plan(
         )
         coherent_field_match: dict[str, Any] = {}
         if requested_chart_widget_type(prompt) and text_has_any(prompt, ["按", "分组", "排行", "排名"]):
-            semantic_pool = read_field_pool()
+            semantic_pool = candidates()
             coherent_field_match = coherent_prompt_field_table(prompt, semantic_pool, semantic_field_candidates)
             coherent_table_key = str(coherent_field_match.get("tableKey") or "")
             can_use_coherent_table = bool(coherent_table_key) and (
@@ -2268,14 +2313,16 @@ def build_analysis_plan(
                         field_context["dimension"] = coherent_dimension
                     if coherent_measure:
                         field_context["measure"] = coherent_measure
-        business_scope_confirmed = "业务口径确认：" in prompt
+        business_scope_confirmed = confirmed_scope_requested
         if business_scope_confirmed:
-            confirmed_scope = confirmed_business_scope_from_prompt(prompt, read_field_pool(), table_key)
+            confirmed_scope = confirmed_business_scope_from_prompt(prompt, candidates(), table_key)
             if confirmed_scope:
                 add_business_scope_evidence(connection, [confirmed_scope])
                 selected_business_scope = confirmed_scope
-        value_filter_candidates_all = match_value_filter_candidates(
-            connection, prompt, table_context.get("tables", []), value_profiles=value_profiles,
+        value_filter_candidates_all = [] if plain_request else match_value_filter_candidates(
+            connection, prompt, table_context.get("tables", []),
+            table_key=value_scope if table_key == value_scope else "",
+            profiles_for_request=profiles,
         )
         if value_filter_candidates_all:
             preferred_value_filter = value_filter_candidates_all[0]
@@ -2315,7 +2362,7 @@ def build_analysis_plan(
             if refund_analysis_enabled
             else {}
         )
-        field_candidates = semantic_field_candidates or match_field_candidates(connection, prompt)
+        field_candidates = semantic_field_candidates or match_field_candidates(connection, prompt, only_table=only_table)
         if value_filter_candidates:
             seen_candidate_ids = {str(candidate.get("id") or "") for candidate in value_filter_candidates}
             field_candidates = [
@@ -3047,7 +3094,7 @@ def build_analysis_plan(
             notes.append("跨表关系需要明确左右表和字段映射，例如：--map 子订单号:子订单编号。")
 
         if text_has_any(prompt, ["连接器", "聚水潭", "erp", "api", "接口", "外部数据源"]) or (
-            text_has_any(prompt, ["同步"]) and not is_dashboard_source_sync_request
+            text_has_any(prompt, ["同步"]) and not text_has_any(prompt, ["看板", "仪表盘"])
         ):
             intent = "connector" if intent == "general" else f"{intent}+connector"
             append_suggested_command(commands, "查看已配置的外部连接器", ["list-connectors"])
@@ -3265,7 +3312,7 @@ def build_analysis_plan(
             or calculated_field_target
             or any(is_semantic_data_action(command) for command in commands)
         )
-        semantic_plan_field_pool = read_field_pool() if semantic_plan_applicable else []
+        semantic_plan_field_pool = candidates() if semantic_plan_applicable else []
         semantic_plan_explicit_bindings: list[dict[str, Any]] = []
         semantic_plan_root_table_key = table_key
         if relationship_match:
@@ -3508,9 +3555,11 @@ def build_analysis_plan(
                     semantic_query_plan,
                     business_context,
                     analysis_definition,
+                    meter=meter, simple=plain_request,
                 )
             ),
         }
+        payload["efficiency"] = meter.report(profiles)
     return payload
 
 

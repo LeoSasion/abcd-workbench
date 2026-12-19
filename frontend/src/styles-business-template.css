@@ -1,0 +1,21 @@
+.app-modal.business-template { width:min(970px, calc(var(--bi-viewport-width) - 36px)); border-radius:16px }
+.bt-content { min-width:0; padding:4px; overflow-wrap:anywhere; color:var(--bi-text); font-size:14px; line-height:1.55 }
+.bt-options,.bt-totals { display:flex; flex-wrap:wrap; min-width:0; align-items:center; gap:12px; margin:4px 0 14px; border:0; padding:0 }
+.bt-options>div { display:flex; gap:4px; background:var(--bi-panel); padding:4px; border-radius:11px }
+.bt-options button,.bt-options select { font:inherit; color:inherit; border-radius:8px; border:0; background:transparent; padding:7px 11px; cursor:pointer }
+.bt-options select { margin-left:7px; max-width:235px; background:var(--bi-surface); border:1px solid var(--bi-border) }
+.bt-options button[aria-pressed=true] { background:var(--bi-accent-tint); color:var(--bi-accent-deep); font-weight:650 }
+.bt-options:disabled :is(button,select) { cursor:default }
+.bt-content p { margin:8px 0 14px }
+.bt-content summary { cursor:pointer; font-weight:650; margin-bottom:8px }
+.bt-content h3 { margin:18px 0 5px; font-size:15px }
+.bt-content [role=alert] { padding:12px; background:var(--bi-danger-soft); border-radius:10px }
+.bt-totals { margin-top:16px; gap:8px }
+.bt-totals>div { flex:1 1 108px; padding:10px 12px; background:var(--bi-panel); border-radius:11px }
+.bt-totals b { font-size:22px; margin-right:8px }
+.bt-item { display:grid; grid-template-columns:140px minmax(165px,1fr) minmax(240px,2fr); gap:12px; border-bottom:1px solid var(--bi-border); padding:9px 0 }
+.bt-item b { font-size:13px; font-weight:600 }
+.bt-content p,.bt-item small { color:var(--bi-muted) }
+.bt-content [role=status],.bt-totals b,.bt-item [data-state=ok] { color:var(--bi-success) }
+.bt-item [data-state=partial] { color:var(--bi-warning) }
+.bt-content [role=alert],.bt-item [data-state=stop] { color:var(--bi-danger) }

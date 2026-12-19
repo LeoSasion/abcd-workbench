@@ -13,7 +13,7 @@ export function formatFilterRuleValue(filter: DashboardFilterRule): string {
   if (filter.operator === 'between') {
     const [start, end] = parseRangeValues(filter.value);
     if (!start && !end) return '...';
-    return `${start || '最小'} 至 ${end || '最大'}`;
+    return (filter.rollingDays ? '每日滚动 · ' : '') + `${start || '最小'} 至 ${end || '最大'}`;
   }
   return filter.value || '...';
 }

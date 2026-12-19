@@ -327,19 +327,34 @@ class _OperationConnectionBinding:
     def __init__(self, connection: Any) -> None:
         self._connection = connection
         self._lock = threading.Lock()
+        self._detached = threading.Event()
+
+    def _try_interrupt(self) -> bool:
+        with self._lock:
+            if self._connection is None:
+                return False
+            try:
+                self._connection.interrupt()
+            except Exception:
+                return False
+            return bool(getattr(self._connection, "read_only", False))
 
     def interrupt(self) -> None:
-        with self._lock:
-            if self._connection is not None:
-                try:
-                    self._connection.interrupt()
-                except Exception:
-                    pass
+        # DuckDB can clear an early interrupt at the start of the next query.
+        # Only repeat for this read binding, never during write rollback.
+        if self._try_interrupt():
+            threading.Thread(target=self._interrupt_read, daemon=True).start()
+
+    def _interrupt_read(self) -> None:
+        while not self._detached.wait(0.02):
+            if not self._try_interrupt():
+                return
 
     def detach(self) -> None:
         # Wait for an in-flight interrupt before the caller can reuse the connection.
         with self._lock:
             self._connection = None
+            self._detached.set()
 
 
 @dataclass
@@ -401,6 +416,10 @@ class OperationRegistry:
         self._items: OrderedDict[tuple[str, str, str], _OperationState] = OrderedDict()
         self._request_ids: dict[tuple[str, str, str, str, str], tuple[str, str, str]] = {}
         self._pre_cancel_tombstones: OrderedDict[tuple[str, str, str, str, str], float] = OrderedDict()
+
+    def has_active_work(self) -> bool:
+        with self._lock:
+            return any(state.status in ACTIVE_STATUSES for state in self._items.values())
 
     def _public(self, state: _OperationState) -> dict[str, Any]:
         ended = state.finished_monotonic or time.monotonic()
@@ -769,7 +788,8 @@ class OperationRegistry:
                 raise OperationNotFound(f"未找到当前主体内的操作：{operation_key}")
             if state.status in TERMINAL_STATUSES or not state.cancelable:
                 return self._public(state)
-            if not state.cancel_requested:
+            first_cancel = not state.cancel_requested
+            if first_cancel:
                 state.cancel_requested = True
                 state.cancel_event.set()
                 state.message = "正在取消"
@@ -787,7 +807,7 @@ class OperationRegistry:
                 connection_binding = state.connection_binding
                 receipt = self._public(state)
                 self._condition.notify_all()
-        if connection_binding is not None:
+        if connection_binding is not None and first_cancel:
             connection_binding.interrupt()
         return receipt
 
@@ -855,7 +875,11 @@ class OperationRegistry:
     ) -> _OperationConnectionBinding:
         binding = _OperationConnectionBinding(connection)
         with self._lock:
-            self._state(identity, expected_generation).connection_binding = binding
+            state = self._state(identity, expected_generation)
+            state.connection_binding = binding
+            canceled = state.cancel_requested
+        if canceled:
+            binding.interrupt()
         return binding
 
     def detach_connection(self, identity: tuple[str, str, str], binding: _OperationConnectionBinding) -> None:
@@ -1296,6 +1320,10 @@ class ThreadBackend:
             future = active.future
         if future is not None:
             future.cancel()
+
+    def has_active_work(self) -> bool:
+        with self._lock:
+            return bool(self._active)
 
     def is_active(self, identity: tuple[str, str, str]) -> bool:
         with self._lock:

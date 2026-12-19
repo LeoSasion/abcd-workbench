@@ -3,7 +3,7 @@ import Select from '@douyinfe/semi-ui/lib/es/select';
 
 import { capabilityBoolean, capabilityDefault, capabilityNumber, getChartCapability, getRegisteredWidgetTypes, WIDGET_NAME } from './chartCapabilities';
 import { clampInteger, isIdentifierColumn } from './dashboardModel';
-import { getWidgetView } from './dashboardWidgetModel';
+import { getDashboardFilterSourceTableKey, getWidgetView } from './dashboardWidgetModel';
 import { WIDGET_ICON } from './dashboardWidgetPresentation';
 import { getCalculatedFieldsForTable, uniqueFieldNames } from './tableFieldModel';
 import { getDefaultFilterOperatorForField } from './tableFilterModel';
@@ -59,7 +59,8 @@ export function DashboardWidgetDisplaySections({
     && (selectedWidget.dataMode !== 'relationship'
       || capabilityBoolean(getChartCapability(payload, type), 'supportsRelationship', false))
   ));
-  const supportsCrossFilter = capabilityBoolean(capability, 'supportsCrossFilter', false);
+  const supportsCrossFilter = capabilityBoolean(capability, 'supportsCrossFilter', false)
+    && (selectedWidget.dataMode !== 'relationship' || !!getDashboardFilterSourceTableKey(payload, selectedWidget));
   const supportsDrillDown = capabilityBoolean(capability, 'supportsDrillDown', false);
   const slicerTableKey = getWidgetView(payload, selectedWidget)?.tableKey ?? selectedWidget.tableKey ?? '';
   const slicerCalculatedFields = getCalculatedFieldsForTable(payload, slicerTableKey, false);
@@ -247,7 +248,7 @@ export function DashboardWidgetDisplaySections({
           </div>
           {selectedWidget.dimension && isIdentifierColumn(selectedWidget.dimension) && (
             <div className="inspector-notice warning">
-              <span>当前字段可能是高基数标识。交互筛选器更适合状态、类别、日期等可重用选项。</span>
+              <span>这个字段可能是编号，取值很多。交互筛选器更适合状态、类别、日期等可重用选项。</span>
             </div>
           )}
           <div className="toggle-list">
@@ -329,7 +330,7 @@ export function DashboardWidgetDisplaySections({
               )}
               {selectedWidget.type === 'line' && (
                 <>
-                  <div className="config-row">
+                  {selectedWidget.dataMode !== 'relationship' && <div className="config-row">
                     <span>时间粒度</span>
                     <Select
                       value={selectedWidget.timeGrain ?? ''}
@@ -341,7 +342,7 @@ export function DashboardWidgetDisplaySections({
                         sortDirection: timeGrain ? 'asc' : selectedWidget.sortDirection,
                       })}
                     />
-                  </div>
+                  </div>}
                   <div className="toggle-list compact">
                     <label><input type="checkbox" checked={selectedWidget.lineSmooth !== false} onChange={(event) => update({ lineSmooth: event.target.checked })} /> 平滑折线</label>
                     <label><input type="checkbox" checked={selectedWidget.areaFill === true} onChange={(event) => update({ areaFill: event.target.checked })} /> 面积填充</label>

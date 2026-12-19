@@ -251,6 +251,15 @@ def activate_web_agent_context_receipt(
         yield active_receipt
 
 
+def current_web_agent_context_identity() -> tuple[str, str, str] | None:
+    """Immutable identity for a request-local lookup, never an authorization."""
+    active = _ACTIVE_WEB_AGENT_CONTEXT.get()
+    if active is None:
+        return None
+    scope = active.receipt["scope"]
+    return scope["userWorkspaceKey"], scope["workspaceKey"], active.receipt["contextDigest"]
+
+
 def current_web_agent_context_receipt() -> WebAgentContextReceipt | None:
     active = _ACTIVE_WEB_AGENT_CONTEXT.get()
     return deepcopy(active.receipt) if active else None

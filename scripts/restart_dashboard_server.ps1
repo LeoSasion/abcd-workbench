@@ -42,34 +42,58 @@ if ($PSVersionTable.PSVersion.Major -lt 6) {
 . $portListenerScript
 
 $dashboardScript = Join-Path $ProjectRoot "dashboard_server.py"
+function Get-VerifiedDashboardProcess {
+    param([int]$ListenerId)
+
+    # Hold the original handle through Stop-Process so PID reuse cannot redirect it.
+    $process = Get-Process -Id $ListenerId -ErrorAction Stop
+    if (-not $process.Handle -or $process.HasExited) {
+        throw "Cannot verify the process handle for PID $ListenerId."
+    }
+    $owner = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $ListenerId" -ErrorAction Stop
+    # Match the Python script argument itself, never an arbitrary substring in
+    # another program's arguments. Relative paths do not prove project identity.
+    $pattern = '^\s*(?:"[^"]+"|[^\s"]+)\s+(?:(?:-B|-u|-I|-E|-s|-O{1,2}|-X\s+utf8)\s+)*(?:"(?<script>[^"]+)"|(?<script>[^\s"]+))(?:\s|$)'
+    if (-not $owner -or $owner.ProcessId -ne $ListenerId -or
+        $owner.Name -notmatch '^pythonw?(?:\d+(?:\.\d+)?)?\.exe$' -or
+        $owner.CommandLine -notmatch $pattern -or
+        $Matches.script.Replace('/', '\') -ne $dashboardScript -or $process.HasExited) {
+        throw "Refusing to stop PID $ListenerId. Its script is not verifiably this checkout's dashboard_server.py."
+    }
+    return $process
+}
+
+function Assert-DashboardIdle {
+    param([int]$ListenerId)
+
+    $probe = Invoke-WebRequest -Method Head -Uri "http://127.0.0.1:$Port/" -UseBasicParsing -DisableKeepAlive -TimeoutSec 5 -MaximumRedirection 0 -Headers @{"X-ABCD-Restart-Probe" = "1"}
+    if ($probe.StatusCode -ne 200) { throw "Cannot check dashboard activity on port $Port." }
+    $state = $probe.Headers["X-ABCD-Restart-State"] -join ''
+    if ($state -eq "idle") { return }
+    if ($state) { throw "Dashboard is busy or returned an unknown restart state. Retry after active tasks finish." }
+
+    # A server started before the restart probe was added has no activity header.
+    $active = netstat -ano | Select-String "^\s*TCP\s+\S+:$Port\s+\S+\s+ESTABLISHED\s+$ListenerId\s*$"
+    if ($LASTEXITCODE -ne 0 -or $active) { throw "Cannot confirm the legacy dashboard is idle. Close active connections and retry." }
+    Write-Warning "Legacy dashboard lacks a task probe. No established connections were found, but background work cannot be verified."
+}
+
 $existingPids = @(Get-PortListenerPids -ListenPort $Port)
-if ($existingPids.Count -gt 0) {
-    $existingProcesses = @(Get-Process -Id $existingPids -ErrorAction Stop)
-    try {
-        foreach ($existingProcess in $existingProcesses) {
-            # Hold the process handle through validation and stopping so Windows cannot reuse its PID.
-            $null = $existingProcess.Handle
-            $definition = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($existingProcess.Id)"
-            $scriptArgument = $null
-            if ($definition.Name -in @('python.exe', 'python3.exe', 'pythonw.exe') -and
-                $definition.CommandLine -match '^(?:"[^"]+"|[^\s"]+)\s+(?:-u\s+)?(?:"(?<quoted>[^"]+)"|(?<bare>[^\s"]+))(?:\s|$)') {
-                $scriptArgument = if ($Matches['quoted']) { $Matches['quoted'] } else { $Matches['bare'] }
-            }
-            if ($scriptArgument -ne $dashboardScript -or $existingProcess.HasExited) {
-                throw "Cannot confirm listener PID $($existingProcess.Id) on port $Port belongs to this dashboard checkout."
-            }
-        }
-        $confirmedPids = @(Get-PortListenerPids -ListenPort $Port)
-        if (($confirmedPids -join ',') -ne ($existingPids -join ',')) {
-            throw "Listeners on port $Port changed during ownership verification. Retry the operation."
-        }
-        Stop-Process -InputObject $existingProcesses -Force -ErrorAction Stop
+$verified = @(foreach ($pidValue in $existingPids) {
+    Get-VerifiedDashboardProcess -ListenerId $pidValue
+})
+if ($verified.Count -gt 1) {
+    throw "Multiple listeners on port $Port. Cannot verify each server's activity independently."
+}
+if ($verified.Count -eq 1) {
+    $listener = $verified[0]
+    Assert-DashboardIdle -ListenerId $listener.Id
+    $current = @(Get-PortListenerPids -ListenPort $Port)
+    if ($current.Count -ne 1 -or $current[0] -ne $listener.Id -or $listener.HasExited) {
+        throw "Listener changed during the restart check. No process stopped."
     }
-    finally {
-        foreach ($existingProcess in $existingProcesses) {
-            $existingProcess.Dispose()
-        }
-    }
+    try { Stop-Process -InputObject $listener -Force -ErrorAction Stop }
+    finally { $listener.Dispose() }
 }
 
 Start-Sleep -Milliseconds 800

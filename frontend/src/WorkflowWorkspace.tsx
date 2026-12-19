@@ -1,3 +1,5 @@
+import { useStudio } from './InterfaceMode';
+import { lazy, Suspense, useState } from 'react';
 import Button from './Button';
 import Tag from '@douyinfe/semi-ui/lib/es/tag';
 import { formatCompactNumber } from './dashboardModel';
@@ -6,10 +8,17 @@ import { jobImportResult, jobIsSuccessful, type ImportFollowUpTarget } from './i
 import { buildRelationshipGraphEdges } from './metadataImpact';
 import type { DashboardDataPayload } from './types';
 import { WorkspaceContextStrip } from './WorkspaceContextStrip';
-import { isWorkspaceTableModule, type Area, type PanelKind } from './workspaceNavigation';
+import type { LastReport } from './apparelApi';
+import { dashboardDataRevision } from './dashboardMetricValue';
+import { isWorkspaceTableModule, type Area, type OpenAsset, type PanelKind } from './workspaceNavigation';
+
+const StudioWorkflow = lazy(() => import('./studio/StudioWorkflow'));
+const ApparelReport = lazy(() => import('./ApparelReport'));
+const DailyReview = lazy(() => import('./DailyReview'));
 
 export function WorkflowWorkspace({
-  payload,
+  payload, openAsset,
+  lastReport, onReport,
   readOnly = false,
   onNavigate,
   openPanel,
@@ -19,6 +28,9 @@ export function WorkflowWorkspace({
   onAskImportFollowUp,
 }: {
   payload: DashboardDataPayload;
+  openAsset: OpenAsset;
+  lastReport?: LastReport;
+  onReport: (input: LastReport) => void;
   readOnly?: boolean;
   onNavigate: (area: Area) => void;
   openPanel: (kind: Exclude<PanelKind, null>) => void;
@@ -27,6 +39,7 @@ export function WorkflowWorkspace({
   onOpenDashboardRecommendations: (target: ImportFollowUpTarget) => void;
   onAskImportFollowUp: (target: ImportFollowUpTarget) => void;
 }) {
+  const studio = useStudio();
   const tableModules = payload.config.navigation.filter(isWorkspaceTableModule);
   const semanticCount = payload.config.fieldSemantics?.length ?? 0;
   const metricCount = payload.config.metricDefinitions?.length ?? 0;
@@ -37,16 +50,18 @@ export function WorkflowWorkspace({
   const viewCount = payload.config.tableViews.length;
   const dashboardCount = payload.config.dashboards.length;
   const widgetCount = payload.config.dashboardModules.length;
-  const latestJob = payload.config.importJobs?.[0];
+  const [report, setReport] = useState<'manual' | 'daily'>();
+  const closeReport = () => setReport(undefined);
+  const importSource = readOnly ? undefined : () => { closeReport(); openPanel('tableImport'); };
+  const latestJob = payload.config.importJobs?.find(job =>
+    jobIsSuccessful(job) && tableModules.some(item => item.tableKey === job.tableKey));
   const latestPostImport = latestJob ? jobImportResult(latestJob)?.postImportRecommendations : undefined;
-  const latestJobModule = latestJob?.tableKey
-    ? tableModules.find((module) => module.tableKey === latestJob.tableKey || module.moduleKey === latestJob.moduleKey)
-    : undefined;
-  const latestFollowUpTarget: ImportFollowUpTarget | null = latestJob && jobIsSuccessful(latestJob) && (latestJob.tableKey || latestJobModule?.tableKey)
+  const latestJobModule = tableModules.find(module => module.tableKey === latestJob?.tableKey);
+  const latestFollowUpTarget: ImportFollowUpTarget | null = latestJob && latestJobModule
     ? {
-        tableKey: latestJob.tableKey || latestJobModule?.tableKey || '',
-        moduleKey: latestJob.moduleKey || latestJobModule?.moduleKey,
-        tableName: latestJob.tableName || latestJobModule?.name,
+        tableKey: latestJob.tableKey,
+        moduleKey: latestJobModule.moduleKey,
+        tableName: latestJobModule.name,
         filename: latestJob.filename,
         postImport: latestPostImport,
       }
@@ -70,7 +85,7 @@ export function WorkflowWorkspace({
       eyebrow: '02',
       title: '理解字段',
       status: semanticCount ? `${semanticCount} 个字段语义` : '待识别',
-      description: '识别时间、金额、分类、标识和状态字段，让后续推荐更准确。',
+      description: '识别时间、金额、分类、编号和状态字段，让后续推荐更准确。',
       primary: '查看字段',
       onPrimary: () => openPanel('tableFields'),
       tone: semanticCount ? 'done' : 'next',
@@ -133,14 +148,35 @@ export function WorkflowWorkspace({
     },
   ];
   const nextStep = steps.find((step) => step.tone === 'next' && (!readOnly || !step.writePrimary));
+  const guidance = (
+    <div className="workflow-hero">
+      <div>
+        <strong>{nextStep?.title ?? '继续使用已有资产'}</strong>
+        <p>{nextStep?.description ?? '打开看板继续分析，或从完整流程进入需要维护的资产。'}</p>
+      </div>
+      <div className="workflow-hero-actions">
+        <Button theme="solid" onClick={nextStep?.onPrimary ?? (() => onNavigate(widgetCount ? 'dashboards' : 'sources'))}>{nextStep?.primary ?? (widgetCount ? '打开仪表盘' : '查看数据源')}</Button>
+      </div>
+    </div>
+  );
   return (
     <section className="workflow-workspace">
       <div className="workspace-toolbar">
         <div className="toolbar-title">
           <span>工作流</span>
-          <h1>从数据到看板</h1>
+          <h1>{studio ? '经营工作台' : '从数据到看板'}</h1>
+        </div>
+        <div className="toolbar-actions">
+          <Button onClick={() => setReport('manual')}>服装经营分析</Button>
+          <Button theme="solid" onClick={() => setReport('daily')}>日常复盘</Button>
         </div>
       </div>
+      {report && <Suspense fallback={<span role="status">正在加载经营分析…</span>}>
+        {report === 'daily'
+          ? <DailyReview key={dashboardDataRevision(payload)} payload={payload} readOnly={readOnly} onClose={closeReport} onImport={importSource} />
+          : <ApparelReport key={dashboardDataRevision(payload)} payload={payload} readOnly={readOnly}
+            onImport={importSource} lastReport={lastReport} onReport={onReport} onClose={closeReport} />}
+      </Suspense>}
       <WorkspaceContextStrip
         className="workflow-context-strip"
         ariaLabel="工作流摘要"
@@ -155,15 +191,10 @@ export function WorkflowWorkspace({
         <Tag className="bi-info-tag">分析流程</Tag>
         <span className="workspace-context-description">从数据到看板的资产准备度</span>
       </WorkspaceContextStrip>
-      <div className="workflow-hero">
-        <div>
-          <strong>{nextStep?.title ?? '继续使用已有资产'}</strong>
-          <p>{nextStep?.description ?? '打开看板继续分析，或从完整流程进入需要维护的资产。'}</p>
-        </div>
-        <div className="workflow-hero-actions">
-          <Button theme="solid" onClick={nextStep?.onPrimary ?? (() => onNavigate(widgetCount ? 'dashboards' : 'sources'))}>{nextStep?.primary ?? (widgetCount ? '打开仪表盘' : '查看数据源')}</Button>
-        </div>
-      </div>
+      {studio ? <Suspense fallback={guidance}>
+        <StudioWorkflow guidance={guidance} payload={payload} openAsset={openAsset} openTable={onOpenTable}
+          onReview={() => setReport('daily')} navigate={onNavigate} />
+      </Suspense> : guidance}
       {latestFollowUpTarget && (
         <div className="workflow-followup-card">
           <div className="workflow-followup-copy">

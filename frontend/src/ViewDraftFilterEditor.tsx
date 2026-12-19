@@ -61,6 +61,7 @@ export function ViewDraftFilterEditor({
             <label className="filter-toggle">
               <input
                 type="checkbox"
+                aria-label={'启用筛选条件 ' + filter.field}
                 checked={filter.enabled}
                 onChange={(event) => updateDraftFilter(filter.id, { enabled: event.target.checked })}
               />

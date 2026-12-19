@@ -1,60 +1,40 @@
-import { useEffect, useMemo, useState, type Dispatch, type DragEvent, type SetStateAction } from 'react';
+import { useEffect, useState, type Dispatch, type DragEvent, type SetStateAction } from 'react';
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
 import type { Layout } from 'react-grid-layout';
 import { WIDGET_NAME } from './chartCapabilities';
 import { appendDashboardLayoutItems, createAutoSizedDashboardLayout, createCompactDashboardLayout } from './dashboardLayout';
-import { getDashboardWidgetSourceSummary, getDefaultLayoutForType, isDateLikeColumn } from './dashboardModel';
+import { dashboardExportSource } from './pivotViewSource';
+import { dateRangeForTimeGrain } from './pivotModel';
+import { getDefaultLayoutForType } from './dashboardModel';
 import {
-  applyLocalViewRows,
   clearDashboardFieldControlFilter,
   getDashboardApplicableFilters,
   getDashboardFilterSourceTableKey,
   getWidgetView,
   mergeFiltersForColumns,
   normalizeWidgetFilters,
+  replaceChartFilters,
   upsertDashboardFieldControlFilter,
 } from './dashboardWidgetModel';
 import type { WidgetPreset } from './dashboardRecommendations';
 import type { DashboardDrilldownState } from './DashboardDrilldownPanel';
 import { exportDetailCsv } from './detailCsvExport';
-import { encodeRangeFilterValue } from './tableFilterModel';
-import { getMetricColumns } from './tableFieldModel';
+import { createFilterRule, encodeRangeFilterValue } from './tableFilterModel';
+import { getDetailColumns, getMetricColumns } from './tableFieldModel';
 import { useTableQueryResult } from './useTableQueryResult';
 import { useOperationRequest } from './useOperationRequest';
-import { getViewColumns, getViewFilters, getViewSearch, getViewSort } from './viewModel';
+import { getViewColumns, getViewFilters, getViewSearch, getViewSearchScope, getViewSort } from './viewModel';
 import type {
   DashboardDataPayload,
   DashboardFilterOperator,
   DashboardFilterRule,
   DashboardWidget,
   TableQueryRequest,
-  TableQueryTimeGrain,
 } from './types';
-
-function dateRangeForTimeGrain(value: string, grain: TableQueryTimeGrain | undefined): [string, string] | null {
-  const text = value.trim();
-  if (!text || !grain) return null;
-  if (grain === 'year' && /^\d{4}$/.test(text)) return [`${text}-01-01`, `${text}-12-31`];
-  if (grain === 'month' && /^\d{4}-\d{2}$/.test(text)) {
-    const lastDay = new Date(Number(text.slice(0, 4)), Number(text.slice(5, 7)), 0).getDate();
-    return [`${text}-01`, `${text}-${String(lastDay).padStart(2, '0')}`];
-  }
-  if (grain === 'quarter') {
-    const match = text.match(/^(\d{4})-Q([1-4])$/);
-    if (!match) return null;
-    const year = Number(match[1]);
-    const startMonth = (Number(match[2]) - 1) * 3 + 1;
-    const endMonth = startMonth + 2;
-    return [
-      `${year}-${String(startMonth).padStart(2, '0')}-01`,
-      `${year}-${String(endMonth).padStart(2, '0')}-${String(new Date(year, endMonth, 0).getDate()).padStart(2, '0')}`,
-    ];
-  }
-  return grain === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(text) ? [text, text] : null;
-}
 
 export function useDashboardEditorController({
   payload,
+  dataRevision,
   widgets,
   exportWidget,
   filters,
@@ -66,6 +46,7 @@ export function useDashboardEditorController({
   addWidget,
 }: {
   payload: DashboardDataPayload;
+  dataRevision: string;
   widgets: DashboardWidget[];
   exportWidget?: DashboardWidget;
   filters: DashboardFilterRule[];
@@ -79,10 +60,16 @@ export function useDashboardEditorController({
   const [dropActive, setDropActive] = useState(false);
   const [zoom, setZoom] = useState(100);
   const [drilldown, setDrilldown] = useState<DashboardDrilldownState | null>(null);
+  const detailWidget = drilldown && widgets.find(item => item.id === drilldown.widget.id
+    && item.tableKey === drilldown.widget.tableKey && item.viewKey === drilldown.widget.viewKey);
+  useEffect(() => {
+    if (drilldown && !detailWidget) setDrilldown(null);
+  }, [drilldown, detailWidget]);
   const exportRequest = useOperationRequest('dashboard-export');
-  const exportSummary = getDashboardWidgetSourceSummary(payload, exportWidget);
+  const exportSummary = dashboardExportSource(payload, exportWidget);
   const exportTableKey = exportSummary.exportTableKey ?? '';
-  const exportSourceColumns = getMetricColumns(payload, exportTableKey);
+  const exportSourceColumns = exportWidget?.viewKey && exportWidget.type === 'table'
+    ? getDetailColumns(payload, exportTableKey) : getMetricColumns(payload, exportTableKey);
   const exportView = exportWidget && exportTableKey ? getWidgetView(payload, exportWidget) : undefined;
   const exportColumns = exportView ? getViewColumns(exportView, exportSourceColumns) : exportSourceColumns;
   const exportApplicableFilters = mergeFiltersForColumns(
@@ -92,17 +79,21 @@ export function useDashboardEditorController({
     normalizeWidgetFilters(exportWidget?.filters, exportSourceColumns),
   );
   const exportSearch = exportView ? getViewSearch(exportView) : '';
+  const scope = getViewSearchScope(exportView);
   const exportSort = exportView ? getViewSort(exportView, exportSourceColumns) : [];
-  const exportRows = applyLocalViewRows(exportTableKey ? payload.tableData[exportTableKey] ?? [] : [], exportSourceColumns, exportApplicableFilters, exportSearch, exportSort);
-  const exportCountQuery = useTableQueryResult(payload, useMemo<TableQueryRequest | null>(() => exportTableKey && exportColumns.length ? {
+  const exportScope: TableQueryRequest = {
     mode: 'detail',
     tableKey: exportTableKey,
-    columns: exportColumns.slice(0, 1),
+    metricKey: exportSummary.metricKey,
     filters: exportApplicableFilters,
     search: exportSearch,
-    limit: 1,
+    searchTerms: scope.searchTerms,
+    searchColumns: scope.searchColumns ?? ((exportSearch || scope.searchTerms) && exportWidget?.type !== 'table' ? exportSourceColumns : undefined),
     offset: 0,
-  } : null, [exportTableKey, exportColumns, exportApplicableFilters, exportSearch]));
+  };
+  const exportCountQuery = useTableQueryResult(payload, exportTableKey && exportColumns.length ? {
+    ...exportScope, columns: exportColumns.slice(0, 1), limit: 1,
+  } : null, dataRevision);
   const effectiveLayout = appendDashboardLayoutItems(
     [], layout.length ? layout : widgets.map((widget, index) => getDefaultLayoutForType(widget.type, widget.id, index)),
   );
@@ -119,25 +110,34 @@ export function useDashboardEditorController({
     });
   }, [setLayout, widgets]);
 
+  const preview = exportCountQuery.status === 'succeeded' && !exportCountQuery.hasPreviousResult ? exportCountQuery.result : null;
+  const retryCount = ['failed', 'timed-out', 'canceled'].includes(exportCountQuery.status);
   async function exportFilteredRows() {
     if (!exportTableKey || !exportColumns.length || exportSummary.exportUnavailableReason) {
       Toast.warning(exportSummary.exportUnavailableReason ?? '当前组件没有可导出的字段');
       return;
     }
+    if (retryCount) {
+      exportCountQuery.retry();
+      Toast.info('正在重新核对行数，完成后可导出');
+      return;
+    }
+    if (!preview?.filteredRows) return;
     const name = exportSummary.exportName ?? '数据源';
-    return exportDetailCsv(exportRequest, payload, {
-      tableKey: exportTableKey, columns: exportColumns,
-      filters: exportApplicableFilters, search: exportSearch, sort: exportSort,
+    const outcome = await exportDetailCsv(exportRequest, payload, {
+      ...exportScope, columns: exportColumns, sort: exportSort,
     }, {
       fileName: `${name}_筛选明细`,
       success: (count) => `已导出“${name}”${count} 行筛选明细`,
       failure: '导出失败',
-    });
+    }, preview);
+    if (outcome === 'stale') exportCountQuery.retry();
   }
-  function upsertFieldFilter(
+  function setFieldFilter(
     widget: DashboardWidget, field: string, operator: DashboardFilterOperator,
-    value: string, activeFilterId?: string,
+    value: string, message?: string, activeFilterId?: string,
   ) {
+    if (!field) return;
     if (!getDashboardFilterSourceTableKey(payload, widget, field)) {
       Toast.warning(`无法确定 ${field} 来自哪个数据源，请在筛选中心中明确选择`);
       return;
@@ -145,37 +145,25 @@ export function useDashboardEditorController({
     setFilters((current) => upsertDashboardFieldControlFilter(
       payload, widget, current, field, operator, value, activeFilterId,
     ));
-  }
-  function setFieldFilter(
-    widget: DashboardWidget, field: string, operator: DashboardFilterOperator,
-    value: string, message?: string, activeFilterId?: string,
-  ) {
-    if (!field) return;
-    upsertFieldFilter(widget, field, operator, value, activeFilterId);
     if (message) Toast.success(message);
   }
-  function applyChartCrossFilter(widget: DashboardWidget, field: string, value: string) {
-    if (!field) return;
-    if (widget.dataMode === 'relationship') {
-      if (widget.crossFilter !== false) {
-        upsertFieldFilter(widget, field, 'equals', value);
-        Toast.success(`已按跨表字段 ${field} = ${value} 筛选，请保存改动`);
-      }
-      return;
+  function applyChartCrossFilter(widget: DashboardWidget, field: string, value: string, bounds?: DashboardFilterRule[]) {
+    const link = widget.crossFilter !== false;
+    const drill = widget.drillDown !== false && widget.dataMode !== 'relationship';
+    if (!field || (!link && !drill)) return;
+    const range = widget.type === 'line' && widget.dataMode !== 'relationship'
+      ? dateRangeForTimeGrain(value, widget.timeGrain) : null;
+    const points: DashboardFilterRule[] = bounds ?? [{
+      ...createFilterRule(field), operator: range ? 'between' : value === '' ? 'empty' : 'equals',
+      value: range ? encodeRangeFilterValue(...range) : value,
+    }];
+    if (link) {
+      const source = getDashboardFilterSourceTableKey(payload, widget, field);
+      if (!source) { Toast.warning('请先确认字段的数据源'); return; }
+      setFilters(current => replaceChartFilters(current, widget, points, source));
     }
-    if (widget.crossFilter !== false && widget.type === 'line' && widget.timeGrain && isDateLikeColumn(field)) {
-      const range = dateRangeForTimeGrain(value, widget.timeGrain);
-      if (range) {
-        upsertFieldFilter(widget, field, 'between', encodeRangeFilterValue(range[0], range[1]));
-        if (widget.drillDown !== false) setDrilldown({ widget, openedAt: Date.now() });
-        Toast.success(`已按 ${field} ${range[0]} 至 ${range[1]} 筛选${widget.drillDown !== false ? '并打开明细' : ''}`);
-        return;
-      }
-    }
-    if (widget.crossFilter !== false) upsertFieldFilter(widget, field, 'equals', value);
-    if (widget.drillDown !== false) setDrilldown({ widget, pointFilter: { field, value }, openedAt: Date.now() });
-    if (widget.crossFilter !== false && widget.drillDown !== false) Toast.success(`已按 ${field} = ${value} 筛选并打开明细`);
-    else if (widget.crossFilter !== false) Toast.success(`已按 ${field} = ${value} 筛选`);
+    if (drill) openWidgetDrilldown(widget, points);
+    if (link) Toast.success('已按 ' + field + ' ' + (value || '为空') + ' 筛选' + (drill ? '并打开明细' : ''));
   }
   function clearFieldFilter(widget: DashboardWidget, field: string, activeFilterId?: string) {
     if (!field) return;
@@ -220,10 +208,12 @@ export function useDashboardEditorController({
     dropActive,
     zoom,
     setZoom,
-    drilldown,
+    drilldown: drilldown && detailWidget ? { ...drilldown, widget: detailWidget } : null,
     setDrilldown,
     effectiveLayout,
-    exportFilteredCount: exportCountQuery.result?.filteredRows ?? exportRows.length,
+    exportFilteredCount: preview?.filteredRows,
+    retryCount,
+    hasColumns: exportColumns.length > 0,
     exportRequest,
     exportFilteredRows,
     setFieldFilter,

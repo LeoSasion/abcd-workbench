@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
 import { ApiResponseError } from './apiClient';
 import { createUserWorkspace as createUserWorkspaceConfig, createWorkspace as createWorkspaceConfig, updateUserWorkspacePassword, updateWorkspaceLifecycleStatus, verifyUserWorkspace } from './workspaceApi';
-import { getActiveWorkspaceKey, getUserWorkspaceToken, setActiveUserWorkspaceKey, setActiveWorkspaceKey, setUserWorkspaceToken, type WorkspaceRequestScope } from './workspaceClient';
+import { getActiveWorkspaceKey, getUserWorkspaceToken, reloadInWorkspace as activate, setUserWorkspaceToken, type WorkspaceRequestScope } from './workspaceClient';
 import type { UserWorkspaceInfo, WorkspaceInfo } from './types';
 import type { WorkspaceScopeGuard, WorkspaceNavigationRegistry } from './workspaceNavigationTypes';
 import { stableMutationErrorMessage, stableMutationFailureOutcome, useLatestRequest, type StableMutationOutcome } from './useLatestRequest';
@@ -52,12 +52,6 @@ export function useWorkspaceActions({
     }
   }
 
-  function activate(workspaceKey: string, userWorkspaceKey = '') {
-    if (userWorkspaceKey) setActiveUserWorkspaceKey(userWorkspaceKey);
-    setActiveWorkspaceKey(workspaceKey);
-    window.location.reload();
-  }
-
   function switchUserWorkspace(workspace: UserWorkspaceInfo, password = '', memberKey = 'local-owner') {
     if (workspace.key === activeUserWorkspace?.key) return;
     guardDashboardChanges('切换用户工作区', () => {
@@ -99,9 +93,9 @@ export function useWorkspaceActions({
       if (!isCurrent()) return;
       publishRegistry(response);
       onSuccess?.();
-      if (!restoring && 'userWorkspaces' in response && response.activeUserWorkspaceKey !== workspace.key) {
-        setActiveUserWorkspaceKey(response.activeUserWorkspaceKey);
-        window.location.reload();
+      if (!restoring && 'userWorkspaces' in response && workspace.key === activeUserWorkspace?.key) {
+        const next = response.userWorkspaces.find(item => item.key === response.activeUserWorkspaceKey);
+        if (next && next.key !== workspace.key) activate(next.defaultWorkspaceKey, next.key);
         return;
       }
       Toast.success(`已${verb}：${workspace.name}`);

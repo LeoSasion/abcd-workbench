@@ -1,6 +1,6 @@
 # CLI：语义层与关系建模
 
-更新时间：2026-08-31
+更新时间：2026-12-12
 
 返回 [CLI 集成与维护参考](integration.md)。关系配置不改写原始表；跨表分析必须能追溯到字段映射、过滤、预聚合和验证结果。
 
@@ -73,6 +73,8 @@ python bi_cli.py --workspace <workspace-key> add-relationship-widget --dashboard
 ```
 
 筛选写作 `left:字段:操作符:值` 或 `right:字段:操作符:值`。`--minimum-group-count` 在聚合后、排序和 Top N 前排除样本不足分组，不等同于行筛选。
+
+`match-rate` 逐组返回 `匹配行数` 和 `分母行数`。`sqlShape.denominatorScope` 为 `all-left` 或 `post-join-filtered-left`，`rightFilterAfterJoin` 标记是否在关联后筛选了右表。来源限定、查询筛选和金额重复归因的区别见[关联建模](../../product/relationship-modeling.md#金额对账与匹配率)。预览对账中的 `duplicateAttributionGroups`、`duplicateAttributionTotal` 分别记录重复归因的组数与不相抵的影响金额。查询报错时保留原定义，按同一范围重新验证。
 
 关系组件保存全部映射、关系过滤、预聚合、字段来源和聚合。存在同签名关系时绑定 `relationKey`；历史组件可先预览再回填：
 

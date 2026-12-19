@@ -19,7 +19,7 @@ from import_dashboard_data import (
 from product_hardening import record_audit_event
 from relationship_tools import RELATIONSHIP_REFERENCE_SOURCES, datetime_expr, load_relationships, table_has_unique_key
 from semantic_vocabulary import semantic_keywords
-from sqlite_helpers import quote_identifier, row_to_dict, table_columns, table_count, table_exists
+from sqlite_helpers import quote_identifier, stripped_text_sql, row_to_dict, table_columns, table_count, table_exists
 from storage_engine import sha256_file
 from stored_json import contains_any_json_string, decode_coerced_json_object_or_empty
 from workspace_database import add_database_column
@@ -326,7 +326,7 @@ def load_talent_conflict_source_snapshot(
         SELECT TRIM(CAST({quote_identifier(source_field)} AS TEXT)) AS source_value,
                {source_time_sql} AS source_time
         FROM {quote_identifier(table_key)}
-        WHERE TRIM(CAST({quote_identifier(talent_id_field)} AS TEXT)) = ?
+        WHERE {stripped_text_sql(quote_identifier(talent_id_field))} = ?
           AND TRIM(CAST({quote_identifier(source_field)} AS TEXT)) <> ''
         ORDER BY {order_clause}
         LIMIT 1
@@ -348,6 +348,20 @@ def sync_talent_sources(
     scanned_rows = 0
     inserted_count = 0
     source_summaries: list[dict] = []
+    # Previous versions could store a tab-padded primary key. Do not insert
+    # another spelling or silently change the identity of an existing record.
+    normalized_key = stripped_text_sql(quote_identifier("达人ID"))
+    padded_ids = [row[0] for row in connection.execute(
+        f'SELECT {normalized_key} FROM {quote_identifier(TALENT_MAP_TABLE)} WHERE "达人ID" <> {normalized_key} AND {normalized_key} <> \'\''
+    )]
+    if padded_ids:
+        for source in sources:
+            source_key = stripped_text_sql(quote_identifier(source["talentIdField"]))
+            if connection.execute(
+                f'SELECT 1 FROM {quote_identifier(source["tableKey"])} '
+                f'WHERE {source_key} IN (SELECT unnest(?)) LIMIT 1', (padded_ids,),
+            ).fetchone():
+                raise ValueError("已有达人ID含首尾空白，与本次同步冲突，请先核对达人映射")
     for source in sources:
         table_key = str(source["tableKey"])
         talent_id_field = str(source["talentIdField"])
@@ -355,10 +369,10 @@ def sync_talent_sources(
         cursor = connection.execute(
             f"""
             INSERT OR IGNORE INTO {quote_identifier(TALENT_MAP_TABLE)} ("达人ID", "达人昵称", "创建时间", "更新时间")
-            SELECT DISTINCT TRIM(CAST({id_field_sql} AS TEXT)), '', ?, ?
+            SELECT DISTINCT {stripped_text_sql(id_field_sql)}, '', ?, ?
             FROM {quote_identifier(table_key)}
             WHERE {id_field_sql} IS NOT NULL
-              AND TRIM(CAST({id_field_sql} AS TEXT)) <> ''
+              AND {stripped_text_sql(id_field_sql)} <> ''
             """,
             (timestamp, timestamp),
         )
@@ -406,12 +420,12 @@ def sync_talent_sources(
         value_predicate = " OR ".join(f"TRIM(CAST({quote_identifier(field)} AS TEXT)) <> ''" for _, field, _ in bindings)
         source_rows = connection.execute(
             f"""
-            SELECT TRIM(CAST({id_field_sql} AS TEXT)) AS talent_id,
+            SELECT {stripped_text_sql(id_field_sql)} AS talent_id,
                    {nickname_sql} AS nickname_value,
                    {video_account_sql} AS video_account_value,
                    {source_time_sql} AS source_time
             FROM {quote_identifier(table_key)}
-            WHERE TRIM(CAST({id_field_sql} AS TEXT)) <> ''
+            WHERE {stripped_text_sql(id_field_sql)} <> ''
               AND ({value_predicate})
             ORDER BY {order_clause}
             """

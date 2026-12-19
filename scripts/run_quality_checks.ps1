@@ -1,6 +1,9 @@
 param(
     [string]$Python = $env:BI_PYTHON,
-    [string]$Url = $env:UI_AUDIT_URL,
+    [string]$Url,
+    [switch]$Synthetic,
+    [switch]$Publish,
+    [string]$Receipt,
     [switch]$SkipDeployRestart,
     [switch]$SkipVisual
 )
@@ -13,7 +16,17 @@ if ($PSVersionTable.PSVersion.Major -lt 6) {
 . $runtimeSetup
 
 $Python = & (Get-CheckScriptInvocationPath (Join-Path $PSScriptRoot "lib\resolve_check_python.ps1")) -Python $Python
-$targetUrl = if ($Url) { $Url } else { "http://localhost:8765/" }
+if ($Publish -and ($SkipDeployRestart -or -not $Receipt -or $Synthetic -or $Url)) {
+    throw "Publishing requires a reviewed full -Receipt and no synthetic runtime flags."
+}
+if ($Url -or $Synthetic) {
+    if (-not $Synthetic -or $Url -notmatch '^http://127\.0\.0\.1:([1-6]\d{4})/?$' -or [int]$Matches[1] -gt 65535) {
+        throw "Runtime tests require -Synthetic -Url http://127.0.0.1:<five-digit fixture port>"
+    }
+}
+$targetUrl = $Url
+$checkInterfaces = -not $SkipVisual
+if (-not $Synthetic) { $SkipVisual = $true }
 $visualSummaryPath = Join-Path $root "tmp\ui-audit\summary.json"
 $visualOutputDir = Join-Path $root "tmp\ui-audit"
 $themeVisualSummaryPath = Join-Path $root "tmp\ui-theme-audit\summary.json"
@@ -47,23 +60,41 @@ function Show-JsonSummary {
 
 Write-Host "[quality 1/9] Full regression checks"
 $regressionParameters = @{ Python = $Python }
-& (Get-CheckScriptInvocationPath (Join-Path $PSScriptRoot "run_regression_checks.ps1")) @regressionParameters
+if ($Receipt) {
+    # A single value emitted by an if-expression unrolls into a scalar before splatting.
+    $receiptOptions = @("--verify-receipt", $Receipt)
+    if ($checkInterfaces -or $Publish) { $receiptOptions += "--require-ui" }
+    & $Python -I -X utf8 -B scripts/isolated_regression.py @receiptOptions
+} else {
+    $regressionParameters.DualUi = $checkInterfaces
+    & (Get-CheckScriptInvocationPath (Join-Path $PSScriptRoot "run_regression_checks.ps1")) @regressionParameters
+}
 if ($LASTEXITCODE -ne 0) {
     throw "Full regression checks failed"
 }
 
-if (-not $SkipDeployRestart) {
+if ($Publish) {
     Write-Host "[quality 2/9] Deploy latest frontend build"
+    # The regression build belongs to the disposable tree, never to this checkout.
+    & (Get-CheckScriptInvocationPath (Join-Path $PSScriptRoot "build_frontend.ps1"))
+    node scripts\regression_frontend_bundle_budget.mjs
+    if ($LASTEXITCODE -ne 0) { throw "Deployment bundle budget failed" }
+    & $Python -I -X utf8 -B scripts/isolated_regression.py --verify-receipt $Receipt --check-build
+    if ($LASTEXITCODE -ne 0) { throw "Deployment blocked by source or bundle drift" }
     & (Get-CheckScriptInvocationPath (Join-Path $PSScriptRoot "deploy_frontend.ps1")) -SkipBuild
     if ($LASTEXITCODE -ne 0) {
         throw "Frontend deploy failed"
     }
 
+    node scripts/regression_frontend_deploy_freshness.mjs
+    if ($LASTEXITCODE -ne 0) { throw "Release freshness failed" }
     Write-Host "[quality 3/9] Restart dashboard service"
-    & (Get-CheckScriptInvocationPath (Join-Path $PSScriptRoot "restart_dashboard_server.ps1"))
+    & (Get-CheckScriptInvocationPath (Join-Path $PSScriptRoot "restart_dashboard_server.ps1")) -PythonPath $Python
     if ($LASTEXITCODE -ne 0) {
         throw "Dashboard service restart failed"
     }
+    $entry = Invoke-WebRequest -Uri 'http://127.0.0.1:8765/' -UseBasicParsing -TimeoutSec 15 -MaximumRedirection 0
+    if ($entry.StatusCode -ne 200) { throw "Service health check failed" }
 } else {
     Write-Host "[quality 2/9] Deploy/restart skipped"
     Write-Host "[quality 3/9] Dashboard service restart skipped"

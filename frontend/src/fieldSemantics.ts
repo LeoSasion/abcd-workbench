@@ -64,11 +64,17 @@ export function getFieldSemanticsForTable(payload: DashboardDataPayload, tableKe
   return fields;
 }
 
+export function sourceRole(semantic: FieldSemanticConfig | undefined, column: string) {
+  if ((!semantic || semantic.source === 'auto' && semantic.role === 'text')
+    && /(渠道|类目|类别|来源|城市|省份)$/.test(column)) return 'dimension';
+  return semantic?.role;
+}
+
 export function fieldSemanticRoleLabel(role: string | undefined): string {
-  if (role === 'time') return '时间';
-  if (role === 'measure') return '指标';
-  if (role === 'dimension') return '维度';
-  if (role === 'identifier') return '标识';
+  if (role === 'time') return '日期时间';
+  if (role === 'measure') return '数值';
+  if (role === 'dimension') return '分类';
+  if (role === 'identifier') return '编号';
   if (role === 'status') return '状态';
   if (role === 'text') return '文本';
   return '未识别';
@@ -81,10 +87,13 @@ export function formatProfilePercent(value: number | undefined): string {
 }
 
 export function fieldProfileTypeLabel(profile: FieldValueProfile | undefined, semantic: FieldSemanticConfig | undefined, sampleGroupable?: () => boolean): string {
-  if (profile?.analysis) return profile.analysis.label;
+  const kind = profile?.analysis?.kind ?? profile?.analysisKind;
+  if (kind) return { number: '数值字段', time: '时间字段', category: '分类字段', identifier: '编号字段', text: '文本字段' }[kind];
+  if (profile?.analysis?.label) return profile.analysis.label;
   if (semantic?.role === 'time') return '时间字段';
-  if (semantic?.role === 'identifier') return '标识字段';
-  if (profile?.valueType === 'number' || (profile?.numericRatio ?? 0) >= 0.75) return '数值字段';
+  if (semantic?.role === 'identifier') return '编号字段';
+  if (semantic?.role === 'dimension' || semantic?.role === 'status') return '分类字段';
+  if (semantic?.role === 'measure' || profile?.valueType === 'number' || (profile?.numericRatio ?? 0) >= 0.75) return '数值字段';
   if (profile ? profile.groupable : sampleGroupable?.()) return '分类字段';
   return '文本字段';
 }
@@ -133,13 +142,13 @@ export function relationshipPreAggregationFieldCapabilities(
     const role = String(semantic?.role ?? '').trim().toLowerCase();
     const blockedRoleLabels: Record<string, string> = {
       time: '日期字段',
-      dimension: '维度字段',
-      identifier: '标识字段',
+      dimension: '分类字段',
+      identifier: '编号字段',
       status: '状态字段',
       text: '文本字段',
     };
     if (blockedRoleLabels[role]) {
-      return { numeric: false, typeLabel: blockedRoleLabels[role], reason: `字段语义为${fieldSemanticRoleLabel(role)}，只允许透传原值` };
+      return { numeric: false, typeLabel: blockedRoleLabels[role], reason: `字段用途为${fieldSemanticRoleLabel(role)}，只允许透传原值` };
     }
     if ((semantic?.usage as Record<string, unknown> | undefined)?.aggregatable === false) {
       return { numeric: false, typeLabel: '非计算字段', reason: '字段语义明确标记为不可聚合，只允许透传原值' };
@@ -148,7 +157,7 @@ export function relationshipPreAggregationFieldCapabilities(
       return { numeric: false, typeLabel: '日期字段', reason: '日期和时间字段只允许透传原值' };
     }
     if (isRelationshipIdentifierField(field)) {
-      return { numeric: false, typeLabel: '标识字段', reason: '编号或 ID 只用于匹配，只允许透传原值' };
+      return { numeric: false, typeLabel: '编号字段', reason: '编号或 ID 只用于匹配，只允许透传原值' };
     }
 
     const profile = profiles.get(field);
@@ -209,7 +218,7 @@ export function relationshipFieldProfilePurpose(
   if (profile.groupable && (role === 'dimension' || role === 'status' || role === 'text')) {
     return { tone: 'groupable', title: '适合分组/筛选', body: '样本里有少量重复取值，适合做图表维度、筛选器或字段取值画像。' };
   }
-  if (role === 'measure') return { tone: 'measure', title: '适合做指标', body: '字段更像金额或数量，通常用于求和、均值等聚合，不建议直接当关联字段。' };
+  if (role === 'measure') return { tone: 'measure', title: '适合汇总数值', body: '字段更像金额或数量，通常用于求和、均值等聚合，不建议直接当关联字段。' };
   if (role === 'time' || isDateLikeColumn(field)) return { tone: 'time', title: '适合时间口径', body: '字段更适合做时间筛选、趋势分组或排序，不适合用作跨表主键。' };
   if (profile.truncated || profile.distinctCount > 15) return { tone: 'detail', title: '高基数字段', body: '取值种类较多，更适合明细搜索或标识参考；是否能关联要依赖样本重合。' };
   return { tone: 'detail', title: '适合明细查看', body: '当前样本没有明显分类特征，建议结合字段含义和预览结果判断用途。' };

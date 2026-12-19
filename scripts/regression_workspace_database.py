@@ -28,6 +28,7 @@ from import_job_runtime import (
     complete_first_import_batch,
     create_import_job,
     ensure_import_runtime_tables,
+    pending_first_import_batch,
     persist_upload_stream,
     reserve_first_import_batch,
     update_import_job,
@@ -41,7 +42,7 @@ from bi_metadata import (
     replace_table_field_configs,
     sample_distinct_ratio,
 )
-from field_profiles import load_or_refresh_field_profiles
+from field_profiles import load_cached_field_profiles, load_or_refresh_field_profiles
 from relationship_tools import (
     RELATION_TABLE,
     build_relationship_query,
@@ -441,6 +442,11 @@ def exercise_first_import_batch_contract(engine: str, path: Path) -> dict[str, o
                 ("importjob_case_sandbox_batch", "test-user", f"test-{engine}".upper(), replacement_key, "planning", "{}"),
             ],
         )
+        own = dict(actor="local-owner", role="owner", source="frontend")
+        pending = pending_first_import_batch(connection, "test-user", f"test-{engine}", **own)
+        assert pending["succeededFiles"] == 1 and pending["activeJobs"] == 0
+        assert pending_first_import_batch(connection, "another-user", f"test-{engine}", **own) is None
+        assert pending_first_import_batch(connection, "test-user", "another-sandbox", **own) is None
         assert_first_import_batch_job_allowed(connection, {
             "userWorkspaceKey": "test-user",
             "workspaceKey": f"test-{engine}",
@@ -487,6 +493,11 @@ def exercise_first_import_batch_contract(engine: str, path: Path) -> dict[str, o
             replacement_key,
         )
         assert completed["status"] == "completed"
+        assert pending_first_import_batch(connection, "test-user", f"test-{engine}", **own) is None
+        assert complete_first_import_batch(connection, "test-user", f"test-{engine}", replacement_key) == completed
+        assert cancel_first_import_batch(
+            connection, "test-user", f"test-{engine}", replacement_key, expected_revision=pending["revision"],
+        ) == completed
         assert_first_import_batch_job_allowed(connection, {
             "userWorkspaceKey": "test-user",
             "workspaceKey": f"test-{engine}",
@@ -583,7 +594,7 @@ def exercise_first_import_batch_scope(path: Path) -> None:
                 seed(key, alias, status)
         expected = snapshot()
         with connection:
-            assert cancel_first_import_batch(connection, *scope, local_key)["status"] == "canceled"
+            assert cancel_first_import_batch(connection, *scope, local_key, actor="local-actor")["status"] == "canceled"
         canceled = snapshot()
         assert canceled[scope][4] == "canceled"
         assert {key: row for key, row in canceled.items() if key != scope} == {
@@ -613,6 +624,15 @@ def exercise_first_import_batch_scope(path: Path) -> None:
 def exercise_engine(engine: str, path: Path) -> dict[str, object]:
     assert engine == "duckdb"
     descriptor = create_database(engine, path)
+    with workspace_database(descriptor, purpose="query", project_root=ROOT) as connection:
+        assert database_table_names(connection) == []
+        connection.execute("ATTACH ':memory:' AS other")
+        connection.execute('CREATE TABLE other."other_items" ("hidden" INTEGER)')
+        connection.execute('CREATE INDEX "other_index" ON other."other_items" ("hidden")')
+        assert database_table_names(connection) == []
+        assert not database_table_exists(connection, "other_items")
+        assert database_table_columns(connection, "other_items") == []
+        assert not database_index_exists(connection, "other_index")
     with workspace_database(descriptor, purpose="query", project_root=ROOT) as connection:
         connection.execute("CREATE SEQUENCE item_id_sequence START 1")
         identity = "INTEGER PRIMARY KEY DEFAULT nextval('item_id_sequence')"
@@ -661,6 +681,15 @@ def exercise_engine(engine: str, path: Path) -> dict[str, object]:
         assert database_table_exists(connection, "items")
         assert "items" in database_table_names(connection)
         assert database_table_columns(connection, "items") == ["id", "name", "score"]
+        connection.execute('CREATE TEMP TABLE "temporary_items" ("id" INTEGER)')
+        connection.execute('CREATE TEMP TABLE "items" ("shadow" INTEGER)')
+        assert database_table_columns(connection, "items") == ["id", "name", "score"]
+        connection.execute('DROP TABLE temp."items"')
+        connection.execute('CREATE VIEW "items_view" AS SELECT "name" FROM "items"')
+        for non_table in ("missing_items", "temporary_items", "items_view"):
+            assert not database_table_exists(connection, non_table)
+            assert database_table_columns(connection, non_table) == []
+        connection.execute('DROP VIEW "items_view"')
         indexes = list_database_indexes(connection, "items")
         named_index = next(item for item in indexes if item.name == "idx_items_name")
         assert named_index.unique and named_index.columns == ("name",)
@@ -1502,6 +1531,38 @@ def exercise_index_recommendation_aliases(path: Path) -> None:
         assert all("fixture mutation" not in item["reasons"] for item in recommendations[1:])
 
 
+def exercise_profile_batches(path: Path) -> None:
+    descriptor = create_database("duckdb", path)
+    with workspace_database(descriptor, purpose="profile-batches", project_root=ROOT) as connection:
+        connection.execute("""CREATE TABLE "明细" AS
+            SELECT i AS id, IF(i % 5 = 0, NULL, CAST(i AS VARCHAR)) AS "编号",
+                   IF(i % 2 = 0, 'A', 'B') AS "状态", '   ' AS "空白", (-15)::BIGINT AS "负值"
+            FROM range(400000) t(i)""")
+        connection.commit()
+        fields = ["编号", "状态", "空白", "负值"]
+        args = (connection, "明细", fields, 400000)
+
+        def cancel(index, field):
+            if index == 2:
+                raise InterruptedError(field)
+
+        try:
+            load_or_refresh_field_profiles(*args, force_refresh=True, before_field=cancel)
+        except InterruptedError:
+            pass
+        else:
+            raise AssertionError("profile cancellation was ignored")
+        assert not load_cached_field_profiles(*args), "cancelled runs must not publish partial profiles"
+        for _ in range(2):
+            profiles = load_or_refresh_field_profiles(*args, force_refresh=True)
+            ids, status, blanks, signed = profiles
+            assert ids["truncated"] and ids["nonEmptyCount"] == 320000 and ids["emptyCount"] == 80000
+            assert status["values"] == [{"value": "A", "count": 200000}, {"value": "B", "count": 200000}]
+            assert not blanks["values"] and blanks["emptyCount"] == 400000
+            assert signed["values"] == [{"value": "-15", "count": 400000}]
+            assert load_cached_field_profiles(*args) == profiles
+
+
 def exercise_metadata_query_caches(path: Path) -> dict[str, object]:
     from unittest.mock import patch
     import analysis_matching
@@ -1530,7 +1591,8 @@ def exercise_metadata_query_caches(path: Path) -> dict[str, object]:
             patch.object(bi_metadata, "relationship_name_score", wraps=bi_metadata.relationship_name_score) as score,
         ):
             before = recommend_relationships(connection, limit=100)
-            assert len(before) == 15
+            assert len(before) == 10, "only the five nonempty tables can share a key"
+            assert all("table_5" not in (item["leftTableKey"], item["rightTableKey"]) for item in before)
             assert sample.call_count == 6, "six fields need six samples, including the empty field"
             assert len({tuple(call.args[1:]) for call in sample.call_args_list}) == 6
             assert score.call_count == 1, "identical field-name pairs need only one score per request"
@@ -1545,8 +1607,15 @@ def exercise_metadata_query_caches(path: Path) -> dict[str, object]:
             assert sample.call_count == 6, "samples must refresh on the next request"
             assert score.call_count == 1, "name scores must refresh on the next request"
             assert len(after) == 15 and all(item["overlapRatio"] == 1 for item in after)
-            assert any(item["overlapRatio"] == 0 for item in before)
+            assert all(item["overlapRatio"] > 0 for item in before)
+        for records in ("('A'), ('A')", "('C'), ('D')"):
+            connection.execute('DELETE FROM "table_5"')
+            connection.execute(f'INSERT INTO "table_5" VALUES {records}')
+            assert len(recommend_relationships(connection, limit=100)) == 10, "skip constants and disjoint keys"
 
+        # Restore the six matching tables for the independent navigation-alias check.
+        connection.execute('DELETE FROM "table_5"')
+        connection.execute('INSERT INTO "table_5" VALUES (\'A\'), (\'B\')')
         connection.execute('INSERT INTO "应用导航" VALUES (?, ?, ?, ?, ?, ?)',
                            (6, "table-zero-alias", "Last name for table zero", "table", "table_0", 6))
         with patch.object(bi_metadata, "relationship_candidate_fields",
@@ -1755,6 +1824,59 @@ def exercise_ai_metadata_validation_cache(path: Path) -> dict[str, object]:
         assert metadata.read_metric(connection, "metric-batch")["name"] == "last", "caller rollback restores the first update"
     return {"metrics": 10, "schemaReadsPerTable": 1, "fieldResolutionsPerTable": 1,
             "schemaAndCalculationRefresh": True, "prunePreviewAndApply": True}
+
+
+def exercise_field_checks(path: Path) -> dict[str, object]:
+    from unittest.mock import patch
+    from field_checks import field_check_stats
+
+    descriptor = create_database("duckdb", path)
+    with workspace_database(descriptor, purpose="selected-field-regression", project_root=ROOT) as db:
+        db.execute('CREATE TABLE sample ("原始字段" TEXT, "其他字段" TEXT)')
+
+        def inspect(values, *checks):
+            db.execute("DELETE FROM sample")
+            if values:
+                db.executemany("INSERT INTO sample VALUES (?, 'never read')", [(value,) for value in values])
+            with patch.object(db, "execute", wraps=db.execute) as query:
+                result = field_check_stats(db, "sample", "原始字段", list(checks))
+            assert query.call_count == 1
+            sql = query.call_args.args[0].lower()
+            assert "其他字段" not in sql
+            if checks == ("blank",):
+                assert all(phrase not in sql for phrase in ("distinct", "order by", "group by", "median(", "try_cast", "limit "))
+            if "median" not in checks:
+                assert "median(" not in sql
+            return result
+
+        assert inspect([None, "", "\t", "\r\n", "\u3000 ", "\u00a0", " 3 "], "blank") == {"rows": 7, "blank": 6}
+        assert inspect(["0001", "1", " 1 ", "", None], "blank", "duplicates") == {"rows": 5, "blank": 2, "duplicates": 1}
+        assert inspect(["A", "B", " B ", " "], "top") == {"rows": 4, "nonEmpty": 3,
+            "top": [{"value": "B", "count": 2}, {"value": "A", "count": 1}]}
+        assert inspect([], "top", "blank", "distinct") == {"rows": 0, "nonEmpty": 0, "blank": 0, "distinct": 0, "top": []}
+        assert inspect([None, " "], "top", "duplicates") == {"rows": 2, "nonEmpty": 0, "duplicates": 0, "top": []}
+        values = [" - ", "", " ", "0", "￥1,000", "20%", "n/a", "1,2"]
+        assert inspect(values, "zeroDash", "blank") == {"rows": 8, "blank": 2, "dash": 1, "zero": 1}
+        assert inspect(values, "zeroDash", "numberFormat", "median") == {
+            "rows": 8, "dash": 1, "zero": 1, "numbers": 3, "invalidNumbers": 2, "median": .2}
+        zeros = ["0000,000", "0000", "0,000", "¥00,000.00", "-.0%", "0,0", "-"]
+        assert inspect(zeros, "zeroDash") == {"rows": 7, "zero": 4, "dash": 1}
+        assert inspect(zeros, "zeroDash", "numberFormat") == {
+            "rows": 7, "zero": 4, "dash": 1, "numbers": 4, "invalidNumbers": 2}
+        assert inspect(["2024/2/29", "2025-02-29", "2026-04-30 18:20", "-", ""], "dateFormat", "dateRange") == {
+            "rows": 5, "dash": 1, "dates": 2, "invalidDates": 1, "earliest": "2024-02-29 00:00:00", "latest": "2026-04-30 18:20:00"}
+        assert inspect(["", "　测 试 ", "😄"], "spaces", "length") == {"rows": 3, "spaces": 1, "shortest": 1, "longest": 3}
+        assert inspect(["-1", "0", ".5", "1", "10", "100", "1000", "10000"], "distribution") == {"rows": 8, "distribution": [1] * 8}
+        assert field_check_stats(db, "sample", "计算列", ["range"], value_expression='cast("原始字段" as double) * 2') == {
+            "rows": 8, "minimum": -2, "maximum": 20000}
+        for invalid in ([], [None], ["Unknown"], ["top", "median"]):
+            try:
+                field_check_stats(db, "sample", "原始字段", invalid)
+                raise AssertionError("invalid checks accepted")
+            except ValueError:
+                pass
+        assert not database_table_exists(db, "字段画像缓存")
+    return {"oneStatement": True, "noProfileWrite": True}
 
 
 def exercise_typed_field_analysis(path: Path) -> dict[str, object]:
@@ -2064,8 +2186,10 @@ def main() -> None:
             root / "workspace-snapshot.duckdb",
         )
         product_query_chain = exercise_duckdb_product_query_chain(root)
+        exercise_profile_batches(root / "profile-batches.duckdb")
         metadata_query_caches = exercise_metadata_query_caches(root / "metadata-caches.duckdb")
         ai_metadata_validation_cache = exercise_ai_metadata_validation_cache(root / "ai-metadata-validation.duckdb")
+        field_checks = exercise_field_checks(root / "selected-fields.duckdb")
         typed_field_analysis = exercise_typed_field_analysis(root / "typed-profiles.duckdb")
         field_profile_cache_scope = exercise_field_profile_cache_scope(root / "profile-cache-scope.duckdb")
         payload_metadata_reads = exercise_payload_metadata_reads(root / "payload-metadata.duckdb")
@@ -2111,6 +2235,7 @@ def main() -> None:
             "productQueryChain": product_query_chain,
             "metadataQueryCaches": metadata_query_caches,
             "aiMetadataValidationCache": ai_metadata_validation_cache,
+            "fieldChecks": field_checks,
             "typedFieldAnalysis": typed_field_analysis,
             "fieldProfileCacheScope": field_profile_cache_scope,
             "payloadMetadataReads": payload_metadata_reads,

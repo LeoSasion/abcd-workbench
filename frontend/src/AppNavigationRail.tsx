@@ -15,6 +15,7 @@ import type { Area } from './workspaceNavigation';
 type AppNavigationRailProps = {
   area: Area;
   onSelectArea: (area: Area) => void;
+  preloadWorkflowWorkspace: () => void;
   preloadDashboardEditor: () => void;
   preloadSourceWorkspace: () => void;
   preloadViewWorkspace: () => void;
@@ -57,6 +58,7 @@ function RailButton({
 export function AppNavigationRail({
   area,
   onSelectArea,
+  preloadWorkflowWorkspace,
   preloadDashboardEditor,
   preloadSourceWorkspace,
   preloadViewWorkspace,
@@ -73,7 +75,7 @@ export function AppNavigationRail({
   return (
     <aside className="left-rail">
       <div className="rail-brand" title="Analytics for Business. Control over Data." aria-label="ABCD：智能业务，驾驭数据。">ABCD</div>
-      <RailButton active={area === 'workflow'} icon={<IconApps />} label={AREA_NAV_LABELS.workflow} onClick={() => onSelectArea('workflow')} />
+      <RailButton active={area === 'workflow'} icon={<IconApps />} label={AREA_NAV_LABELS.workflow} onClick={() => onSelectArea('workflow')} onIntent={preloadWorkflowWorkspace} />
       <RailButton active={area === 'dashboards'} icon={<IconHistogram />} label={AREA_NAV_LABELS.dashboards} onClick={() => onSelectArea('dashboards')} onIntent={preloadDashboardEditor} />
       <RailButton active={area === 'sources'} icon={<IconListView />} label={AREA_NAV_LABELS.sources} onClick={() => onSelectArea('sources')} onIntent={preloadSourceWorkspace} />
       {secondary.map(({ target, Icon, preload }) => (

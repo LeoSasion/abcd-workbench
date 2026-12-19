@@ -1,4 +1,7 @@
+import { useStudio } from './InterfaceMode';
 import Button from './Button';
+import { RelationshipRoleFields } from './RelationshipRoleFields';
+import type { FieldPair } from './useRelationshipWorkbenchController';
 import Input from '@douyinfe/semi-ui/lib/es/input';
 import { IconCopyStroked, IconDeleteStroked, IconEyeOpened, IconLink, IconPlus, IconRefresh } from '@douyinfe/semi-icons';
 import type { RelationshipPreAggregationFieldCapability } from './fieldSemantics';
@@ -26,16 +29,19 @@ type RelationshipDraftEditorProps = {
   name: string;
   onNameChange: (name: string) => void;
   namePlaceholder: string;
+  pendingMatch?: string;
+  selectedMapping?: number;
   tableModules: NavigationModule[];
   leftTableKey: string;
   rightTableKey: string;
   onLeftTableChange: (tableKey: string) => void;
   onRightTableChange: (tableKey: string) => void;
+  onMatch: (pair: FieldPair) => void;
   fieldMappings: DataRelationshipFieldMapping[];
   leftColumns: string[];
   rightColumns: string[];
   rightPreAggregationFieldCapabilities: Record<string, RelationshipPreAggregationFieldCapability>;
-  onAddFieldMapping: () => void;
+  onAddFieldMapping: (field?: string) => void;
   onUpdateFieldMapping: (index: number, patch: Partial<DataRelationshipFieldMapping>) => void;
   onRemoveFieldMapping: (index: number) => void;
   relationFilters: DataRelationshipFilterRule[];
@@ -70,11 +76,14 @@ export function RelationshipDraftEditor({
   name,
   onNameChange,
   namePlaceholder,
+  pendingMatch,
+  selectedMapping,
   tableModules,
   leftTableKey,
   rightTableKey,
   onLeftTableChange,
   onRightTableChange,
+  onMatch,
   fieldMappings,
   leftColumns,
   rightColumns,
@@ -106,44 +115,37 @@ export function RelationshipDraftEditor({
   onSaveAsNew,
   onMigrateWidgets,
 }: RelationshipDraftEditorProps) {
+  const sameNames = useStudio() ? leftColumns.filter(field => rightColumns.includes(field)
+    && !fieldMappings.some(pair => pair.leftField === field || pair.rightField === field)) : [];
   return (
     <div className="relationship-builder">
       <fieldset className="relationship-editor-fieldset" disabled={busy} aria-busy={busy}>
       <div className="relationship-card-head">
         <div>
-          <span>{editingKey ? '编辑关系草案' : '关系草案'}</span>
-          <strong>{editingKey || '未保存'}</strong>
+          <span>保存主题</span>
+          <strong>{namePlaceholder}</strong>
         </div>
         <label className="relationship-toggle">
           <input type="checkbox" checked={enabled} onChange={(event) => onEnabledChange(event.target.checked)} />
-          <span>启用</span>
+          <span>启用关系</span>
         </label>
       </div>
       <label className="field-block">
-        <span>关系名称</span>
+        <span>规则备注名（选填）</span>
         <Input value={name} onChange={onNameChange} placeholder={namePlaceholder} />
       </label>
-      <div className="relationship-form-grid">
-        <label className="field-block">
-          <span>左侧数据源</span>
-          <select value={leftTableKey} onChange={(event) => onLeftTableChange(event.target.value)}>
-            {tableModules.map((module) => <option key={module.tableKey} value={module.tableKey}>{module.name}</option>)}
-          </select>
-        </label>
-        <label className="field-block">
-          <span>右侧数据源</span>
-          <select value={rightTableKey} onChange={(event) => onRightTableChange(event.target.value)}>
-            {tableModules.map((module) => <option key={module.tableKey} value={module.tableKey}>{module.name}</option>)}
-          </select>
-        </label>
-      </div>
+      {pendingMatch && <p role="status">已选 {pendingMatch}，请选择哪张表接收补充字段。</p>}
+      <RelationshipRoleFields modules={tableModules} target={leftTableKey} source={rightTableKey} onTarget={onLeftTableChange} onSource={onRightTableChange} onMatch={onMatch} />
       <div className="relationship-mapping-editor">
         <div className="relationship-preview-head">
           <div><strong>字段映射</strong><span>{fieldMappings.length > 1 ? `全部字段同时满足 · ${fieldMappings.length} 组` : '选择两侧对应字段'}</span></div>
-          <Button size="small" icon={<IconPlus aria-hidden="true" />} onClick={onAddFieldMapping}>添加映射</Button>
+          <Button size="small" icon={<IconPlus aria-hidden="true" />} onClick={() => onAddFieldMapping()}>添加映射</Button>
         </div>
+        {sameNames.length > 0 && <div className="su-suggestions"><span>追加同名条件</span>
+          {sameNames.map(field => <button key={field} type="button" className="su-chip" onClick={() => onAddFieldMapping(field)}>＋ {field}</button>)}
+        </div>}
         {fieldMappings.map((mapping, index) => (
-          <div className="relationship-mapping-row" key={`mapping-${index}`}>
+          <div className="relationship-mapping-row" data-selected={selectedMapping === index} key={`mapping-${index}`}>
             <span>{String(index + 1).padStart(2, '0')}</span>
             <select aria-label={`左侧字段 ${index + 1}`} value={mapping.leftField} onChange={(event) => onUpdateFieldMapping(index, { leftField: event.target.value })}>
               {leftColumns.map((column) => <option key={column} value={column}>{column}</option>)}
@@ -158,7 +160,7 @@ export function RelationshipDraftEditor({
       </div>
       <div className="relationship-scope-editor">
         <div className="relationship-preview-head">
-          <div><strong>右表限定</strong><span>在关联和预聚合之前执行</span></div>
+          <div><strong>来源表限定</strong><span>在关联和预聚合之前执行</span></div>
           <Button size="small" icon={<IconPlus aria-hidden="true" />} onClick={onAddRelationFilter}>添加条件</Button>
         </div>
         {relationFilters.map((filter, index) => (
@@ -178,8 +180,8 @@ export function RelationshipDraftEditor({
       </div>
       <div className="relationship-scope-editor">
         <div className="relationship-preview-head">
-          <div><strong>右表预聚合</strong><span>按全部右侧关联字段分组，避免一对多放大</span></div>
-          <label className="relationship-toggle"><input type="checkbox" checked={preAggregationEnabled} onChange={(event) => onPreAggregationEnabledChange(event.target.checked)} /><span>启用</span></label>
+          <div><strong>补充哪些字段</strong><span>在目标表视图中选择这些字段</span></div>
+          <label className="relationship-toggle"><input type="checkbox" checked={preAggregationEnabled} onChange={(event) => onPreAggregationEnabledChange(event.target.checked)} /><span>启用补字段</span></label>
         </div>
         {preAggregationEnabled && (
           <>
@@ -191,7 +193,7 @@ export function RelationshipDraftEditor({
                 reason: '字段尚未完成类型识别，只允许透传原值',
               };
               return (
-                <div className="relationship-filter-row" key={`pre-aggregate-${index}`} title={capability.reason}>
+                <div className="relationship-filter-row relationship-output-row" key={`pre-aggregate-${index}`} title={capability.reason}>
                   <span>字段 {index + 1}<em>{capability.typeLabel}</em></span>
                   <select
                     aria-label={`预聚合字段 ${index + 1}`}
@@ -201,7 +203,7 @@ export function RelationshipDraftEditor({
                       const nextCapability = rightPreAggregationFieldCapabilities[field];
                       onUpdatePreAggregationMeasure(index, {
                         field,
-                        outputField: field,
+                        outputField: measure.outputField && measure.outputField !== measure.field ? measure.outputField : field,
                         aggregation: nextCapability?.numeric ? measure.aggregation : 'none',
                       });
                     }}
@@ -217,21 +219,22 @@ export function RelationshipDraftEditor({
                     <option value="none">不计算（唯一匹配）</option>
                     {capability.numeric && numericAggregationOptions}
                   </select>
+                  <input aria-label={`视图字段名 ${index + 1}`} value={measure.outputField ?? measure.field} onChange={(event) => onUpdatePreAggregationMeasure(index, { outputField: event.target.value })} />
                   <Button theme="borderless" type="danger" icon={<IconDeleteStroked aria-hidden="true" />} aria-label={`删除预聚合字段 ${index + 1}`} onClick={() => onRemovePreAggregationMeasure(index)} />
                 </div>
               );
             })}
-            <Button size="small" icon={<IconPlus aria-hidden="true" />} onClick={onAddPreAggregationMeasure}>添加预聚合字段</Button>
-            <p className="relationship-inline-empty">数值字段可计算；文本、日期、标识、状态和混合字段只提供“不计算（唯一匹配）”。透传仅在每个左表行最多匹配 1 条右表记录且连接不膨胀时通过验证。</p>
+            <Button size="small" icon={<IconPlus aria-hidden="true" />} onClick={onAddPreAggregationMeasure}>添加补充字段</Button>
+            <p className="relationship-inline-empty">数值字段可计算；文本、日期、编号、状态和混合字段只提供“不计算（唯一匹配）”。透传仅在每个左表行最多匹配 1 条右表记录且连接不膨胀时通过验证。</p>
           </>
         )}
       </div>
       <label className="field-block">
         <span>关系类型</span>
         <select value={joinType} onChange={(event) => onJoinTypeChange(event.target.value as DataRelationshipJoinType)}>
-          <option value="left">左连接：以左侧数据源为主</option>
-          <option value="inner">内连接：只保留两边都匹配的数据</option>
-          <option value="lookup">查找引用：用于给主表补充字段</option>
+          <option value="left">保留目标表全部记录</option>
+          <option value="inner">只保留匹配记录</option>
+          <option value="lookup">按键查找并补充目标表字段</option>
         </select>
       </label>
       <div className={`relationship-impact-card ${impactTone}`}>
@@ -297,7 +300,7 @@ export function RelationshipDraftEditor({
       </div>
       <div className="relationship-hint">
         <IconLink aria-hidden="true" />
-        <span>关系配置只保存字段映射，不会改写原始明细。后续仪表盘跨表组件会按这里的规则读取数据。</span>
+        <span>规则保存到元数据。预览验证通过后，可在目标表明细视图中选用补充字段。</span>
       </div>
       </fieldset>
     </div>

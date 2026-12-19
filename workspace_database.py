@@ -117,6 +117,14 @@ def _guard_duckdb_sql(sql: str) -> None:
             raise WorkspaceDatabaseUnsupported(message)
 
 
+_ASCII_IDENTIFIER_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def duckdb_identifier_key(name: str) -> str:
+    """DuckDB folds ASCII letters only, even for quoted column names."""
+    return name.lower() if name.isascii() else name.translate(_ASCII_IDENTIFIER_FOLD)
+
+
 class WorkspaceRow:
     """A detached row with sqlite3.Row-compatible value iteration and key lookup."""
 
@@ -129,7 +137,7 @@ class WorkspaceRow:
             raise ValueError("字段数量与行值数量不一致")
         lookup: dict[str, int] = {}
         for index, column in enumerate(normalized_columns):
-            lookup.setdefault(column.casefold(), index)
+            lookup.setdefault(duckdb_identifier_key(column), index)
         self._columns = normalized_columns
         self._lookup = lookup
         self._values = normalized_values
@@ -155,7 +163,7 @@ class WorkspaceRow:
     def __getitem__(self, key: int | slice | str) -> Any:
         if isinstance(key, (int, slice)):
             return self._values[key]
-        index = self._lookup.get(str(key).casefold())
+        index = self._lookup.get(duckdb_identifier_key(str(key)))
         if index is None:
             raise IndexError(f"未找到字段：{key}")
         return self._values[index]
@@ -203,7 +211,7 @@ class WorkspaceDatabaseCursor:
         self._columns = tuple(str(item[0]) for item in self._description)
         self._column_lookup: dict[str, int] = {}
         for index, column in enumerate(self._columns):
-            self._column_lookup.setdefault(column.casefold(), index)
+            self._column_lookup.setdefault(duckdb_identifier_key(column), index)
         self._buffer = list(buffered_rows) if buffered_rows is not None else None
         self._buffer_offset = 0
         raw_rowcount = getattr(raw_cursor, "rowcount", -1)
@@ -336,6 +344,7 @@ class WorkspaceDatabaseConnection:
         self._rollback_only = False
         self._after_commit_actions: list[Callable[[], None]] = []
         self._duckdb_total_changes = 0
+        self._snapshot_columns: dict[str, list[str]] | None = None
 
     @property
     def read_only(self) -> bool:
@@ -370,6 +379,33 @@ class WorkspaceDatabaseConnection:
         ):
             self._raw_connection.execute("BEGIN TRANSACTION")
             self._transaction_active = True
+
+    @contextmanager
+    def read_snapshot(self, *, preload_columns: bool = False) -> Iterator[None]:
+        if not self._read_only or self._transaction_active:
+            raise WorkspaceDatabaseUnsupported("只读快照需要空闲的只读连接")
+        with self._raw_connection.read_snapshot():
+            self._transaction_active = True
+            try:
+                if preload_columns:
+                    # One catalogue read for multi-table planning, scoped exclusively
+                    # to this read transaction. Views and attached databases are excluded.
+                    rows = self.execute("""
+                        SELECT c.table_name, c.column_name
+                        FROM duckdb_columns() c
+                        JOIN duckdb_tables() t ON t.database_name = c.database_name
+                            AND t.schema_name = c.schema_name AND t.table_oid = c.table_oid
+                        WHERE t.database_name = current_database() AND t.schema_name = current_schema()
+                            AND NOT t.temporary
+                        ORDER BY c.table_name, c.column_index
+                    """).fetchall()
+                    self._snapshot_columns = {}
+                    for row in rows:
+                        self._snapshot_columns.setdefault(str(row[0]), []).append(str(row[1]))
+                yield
+            finally:
+                self._snapshot_columns = None
+                self._transaction_active = False
 
     def _guard_read_only_sql(self, sql: str) -> None:
         if not self._read_only:
@@ -817,7 +853,7 @@ def add_database_column(
 
 _BASE_TABLES_SQL = """
 FROM information_schema.tables
-WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'
+WHERE table_catalog = current_database() AND table_schema = current_schema() AND table_type = 'BASE TABLE'
 """
 _EXACT_BASE_TABLE_SQL = f"SELECT 1 {_BASE_TABLES_SQL} AND table_name = ?"
 _TABLE_COLUMNS_SQL = f"""
@@ -838,6 +874,8 @@ def database_table_names(connection: WorkspaceDatabaseConnection) -> list[str]:
 
 def database_table_exists(connection: WorkspaceDatabaseConnection, table_name: str) -> bool:
     _require_duckdb_connection(connection)
+    if connection._snapshot_columns is not None:
+        return table_name in connection._snapshot_columns
     row = connection.execute(_EXACT_BASE_TABLE_SQL, (table_name,)).fetchone()
     return row is not None
 
@@ -888,6 +926,8 @@ def database_table_info(
 
 def database_table_columns(connection: WorkspaceDatabaseConnection, table_name: str) -> list[str]:
     _require_duckdb_connection(connection)
+    if connection._snapshot_columns is not None:
+        return list(connection._snapshot_columns.get(table_name, ()))
     rows = connection.execute(
         f"SELECT column_name {_TABLE_COLUMNS_SQL}", (table_name, table_name),
     ).fetchall()
@@ -934,7 +974,7 @@ def list_database_indexes(
         """
         SELECT index_name, is_unique, is_primary, expressions, sql
         FROM duckdb_indexes()
-        WHERE schema_name = current_schema() AND table_name = ?
+        WHERE database_name = current_database() AND schema_name = current_schema() AND table_name = ?
         ORDER BY index_name
         """,
         (table_name,),
@@ -966,7 +1006,8 @@ def database_index_exists(
     if table_name:
         return any(index.name == index_name for index in list_database_indexes(connection, table_name))
     row = connection.execute(
-        "SELECT 1 FROM duckdb_indexes() WHERE schema_name = current_schema() AND index_name = ?",
+        "SELECT 1 FROM duckdb_indexes() WHERE database_name = current_database() "
+        "AND schema_name = current_schema() AND index_name = ?",
         (index_name,),
     ).fetchone()
     return row is not None

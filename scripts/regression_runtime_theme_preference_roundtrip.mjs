@@ -1,7 +1,8 @@
 import { assert } from './lib/regression_assertions.mjs';
 import { readAuditResponse } from './lib/runtime_audit_http.mjs';
 
-const baseUrl = process.env.UI_AUDIT_URL || process.argv[2] || 'http://localhost:8765/';
+import { fixtureUrl } from './lib/fixture_url.mjs';
+const baseUrl = fixtureUrl();
 const scopeHeaders = {
   'X-BI-User-Workspace-Key': 'user-main',
   'X-BI-Workspace-Key': 'main',

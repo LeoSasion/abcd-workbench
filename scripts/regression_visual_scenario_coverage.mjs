@@ -41,7 +41,7 @@ function hasRouteButton(buttons, label, target) {
 
 const requiredNavTargets = [
   { name: 'dashboards', label: '仪表盘', topbar: '仪表盘', readySelector: ':is(.canvas-frame, .workspace-empty)' },
-  { name: 'sources', label: '数据源', topbar: '数据源预览', readySelector: '.source-workspace' },
+  { name: 'sources', label: '数据源', topbar: '数据源', readySelector: '.source-quality-workbench' },
   { name: 'views', label: '视图', topbar: '分析视图', readySelector: '.view-workspace' },
   { name: 'connectors', label: '建模', topbar: '关联建模', readySelector: '.connector-workspace' },
   { name: 'jobs', label: '任务', topbar: '导入任务', readySelector: '.jobs-workspace' },
@@ -59,7 +59,7 @@ const requiredScenarios = [
   { target: 'dashboards', name: 'dashboard-filter', label: '筛选器', scope: '.dashboard-toolbar' },
   { target: 'sources', name: 'source-rename', label: '重命名', scope: '.source-workspace' },
   { target: 'sources', name: 'source-fields', label: '字段设置', scope: '.source-workspace' },
-  { target: 'sources', name: 'source-filter-export', label: '预览与导出', scope: '.source-workspace' },
+  { target: 'sources', name: 'source-filter-export', label: '抽查原表', scope: '.source-workspace' },
   { target: 'views', name: 'view-rename', label: '重命名', scope: '.view-workspace' },
   { target: 'jobs', name: 'job-import', label: '导入数据源', scope: '.jobs-workspace' },
 ];

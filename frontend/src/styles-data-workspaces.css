@@ -258,13 +258,6 @@
   overflow: hidden;
 }
 
-.relationship-map-head {
-  min-height: 48px;
-  margin: 0;
-  padding: 8px 10px 8px 12px;
-  border-bottom: 1px solid var(--bi-border-soft);
-}
-
 .relationship-graph {
   min-height: clamp(320px, calc(var(--bi-viewport-height) * .42), 420px);
 }

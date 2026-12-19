@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from deterministic_json import sha256_compact_sorted_json
 from stored_json import decode_json_object_or_empty
-from sqlite_helpers import next_sort, quote_identifier, table_columns, table_data_columns, table_exists
+from sqlite_helpers import next_sort, quote_identifier, row_to_dict, table_columns, table_data_columns, table_exists
 from asset_provenance import (
     DOMAIN_ENHANCEMENT_SOURCE_COLUMN,
     AssetProvenanceError,
@@ -86,6 +86,7 @@ from product_hardening import (
     AuditRequestConflict,
     commit_audited_global_llm_config,
     dashboard_diff_summary,
+    dashboard_restore_preview,
     dashboard_snapshot,
     dashboard_version_restore_receipt,
     dashboard_version_save_receipt,
@@ -140,6 +141,7 @@ from dashboard_schema import (
     delete_dashboard_and_widgets,
     delete_dashboard_widgets,
     ensure_dashboard_tables,
+    validate_rolling_filters,
     insert_dashboard_config,
     insert_dashboard_widgets,
     read_dashboard_config_row,
@@ -161,8 +163,9 @@ from web_agent.application_service import (
     build_confirmation_prompt,
     capture_web_agent_confirmation_high_water,
 )
-from system_status_service import build_system_status, validate_system_config
+from system_status_service import build_system_status, pending_repair_count, validate_system_config
 from export_dashboard_data import build_payload as build_database_payload, load_app_config, write_payload_files
+from view_edits import ViewEditConflict, annotate_view_targets, validate_view_edit, validate_view_source
 from import_dashboard_data import (
     TALENT_SYNC_VIDEO_FILL_COUNT_DETAIL,
     TALENT_TABLE_SYNC_JOB_TYPE,
@@ -192,6 +195,7 @@ from import_job_runtime import (
     cancel_first_import_batch,
     cancel_import_folder_copy,
     cleanup_expired_import_runtime,
+    cleanup_job_artifacts,
     complete_first_import_batch,
     complete_import_folder_copy,
     copy_import_folder_file_from_upload,
@@ -214,6 +218,7 @@ from import_job_runtime import (
     mark_import_job_canceled,
     mark_import_job_preview_expired,
     mark_import_job_replace_schema_confirmed,
+    pending_first_import_batch,
     persist_upload_stream,
     read_import_job_recovery_page,
     record_import_job_cancel_request,
@@ -249,12 +254,17 @@ from source_lifecycle import (
     delete_table_source,
     read_source_delete_audit_replay,
 )
+from relationship_effect import (
+    RelationshipEditConflict, compare_relationship_mapping, relationship_effect_page,
+    relationship_revision, validate_relationship_edit,
+)
 from relationship_tools import (
     VALID_RELATION_JOIN_TYPES,
     build_relationship_preview,
     build_relationship_query,
     delete_relationship,
     ensure_relationship_table,
+    group_value_sql,
     normalize_pre_aggregation,
     normalize_relation_filters,
     normalize_relationship_talent_sync,
@@ -263,11 +273,33 @@ from relationship_tools import (
     read_relationship_mutation_row,
     relationship_reference_contract_error,
     relationship_table_keys,
+    relationship_widget_analysis,
     require_pre_aggregation_field_types,
     relationship_validation_issues,
     scoped_relationship_signature,
 )
-from table_query_tools import build_table_duplicate_report, build_table_query, reconcile_analysis_widget
+import apparel_review_plan
+import decision_review
+import apparel_followup
+import apparel_tracking
+from dashboard_templates import (
+    DashboardEditConflict, TemplateConflict, annotate_template_targets,
+    validate_dashboard_copy, validate_dashboard_edit, validate_template_save,
+)
+import business_templates
+import business_auxiliaries
+import grouped_import
+import grouped_import_worker
+import trade_reconciliation
+import trade_actions
+import field_equivalence_actions as equivalence_actions
+from field_equivalence import scan_batch as scan_equivalence_batch
+from field_equivalence_store import TABLE as EQUIVALENCE_TABLE, digest as equivalence_digest
+from field_equivalence_worker import IdleWorker
+from table_query_tools import (
+    build_table_duplicate_report, build_table_query, build_where_sql, custom_metric_formula_sql,
+    normalize_filters, reconcile_analysis_widget,
+)
 from query_cache import (
     BoundedTtlCache,
     DatabaseFingerprint,
@@ -300,6 +332,7 @@ from web_agent.operation_handlers import (
 )
 from multipart_stream import MultipartStreamError, cleanup_uploaded_files, parse_multipart_stream
 from calculated_fields import (
+    analysis_field_names,
     VALID_FORMULA_TYPES,
     calculated_field_expression,
     calculated_field_query_cache,
@@ -309,13 +342,15 @@ from calculated_fields import (
     normalize_calculated_field_key,
     upsert_expression_calculated_field,
 )
-from field_profiles import analyze_table_fields, invalidate_field_profiles
+from field_checks import field_check_stats, validate_field_checks
+from field_profiles import analyze_table_fields, invalidate_field_profiles, load_cached_field_profiles
 from formula_engine import FormulaError, ast_dependencies, ast_to_sql, parse_and_validate_formula
 from storage_engine import StorageEngineError, WorkspaceStorageDescriptor
 from workspace_database import (
     WorkspaceDatabaseConnection,
     WorkspaceDatabaseContractError,
     connect_workspace_database,
+    duckdb_identifier_key,
     workspace_database,
 )
 from workspace_paths import (
@@ -422,6 +457,7 @@ from business_knowledge import (
     update_knowledge,
 )
 from chart_capabilities import load_chart_capabilities
+from apparel_metrics import REQUIRED_COLUMNS, ROLE_LABELS, build_apparel_metrics, build_apparel_review, read_snapshot_dates
 from analysis_definition import (
     SERVER_ANALYSIS_RECEIPT_ORIGIN,
     build_analysis_receipt,
@@ -431,6 +467,7 @@ from formula_suggestion_service import suggest_metric_formula
 from workspace_schema import (
     CALCULATED_FIELD_TABLE,
     DASHBOARD_CONFIG_TABLE,
+    DASHBOARD_WIDGET_TABLE,
     METRIC_TABLE,
     NAV_TABLE,
     RELATION_TABLE,
@@ -466,6 +503,7 @@ def bounded_environment_bytes(name: str, default: int) -> int:
 
 
 TABLE_QUERY_CACHE = TableQueryCache()
+FIELD_CHECK_CACHE = TableQueryCache(max_entries=128)
 QUERY_ADMISSION = QueryAdmission()
 SYSTEM_STATUS_CACHE = BoundedTtlCache(max_entries=64, ttl_seconds=2.0)
 TABLE_QUERY_TIMEOUT_SECONDS = bounded_environment_seconds("BI_TABLE_QUERY_TIMEOUT_SECONDS", 15)
@@ -537,7 +575,49 @@ class _ImportRecoverySweep:
 
 IMPORT_WORKSPACE_RECOVERY_SWEEPS: dict[tuple[str, str, str], _ImportRecoverySweep] = {}
 
+EQUIVALENCE_IDLE = IdleWorker()
+
+
+def equivalence_business_busy():
+    with IMPORT_JOB_SCHEDULE_LOCK:
+        if IMPORT_JOB_SCHEDULED:
+            return True
+    if OPERATION_REGISTRY.has_active_work():
+        return True
+    with WEB_AGENT_SCHEDULER_LOCK:
+        return any(backend.has_active_work() for scheduler in WEB_AGENT_SCHEDULERS.values()
+                   for backend in scheduler.backends.values() if isinstance(backend, ThreadBackend))
+
+
+def equivalence_idle_batch(scope, recovery, refresh):
+    user_key, workspace_key = scope
+    with workspace_operation_lifecycle(ROOT, user_key, workspace_key):
+        if EQUIVALENCE_IDLE.foreground_count or equivalence_business_busy():
+            return "已让位给业务任务"
+        try:
+            workspace, store = resolve_workspace_store(ROOT, DB_PATH, workspace_key, expected_user_workspace_key=user_key)
+            if workspace.get("status") != "active" or find_user_workspace(ROOT, DB_PATH, user_key).get("status") != "active":
+                return "未启用"
+        except ValueError:
+            return "未启用"
+        with web_agent_lifecycle_stack([], user_workspace_key=user_key), web_agent_lifecycle_lock(store.database_path, user_key, workspace_key):
+            if EQUIVALENCE_IDLE.foreground_count or equivalence_business_busy():
+                return "已让位给业务任务"
+            with connect_workspace_database(store.descriptor, project_root=ROOT, purpose="field-equivalence", close_on_context_exit=True) as connection:
+                if recovery and not table_exists(connection, EQUIVALENCE_TABLE):
+                    return "未启用"
+                return "已完成" if scan_equivalence_batch(connection, refresh=refresh) else "空闲分析中"
+
+
 WORKSPACE_DANGEROUS_POST_ROUTES = frozenset({
+    "/api/trade-adjustment/preview",
+    "/api/trade-adjustment/apply",
+    "/api/grouped-import/apply",
+    "/api/grouped-import/preview",
+    "/api/auxiliary-tables/apply",
+    "/api/auxiliary-tables/preview",
+    "/api/business-template/apply",
+    "/api/business-template/preview",
     "/api/config-apply",
     "/api/import-jobs",
     "/api/talent-map/cleanup-source",
@@ -555,6 +635,9 @@ WORKSPACE_MUTATING_GET_ROUTES = frozenset({
     "/api/preferences",
     "/api/query-diagnostics",
     "/api/relationship-validation-history",
+    "/api/field-equivalences",
+    "/api/field-equivalences/export",
+    "/api/field-equivalences/matches",
     "/api/system-status",
     "/api/talent-map",
     "/api/web-agent/runs",
@@ -858,6 +941,19 @@ def _assemble_dashboard_payload(connection: sqlite3.Connection) -> tuple[dict, t
         workspace_key=scope.workspace_key,
     ):
         payload = build_database_payload(connection)
+    # Keep the kind and bounded examples used by field pickers and recommendations.
+    # Full historical charts and advice are fetched only for the requested field.
+    for profiles in payload.get("fieldProfiles", {}).values():
+        for profile in profiles:
+            analysis = profile.pop("analysis", None)
+            if isinstance(analysis, dict) and analysis.get("kind") in ("number", "time", "identifier", "category", "text"):
+                profile["analysisKind"] = analysis["kind"]
+            profile.pop("sourceFingerprint", None)
+    annotate_template_targets(connection, payload["config"])
+    for relation in payload["config"]["relationships"]:
+        relation["relationshipRevision"] = relationship_revision(connection, relation)
+    if ACTIVE_WORKSPACE_INFO.get():
+        payload["workspace"] = active_workspace_info()
     payload["config"]["preferences"] = settings["effective"]
     payload["config"]["preferenceSettings"] = settings
     payload["config"]["domainEnhancementPacks"] = registry["packs"]
@@ -866,6 +962,7 @@ def _assemble_dashboard_payload(connection: sqlite3.Connection) -> tuple[dict, t
         connection,
         bool(settings["effective"].get("talentPluginEnabled", True)),
     )
+    annotate_view_targets(connection, payload)
     cleanup_expired_import_runtime(
         connection,
         ROOT,
@@ -1593,6 +1690,7 @@ def initialize_registered_web_agent_services() -> dict[str, Any]:
                 expected_user_workspace_key=user_workspace_key,
             )
             recovered_runs = initialize_web_agent_service(database_path, user_workspace_key, workspace_key)
+            EQUIVALENCE_IDLE.register((user_workspace_key, workspace_key), recovery=True)
             initialized += 1
             recovered += len(recovered_runs)
         except Exception as error:
@@ -1813,7 +1911,10 @@ def database_cache_fingerprint() -> DatabaseFingerprint:
 
 
 def invalidate_table_query_cache(*table_keys: str) -> int:
-    return TABLE_QUERY_CACHE.invalidate((active_user_workspace_key(), active_workspace_key()), table_keys)
+    scope = (active_user_workspace_key(), active_workspace_key())
+    # A calculated field may reference another table in the same workspace.
+    FIELD_CHECK_CACHE.invalidate(scope, ())
+    return TABLE_QUERY_CACHE.invalidate(scope, table_keys)
 
 
 def refresh_committed_workspace_payload(
@@ -2963,6 +3064,7 @@ def _run_persistent_import_job_owned(
                         workspace_key,
                         allow_expired=True,
                         project_root=ROOT,
+                        ensure_tables=False,
                     )
                     staging = reusable_import_staging(
                         connection, upload, str(job["stagingTable"]), sealed=job["status"] == "committing",
@@ -2988,7 +3090,7 @@ def _run_persistent_import_job_owned(
                         )
                         connection.commit()
 
-                    job = get_import_job(connection, job_key, user_workspace_key, workspace_key)
+                    job = get_import_job(connection, job_key, user_workspace_key, workspace_key, ensure_tables=False)
                     if job["status"] != "committing":
                         operation.progress("planning", 45, "正在计算导入计划")
                         update_import_job(
@@ -3003,7 +3105,7 @@ def _run_persistent_import_job_owned(
                             worker_instance=PROCESS_INSTANCE_KEY,
                         )
                         connection.commit()
-                        job = get_import_job(connection, job_key, user_workspace_key, workspace_key)
+                        job = get_import_job(connection, job_key, user_workspace_key, workspace_key, ensure_tables=False)
                         preview, target_revision = build_staged_import_preview(
                             connection,
                             str(job["stagingTable"]),
@@ -3068,7 +3170,7 @@ def _run_persistent_import_job_owned(
                             worker_instance=PROCESS_INSTANCE_KEY,
                         )
                         connection.commit()
-                        job = get_import_job(connection, job_key, user_workspace_key, workspace_key)
+                        job = get_import_job(connection, job_key, user_workspace_key, workspace_key, ensure_tables=False)
 
                     planned_job = dict(job)
                     planned_upload = dict(upload)
@@ -3109,6 +3211,7 @@ def _run_persistent_import_job_owned(
                     workspace_key,
                     allow_expired=True,
                     project_root=ROOT,
+                    ensure_tables=False,
                 )
                 operation.check_canceled()
                 if job.get("cancelRequested"):
@@ -3819,6 +3922,18 @@ def refresh_talent_cleanup_candidates(
     return refreshed
 
 
+def initialize_auxiliary_talents(connection, item, timestamp):
+    ensure_talent_map_sync_columns(connection)
+    if connection.execute(f'SELECT 1 FROM "{TALENT_MAP_TABLE}" LIMIT 1').fetchone():
+        raise ValueError("目标达人映射已变化，请重新预演")
+    source = dict(tableKey=item["key"], tableName=item["name"], talentIdField="达人ID",
+                  nicknameField="达人昵称", videoAccountField="视频账号", timeField="")
+    result = sync_talent_sources(connection, [source], timestamp)
+    if result["conflicts"]:
+        raise ValueError("达人账号存在冲突，已回滚")
+    return len(result["talentMap"])
+
+
 def record_talent_operation(
     connection: sqlite3.Connection,
     *,
@@ -4237,6 +4352,22 @@ def export_metadata_config(connection: sqlite3.Connection) -> dict:
     }
 
 
+def finish_early_http_reply(connection: socket.socket, deadline: float) -> None:
+    # Windows may reset a connection closed with unread bytes before the client
+    # sees the response. Send EOF first, then discard a bounded prefix only.
+    try:
+        connection.shutdown(socket.SHUT_WR)
+        remaining = 64 * 1024
+        while remaining and (wait := deadline - time.monotonic()) > 0:
+            connection.settimeout(wait)
+            chunk = connection.recv(min(8192, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+    except OSError:
+        pass
+
+
 class DashboardHandler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -4250,12 +4381,15 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self._request_workspace_key = ""
         self._json_body_cache = _JSON_BODY_UNSET
         self._request_body_error_sent = False
+        self._unread_body = False
         self._request_content_length = 0
         self._request_media_type = ""
         self._request_actor = "local-owner"
         self._request_role = "owner"
         try:
             super().handle_one_request()
+            if self._unread_body:
+                finish_early_http_reply(self.connection, time.monotonic() + 0.1)
         except WorkspaceOperationLockTimeout as error:
             self.reject_request(str(error), "WORKSPACE_OPERATION_LOCK_TIMEOUT", status=503)
         finally:
@@ -4397,6 +4531,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         if not getattr(self, "_request_body_error_sent", False):
             self._request_body_error_sent = True
             self.close_connection = True
+            self._unread_body = True
             self.send_json(
                 {"error": str(body_error), "code": body_error.code},
                 status=body_error.status,
@@ -4582,6 +4717,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
         if str(getattr(self, "command", "")).upper() in {"POST", "PUT", "PATCH"}:
             self.close_connection = True
+            self._unread_body = True
 
     def authorize_user_workspace(self, user_workspace_key: str, *, send_error: bool = True) -> bool:
         try:
@@ -4678,6 +4814,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self._web_agent_context_manager = web_agent_context_manager
         return True
 
+    @EQUIVALENCE_IDLE.foreground
     def do_GET(self):
         if not self.validate_local_request_boundary():
             return
@@ -4725,6 +4862,12 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
         user_workspace_key = self.requested_user_workspace_key()
         workspace_key = self.requested_workspace_key()
+        if route.startswith("/api/operations/"):
+            if not self.activate_workspace_context(user_workspace_key, workspace_key):
+                return
+            operation_key = unquote(route.removeprefix("/api/operations/"))
+            self.send_operation_receipt(operation_key)
+            return
         if route.startswith("/api/import-jobs/"):
             # Import polling is a control-plane read.  Do not wait for the
             # workspace write lifecycle while a large staging/commit operation
@@ -4762,14 +4905,44 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self._dispatch_workspace_GET(route, query)
 
     def _dispatch_workspace_GET(self, route: str, query: dict[str, list[str]]) -> None:
+        if route == "/api/import-batches":
+            try:
+                batch = None
+                if self.request_role() in {"owner", "editor"}:
+                    with open_import_control_connection(read_only=True) as connection:
+                        batch = pending_first_import_batch(
+                            connection, active_user_workspace_key(), active_workspace_key(),
+                            actor=self.request_actor(), role=self.request_role(), source="frontend",
+                        )
+                self.send_json({"batch": batch})
+            except Exception as error:
+                self.send_import_runtime_error(error)
+            return
+        if route == "/api/apparel-review-plan":
+            self.apparel_review_plan_request(write=False)
+            return
         if route == "/api/workspace-snapshots":
             self.send_workspace_snapshots()
             return
-        if route.startswith("/api/operations/"):
-            operation_key = unquote(route.removeprefix("/api/operations/"))
-            self.send_operation_receipt(operation_key)
+        if route in ("/api/field-equivalences", "/api/field-equivalences/export", "/api/field-equivalences/matches"):
+            scope = (active_user_workspace_key(), active_workspace_key())
+            EQUIVALENCE_IDLE.register(scope)
+            try:
+                with open_connection() as connection:
+                    if route.endswith("/export"):
+                        result = equivalence_actions.export(connection, (query.get("revision") or [None])[0])
+                    elif route.endswith("/matches"):
+                        result = equivalence_actions.suggestions(connection, (query.get("target") or [""])[0], (query.get("source") or [""])[0])
+                    else:
+                        result = equivalence_actions.state(connection)
+                if route == "/api/field-equivalences":
+                    result["progress"]["status"] = EQUIVALENCE_IDLE.status(scope)
+                self.send_json(result)
+            except ValueError as error:
+                self.send_json({"error": str(error)}, status=400)
             return
         if route == "/api/dashboard-data":
+            EQUIVALENCE_IDLE.register((active_user_workspace_key(), active_workspace_key()))
             self.send_dashboard_data()
             return
         if route == "/api/config-export":
@@ -4779,7 +4952,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_system_status()
             return
         if route == "/api/dashboard-versions":
-            self.send_dashboard_versions(str((query.get("dashboardKey") or ["default"])[0]))
+            self.send_dashboard_versions(str((query.get("dashboardKey") or ["default"])[0]), query.get("previewVersionId"))
             return
         if route == "/api/relationship-validation-history":
             self.send_relationship_validation_history(str((query.get("relationKey") or [""])[0]))
@@ -4860,6 +5033,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store, max-age=0")
         self.send_header("Pragma", "no-cache")
+        if not include_body and self.headers.get("X-ABCD-Restart-Probe") == "1":
+            busy = EQUIVALENCE_IDLE.foreground_count or equivalence_business_busy()
+            self.send_header("X-ABCD-Restart-State", "busy" if busy else "idle")
         self.end_headers()
         if include_body:
             self.wfile.write(body)
@@ -4898,6 +5074,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             var keyPattern = /^[a-z0-9][a-z0-9_-]{{0,63}}$/;
             var rawUserKey = window.localStorage.getItem('biActiveUserWorkspaceKey');
             var rawWorkspaceKey = window.localStorage.getItem('biActiveWorkspaceKey');
+            var pinned = window.history.state?.biScope;
+            if (pinned !== undefined) {{
+              if (!Array.isArray(pinned) || pinned.length !== 2 || !pinned.every(function(k) {{ return typeof k === 'string' && keyPattern.test(k); }})) return;
+              rawUserKey = pinned[0]; rawWorkspaceKey = pinned[1];
+            }}
             var userKey = (rawUserKey === null ? 'user-main' : rawUserKey).trim().toLowerCase();
             var workspaceKey = (rawWorkspaceKey === null ? 'main' : rawWorkspaceKey).trim().toLowerCase();
             if (keyPattern.test(userKey) && keyPattern.test(workspaceKey)) {{
@@ -4961,6 +5142,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
       }})();
     </script>"""
 
+    @EQUIVALENCE_IDLE.foreground
     def do_POST(self):
         if not self.validate_local_request_boundary():
             return
@@ -5112,13 +5294,23 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             "/api/formula-suggest",
             "/api/relationship-preview",
             "/api/relationship-query",
+            "/api/trade-reconciliation",
+            "/api/trade-evidence",
+            "/api/apparel-metrics",
             "/api/table-duplicates/analyze",
+            "/api/field-profiles/history",
             "/api/table-query",
         } or (route.startswith("/api/web-agent/runs/") and route.endswith("/cancel")) \
             or (route.startswith("/api/operations/") and route.endswith("/cancel"))
         if self.request_role() == "viewer" and not viewer_allowed_post:
             self.close_connection_with_unread_body()
             self.send_json({"error": "查看者没有写入权限", "code": "WORKSPACE_ROLE_FORBIDDEN"}, status=403)
+            return
+        if route == "/api/apparel-followup":
+            self.save_review_followup()
+            return
+        if route == "/api/apparel-review-plan":
+            self.apparel_review_plan_request(write=True)
             return
         if route == "/api/workspace-snapshots":
             self.create_workspace_snapshot_entry()
@@ -5233,6 +5425,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.close_connection_with_unread_body()
             self.send_json({"error": "未知的文件夹副本操作"}, status=404)
             return
+        if route in ("/api/grouped-import/preview", "/api/grouped-import/apply"):
+            self.grouped_first_import(route.endswith("/preview"))
+            return
         if route == "/api/import-batches":
             self.reserve_first_import_batch_entry()
             return
@@ -5269,7 +5464,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             # These multipart endpoints executed a second, synchronous import
             # stack.  Do not consume or parse the legacy body: close this HTTP
             # connection and direct every client to upload/job/staging.
-            self.close_connection = True
+            self.close_connection_with_unread_body()
             self.send_json({
                 "error": "该同步导入端点已移除，请使用持久导入任务接口",
                 "code": "LEGACY_IMPORT_ENDPOINT_REMOVED",
@@ -5305,11 +5500,38 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         if route == "/api/field-profiles/analyze":
             self.analyze_field_profiles()
             return
+        if route == "/api/field-profiles/history":
+            self.field_profile_history()
+            return
+        if route in ("/api/auxiliary-tables/options", "/api/auxiliary-tables/preview", "/api/auxiliary-tables/apply"):
+            self.auxiliary_templates(route.rsplit("/", 1)[1])
+            return
+        if route in ("/api/business-template/versions", "/api/business-template/preview", "/api/business-template/apply"):
+            self.business_template(route.rsplit("/", 1)[1])
+            return
+        if route == "/api/field-checks":
+            self.check_source_field()
+            return
+        if route in ("/api/field-equivalences/preview", "/api/field-equivalences/apply"):
+            self.update_field_equivalence(route.endswith("/preview"))
+            return
         if route == "/api/relationship-recommendations":
             self.recommend_relationship_candidates()
             return
         if route == "/api/relationship-query":
             self.query_relationship()
+            return
+        if route in ("/api/trade-evidence", "/api/trade-evidence/export"):
+            self.trade_evidence(export=route.endswith("/export"))
+            return
+        if route in ("/api/trade-adjustment/preview", "/api/trade-adjustment/apply"):
+            self.trade_adjustment(apply=route.endswith("/apply"))
+            return
+        if route == "/api/trade-reconciliation":
+            self.reconcile_trade()
+            return
+        if route == "/api/apparel-metrics":
+            self.query_apparel_metrics()
             return
         if route == "/api/table-query":
             self.query_table()
@@ -5511,6 +5733,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                         if not self.activate_workspace_context(selected_user_key, selected_workspace_key):
                             return
                         dashboard_data = read_dashboard_payload()
+                        EQUIVALENCE_IDLE.register((selected_user_key, selected_workspace_key))
                         self.send_json({
                             "userWorkspaceRegistry": {
                                 "userWorkspaces": user_workspaces,
@@ -6268,12 +6491,17 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def send_dashboard_data(self) -> None:
         self.send_json(read_dashboard_payload())
 
-    def send_import_runtime_error(self, error: Exception) -> None:
+    def send_import_runtime_error(self, error: Exception, *, batch_transition: bool = False) -> None:
         if self.send_request_body_error(error):
             return
         if isinstance(error, ImportRuntimeError):
+            # A rejected reservation/complete/cancel transition did not change
+            # the batch. Transport failures and worker errors remain uncertain.
+            details = dict(error.details)
+            if batch_transition and error.http_status < 500:
+                details.setdefault("committed", False)
             self.send_json(
-                {"error": str(error), "code": error.code, **dict(error.details)},
+                {"error": str(error), "code": error.code, **details},
                 status=error.http_status,
             )
             return
@@ -6429,6 +6657,59 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         except Exception as error:
             self.send_import_runtime_error(error)
 
+    def grouped_first_import(self, preview: bool) -> None:
+        op = None
+        try:
+            self.assert_import_folder_copy_role()
+            body = self.read_json_body()
+            if not isinstance(body, dict) or not isinstance(body.get("intent"), dict):
+                raise ValueError("请提供导入批次")
+            scope = active_user_workspace_key(), active_workspace_key()
+            actor = self.request_actor(), self.request_role()
+            intent = body["intent"]
+            batch_key = intent.get("batchKey")
+            if not isinstance(batch_key, str) or not grouped_import.IMPORT_BATCH_KEY_PATTERN.fullmatch(batch_key):
+                raise ValueError("请选择有效的批次")
+            op = self.begin_request_operation("grouped-import", IMPORT_TIMEOUT_SECONDS, body)
+            with workspace_operation_lifecycle(ROOT, *scope):
+                if preview:
+                    with open_import_control_connection() as db:
+                        response = grouped_import.preview(db, ROOT, scope, intent, actor, op)
+                    op.succeed({"groups": len(response["plan"])}, "已核对分组")
+                    self.send_json(response)
+                    return
+                grouped_import_worker.replay_only_request(body)
+                if not body.get("requestKey") or not body.get("token"):
+                    raise ValueError("请预演并确认批次后再导入")
+                _, store = resolve_workspace_store(ROOT, DB_PATH, scope[1], expected_user_workspace_key=scope[0])
+                spec = self.audit_event_spec(body, request_prefix="grouped", object_type="first-import-batch",
+                    object_key=batch_key, action="create", details={"manifest": equivalence_digest(
+                        [intent, body.get("plan"), body["token"]])})
+                outcome, rows = grouped_import_worker.execute(store.descriptor, ROOT, spec, body, op)
+                op.succeed({"committed": True, "fileCount": len(rows)}, "整批导入已完成")
+                if not outcome.replayed:
+                    invalidate_table_query_cache()
+                    try:
+                        with open_import_control_connection() as db:
+                            for row in rows:
+                                cleanup_job_artifacts(db, dict(userWorkspaceKey=scope[0], workspaceKey=scope[1],
+                                    uploadToken=row["uploadToken"]), delete_upload=True, project_root=ROOT)
+                            db.commit()
+                    except Exception:
+                        self.log_message("%s", "批量上传副本清理未完成，将由过期清理接管")
+                    EQUIVALENCE_IDLE.wake(scope)
+            self.send_json({"committed": True, "replayed": outcome.replayed, "files": rows,
+                            "audit": outcome.receipt()})
+        except (OperationCanceled, OperationTimedOut, OperationConflict, OperationNotFound) as error:
+            self.send_operation_error(error, op, status=error.http_status)
+        except Exception as error:
+            if op:
+                op.fail(error)
+            if isinstance(error, (ValueError, AuditRequestConflict)):
+                self.send_json({"error": str(error), "committed": False}, status=409)
+            else:
+                self.send_import_runtime_error(error)
+
     def reserve_first_import_batch_entry(self) -> None:
         try:
             self.assert_import_folder_copy_role()
@@ -6447,20 +6728,26 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 )
             self.send_json({"batch": receipt})
         except Exception as error:
-            self.send_import_runtime_error(error)
+            self.send_import_runtime_error(error, batch_transition=True)
 
     def finish_first_import_batch_entry(
         self, batch_key: str,
-        transition: Callable[[WorkspaceDatabaseConnection, str, str, str], dict[str, Any]],
+        transition: Callable[..., dict[str, Any]],
     ) -> None:
         try:
             self.assert_import_folder_copy_role()
-            self.read_json_body()
+            payload = self.read_json_body()
+            kwargs = {"actor": self.request_actor(), "role": self.request_role(), "source": "frontend"}
+            if transition is cancel_first_import_batch:
+                revision = payload.get("expectedRevision")
+                if "expectedRevision" in payload and (not isinstance(revision, str) or not revision):
+                    raise ImportRuntimeError("释放导入预留需要有效的批次版本")
+                kwargs["expected_revision"] = revision
             with first_import_batch_transaction() as (connection, user_key, workspace_key):
-                receipt = transition(connection, user_key, workspace_key, batch_key)
+                receipt = transition(connection, user_key, workspace_key, batch_key, **kwargs)
             self.send_json({"batch": receipt})
         except Exception as error:
-            self.send_import_runtime_error(error)
+            self.send_import_runtime_error(error, batch_transition=True)
 
     def create_persistent_import_job(self) -> None:
         try:
@@ -6573,7 +6860,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 subject = import_job_subject(job)
                 if subject is None:
                     raise ImportRuntimeConflict("导入任务缺少可信操作者或角色，已拒绝启动")
-                schedule_persistent_import_job(
+                # An already scheduled worker needs no second identical poll.
+                # A newly recovered worker may have advanced the durable job.
+                if schedule_persistent_import_job(
                     database_path,
                     user_workspace_key,
                     workspace_key,
@@ -6581,8 +6870,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     subject[0],
                     subject[1],
                     str(job.get("source") or "frontend"),
-                )
-                job = read_scoped_job()
+                ):
+                    job = read_scoped_job()
 
             if job["status"] == "succeeded":
                 # Re-read and revalidate inside the canonical lock order.  The
@@ -6632,9 +6921,14 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     user_workspace_key,
                     workspace_key,
                 )
+                # The worker and its audit use the subject persisted at preview time.
+                # Check it before updating expiry, confirming schema changes or scheduling.
+                if import_job_subject(job) != (self.request_actor(), self.request_role()):
+                    raise ImportRuntimeNotFound("未找到当前主体的导入任务", {"committed": False})
                 if import_job_preview_is_expired(job):
                     expiration = mark_import_job_preview_expired(connection, job)
                     connection.commit()
+                    expiration.details["committed"] = False
                     raise expiration
                 if job["planDigest"] != supplied_digest:
                     raise ImportRuntimeConflict("导入计划已变化，请重新预演", {"code": "IMPORT_PLAN_CHANGED"})
@@ -6931,6 +7225,18 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         )
 
     def send_audited_mutation_error(self, error: Exception, prefix: str) -> None:
+        if isinstance(error, equivalence_actions.ReviewChanged):
+            self.send_json({"error": str(error), "code": "REVIEW_CHANGED", "committed": False}, status=409)
+            return
+        if isinstance(error, (ViewEditConflict, RelationshipEditConflict)):
+            self.send_json({"error": str(error), "code": error.code, "committed": False}, status=409)
+            return
+        if isinstance(error, DashboardEditConflict):
+            self.send_json({"error": str(error), "code": "DASHBOARD_EDIT_CONFLICT", "committed": False}, status=409)
+            return
+        if isinstance(error, TemplateConflict):
+            self.send_json({"error": str(error), "code": "DASHBOARD_TEMPLATE_CONFLICT", "committed": False}, status=409)
+            return
         if isinstance(error, WebAgentExecutionGrantError):
             self.send_json({
                 "error": str(error),
@@ -7087,12 +7393,23 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             payload["operation"] = receipt
         return payload
 
-    def send_dashboard_versions(self, dashboard_key: str) -> None:
+    def send_dashboard_versions(self, dashboard_key: str, preview_ids: list[str] | None = None) -> None:
         try:
+            can_restore = self.request_role() == "owner"
+            if preview_ids is not None:
+                if not can_restore:
+                    self.send_json({"error": "只有用户工作区所有者可以预览恢复操作"}, status=403)
+                    return
+                if len(preview_ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,17}", preview_ids[0]):
+                    raise ValueError("请选择一个有效的看板版本")
+                with open_connection(read_only=True) as connection:
+                    preview = dashboard_restore_preview(connection, normalize_dashboard_key(dashboard_key), int(preview_ids[0]))
+                self.send_json(preview)
+                return
             with open_connection() as connection:
                 ensure_dashboard_tables(connection)
                 versions = list_dashboard_versions(connection, normalize_dashboard_key(dashboard_key), 100)
-            self.send_json({"dashboardKey": dashboard_key, "versions": versions, "count": len(versions)})
+            self.send_json({"dashboardKey": dashboard_key, "versions": versions, "count": len(versions), "canRestore": can_restore})
         except ValueError as error:
             self.send_json({"error": str(error)}, status=400)
 
@@ -7100,10 +7417,20 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         if self.request_role() != "owner":
             self.send_json({"error": "只有用户工作区所有者可以恢复看板版本"}, status=403)
             return
+        committed = False
         try:
             payload = self.read_json_body()
             dashboard_key = normalize_dashboard_key(str(payload.get("dashboardKey") or "default"))
-            version_id = int(payload.get("versionId") or 0)
+            raw_id = payload.get("versionId")
+            if type(raw_id) not in (int, str) or not re.fullmatch(r"[1-9][0-9]{0,17}", str(raw_id)):
+                raise ValueError("请选择一个有效的看板版本")
+            version_id = int(raw_id)
+            expected = payload.get("expectedCurrentSignature")
+            if "expectedCurrentSignature" in payload and (not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected)):
+                raise ValueError("无效的看板预览签名，请重新查看恢复影响")
+            details: dict[str, Any] = {"versionId": version_id}
+            if expected is not None:
+                details["previewDigest"] = hashlib.sha256(expected.encode("ascii")).hexdigest()
             with open_connection() as connection:
                 ensure_dashboard_tables(connection)
                 audit_spec = self.audit_event_spec(
@@ -7112,7 +7439,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     object_type="dashboard",
                     object_key=dashboard_key,
                     action="restore-version",
-                    details={"versionId": version_id},
+                    details=details,
                 )
                 outcome = run_audited_dashboard_restore(
                     connection,
@@ -7122,30 +7449,118 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                         dashboard_key,
                         version_id,
                         actor=self.request_actor(),
+                        expected_current_signature=expected,
                     ),
                 )
+                # A replay already has a durable restore, even if reloading its response fails.
+                committed = outcome.replayed
                 result = outcome.value
                 if result is None:
                     result = dashboard_version_restore_receipt(connection, dashboard_key, version_id)
                 if outcome.replayed and (result["restoredVersion"] is None or result["newVersion"] is None):
                     raise RuntimeError("看板版本幂等重放后无法恢复结果")
+                # A request key can replay its durable receipt. An editor retry also
+                # needs to know whether the previewed version is still current.
+                if outcome.replayed and (expected is not None or self.headers.get("X-BI-Operation-Key")):
+                    latest = list_dashboard_versions(connection, dashboard_key, limit=1)
+                    try:
+                        restored = dashboard_restore_preview(connection, dashboard_key, version_id)
+                    except ValueError:
+                        restored = None
+                    if (not latest or not restored or not restored["matchesCurrent"]
+                            or result["newVersion"] not in (None, latest[0]["version"])):
+                        connection.rollback()
+                        self.send_json({
+                            "error": "此前的恢复已执行，看板随后已变化。请刷新看板后核对。",
+                            "code": "DASHBOARD_RESTORE_SUPERSEDED", "committed": True,
+                            "audit": outcome.receipt(),
+                        }, status=409)
+                        return
                 response = build_payload(connection)
                 connection.commit()
-            refresh_committed_workspace_payload(response, action_label="看板版本恢复")
-            response["dashboardVersionRestore"] = result
-            response["audit"] = outcome.receipt()
-            self.send_json(response)
-        except AuditRequestConflict as error:
-            self.send_audited_mutation_error(error, "恢复看板版本失败：")
-        except (TypeError, ValueError, json.JSONDecodeError) as error:
-            self.send_json({"error": str(error)}, status=400)
+                committed = True
         except Exception as error:
-            self.send_audited_mutation_error(error, "恢复看板版本失败：")
+            if committed:
+                self.send_json({
+                    "error": "看板版本已恢复，读取最新配置失败。请刷新看板后核对。",
+                    "code": "DASHBOARD_RESTORE_REFRESH_FAILED", "committed": True,
+                    "audit": outcome.receipt(),
+                }, status=500)
+            elif isinstance(error, (TypeError, ValueError)) and not isinstance(error, AuditRequestConflict):
+                self.send_json({"error": str(error)}, status=400)
+            else:
+                self.send_audited_mutation_error(error, "恢复看板版本失败：")
+            return
+
+        refresh_committed_workspace_payload(response, action_label="看板版本恢复")
+        response["dashboardVersionRestore"] = result
+        response["audit"] = outcome.receipt()
+        response["committed"] = True
+        self.send_json(response)
 
     def send_relationship_validation_history(self, relation_key: str) -> None:
         with open_connection() as connection:
             history = list_relationship_validation_history(connection, relation_key, 100)
         self.send_json({"relationKey": relation_key, "history": history, "count": len(history)})
+
+    def save_review_followup(self) -> None:
+        try:
+            body = self.read_json_body()
+            scope = active_user_workspace_key(), active_workspace_key()
+            ticket = apparel_followup.validate(body, scope)
+            spec = self.audit_event_spec(
+                body, request_prefix="review-followup", object_type="apparel-followup",
+                object_key=equivalence_digest(ticket["item"]), action=ticket["action"],
+                details={"reviewDigest": equivalence_digest(ticket)},
+            )
+            with open_connection(purpose="apparel-followup") as connection:
+                authorize_web_agent_execution_grant(connection, spec, body)
+                result = run_audited_mutation(connection, spec,
+                    lambda db: apparel_followup.save(db, ticket, (spec.actor, spec.role)))
+                connection.commit()
+        except apparel_review_plan.PlanConflict as error:
+            self.send_json({"error": str(error), "code": "APPAREL_REVIEW_PLAN_CONFLICT", "committed": False}, status=409)
+            return
+        except (AuditRequestConflict, WebAgentExecutionGrantError) as error:
+            self.send_audited_mutation_error(error, "复盘跟进未保存：")
+            return
+        except (TypeError, ValueError, KeyError) as error:
+            self.send_json({"error": str(error), "committed": False}, status=400)
+            return
+        except Exception:
+            self.send_json({"error": "复盘跟进保存失败，请重新计算并核实状态", "committed": False}, status=500)
+            return
+        self.send_json({"committed": True, "replayed": result.replayed, "audit": result.receipt()})
+
+    def apparel_review_plan_request(self, *, write: bool) -> None:
+        try:
+            if write:
+                payload = self.read_json_body()
+                apparel_review_plan.validate_request(payload, active_user_workspace_key(), active_workspace_key())
+                spec = self.audit_event_spec(
+                    payload, request_prefix="apparel-review", object_type="apparel-review-plan",
+                    object_key="default", action="clear" if payload["plan"] is None else "save",
+                    details={"revision": payload["revision"], "plan": payload["plan"]},
+                )
+                with open_connection(purpose="apparel-review-plan-save") as connection:
+                    authorize_web_agent_execution_grant(connection, spec, payload)
+                    result = apparel_review_plan.save(connection, payload, spec)
+            else:
+                with open_connection(read_only=True, purpose="apparel-review-plan") as connection, connection.read_snapshot():
+                    result = apparel_review_plan.read(connection)
+        except apparel_review_plan.PlanConflict as error:
+            self.send_json({"error": str(error), "code": "APPAREL_REVIEW_PLAN_CONFLICT"}, status=409)
+            return
+        except (AuditRequestConflict, WebAgentExecutionGrantError) as error:
+            self.send_audited_mutation_error(error, "复盘方案保存失败：")
+            return
+        except ValueError as error:
+            self.send_json({"error": str(error), "code": "APPAREL_REVIEW_PLAN_INVALID"}, status=400)
+            return
+        except Exception:
+            self.send_json({"error": "复盘方案暂时不可用，请重新读取", "code": "APPAREL_REVIEW_PLAN_FAILED"}, status=500)
+            return
+        self.send_json(result)
 
     def send_query_diagnostics(self) -> None:
         with open_connection() as connection:
@@ -7594,6 +8009,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 )
             cache_key = (*scope_key, database_cache_fingerprint())
             SYSTEM_STATUS_CACHE.set(cache_key, payload, expected_clear_revision=clear_revision)
+        else:
+            # Registry intents can change without changing the business database fingerprint.
+            payload = {**payload, "summary": {**payload["summary"], "pendingRepairs": pending_repair_count(
+                ROOT, user_workspace_key=active_user_workspace_key(), workspace_key=active_workspace_key(),
+            )}}
         payload["workspace"] = active_workspace_info()
         self.send_json(payload)
 
@@ -8683,6 +9103,182 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             return text
         raise ValueError(f"数据源不存在或未在左侧导航登记：{text}")
 
+    def trade_evidence(self, *, export: bool) -> None:
+        op = None
+        try:
+            body = self.read_json_body()
+            scope = active_user_workspace_key(), active_workspace_key()
+            op = self.begin_request_operation("trade-evidence", RELATIONSHIP_QUERY_TIMEOUT_SECONDS)
+            with QUERY_ADMISSION.slot(scope, op.check_canceled), open_connection(
+                read_only=True, purpose="trade-evidence",
+            ) as db, op.database_connection(db), db.read_snapshot():
+                result = trade_actions.list_evidence(db, scope, body, op, export=export)
+            op.succeed({"export": export}, "已核对清单")
+            if not export:
+                self.send_json(result)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            self.send_header("Content-Disposition", 'attachment; filename="missing-orders.xlsx"')
+            self.send_header("Content-Length", str(len(result)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-BI-User-Workspace-Key", scope[0])
+            self.send_header("X-BI-Workspace-Key", scope[1])
+            self.end_headers()
+            self.wfile.write(result)
+        except OperationError as error:
+            self.send_operation_error(error, op, status=error.http_status)
+        except (TypeError, ValueError) as error:
+            self.send_operation_error(error, op, status=400)
+        except Exception as error:
+            self.send_operation_error(error, op, status=500, prefix="未能读取核对清单：")
+
+    def trade_adjustment(self, *, apply: bool) -> None:
+        op = None
+        try:
+            body = self.read_json_body()
+            action = trade_actions.validate(body, apply=apply)
+            scope = active_user_workspace_key(), active_workspace_key()
+            actor = self.request_actor(), self.request_role()
+            op = self.begin_request_operation("trade-adjustment", IMPORT_TIMEOUT_SECONDS)
+            with workspace_operation_lifecycle(ROOT, *scope), QUERY_ADMISSION.slot(scope, op.check_canceled):
+                with open_import_control_connection(purpose="trade-adjustment") as db, op.database_connection(db):
+                    trade_actions.check_scope(db, scope)
+                    if not apply:
+                        response = trade_actions.decide(db, ROOT, scope, actor, body, op)
+                        db.rollback()
+                    else:
+                        spec = self.audit_event_spec(body, request_prefix="trade", object_type="trade-review",
+                            object_key=scope[1], action=action,
+                            details={"reviewDigest": equivalence_digest([body["selection"], body["intent"], body["token"]])})
+                        if spec.request_key != body["requestKey"]:
+                            raise ValueError("操作回执与本次确认不一致")
+                        authorize_web_agent_execution_grant(db, spec, body)
+                        outcome = run_audited_mutation(db, spec, lambda target:
+                            trade_actions.decide(target, ROOT, scope, actor, body, op, apply=True))
+                        db.commit()
+                        response = dict(committed=True, replayed=outcome.replayed, audit=outcome.receipt())
+                op.succeed({"committed": apply}, "核对依据已保存" if apply else "核对预演完成")
+                if apply and action == "supplement" and not outcome.replayed:
+                    try:
+                        with open_import_control_connection() as cleanup:
+                            cleanup_job_artifacts(cleanup, dict(userWorkspaceKey=scope[0], workspaceKey=scope[1],
+                                uploadToken=body["intent"]["uploadToken"]), delete_upload=True, project_root=ROOT)
+                    except Exception:
+                        self.log_message("%s", "补录上传副本将由过期清理接管")
+            self.send_json(response)
+        except OperationError as error:
+            self.send_operation_error(error, op, status=error.http_status)
+        except (WebAgentExecutionGrantError, AuditRequestConflict) as error:
+            if op:
+                op.fail(error)
+            self.send_audited_mutation_error(error, "")
+        except (ValueError, TypeError, ImportValidationError) as error:
+            self.send_operation_error(error, op, status=400)
+        except Exception as error:
+            self.send_operation_error(error, op, status=500, prefix="核对依据未能保存：")
+
+    def reconcile_trade(self) -> None:
+        op = None
+        try:
+            selection = self.read_json_body()
+            scope = active_user_workspace_key(), active_workspace_key()
+            op = self.begin_request_operation("trade-reconciliation", RELATIONSHIP_QUERY_TIMEOUT_SECONDS)
+            with QUERY_ADMISSION.slot(scope, op.check_canceled), open_connection(
+                read_only=True, purpose="trade-reconciliation",
+            ) as db, op.database_connection(db), db.read_snapshot():
+                if scope != (db.descriptor.user_workspace_key, db.descriptor.workspace_key):
+                    raise ValueError("工作区已变更，请重新选择")
+                report = trade_reconciliation.review(db, selection, op)
+            op.check_canceled()
+            receipt = op.succeed({"tables": 3}, "经营核对完成")
+            self.send_json({"report": report, "operation": receipt})
+        except OperationError as error:
+            self.send_operation_error(error, op, status=error.http_status)
+        except (TypeError, ValueError) as error:
+            self.send_operation_error(error, op, status=400)
+        except Exception as error:
+            self.send_operation_error(error, op, status=500, prefix="经营核对失败：")
+
+    def query_apparel_metrics(self) -> None:
+        operation = None
+        try:
+            payload = self.read_json_body()
+            keys = set(payload) if isinstance(payload, dict) else set()
+            if keys == {"describe"} and payload["describe"] is True:
+                self.send_json({"roles": [
+                    {"key": key, "name": ROLE_LABELS[key], "fields": list(columns)}
+                    for key, columns in REQUIRED_COLUMNS.items()
+                ], "platformRoles": decision_review.ROLES})
+                return
+            checking_dates = keys == {"snapshotTable"}
+            if "review" in keys:
+                if keys - {"asOf", "reviewRevision", "rules"} != {"bindings", "review"}:
+                    raise ValueError("请仅指定七表绑定、复盘模式和可选的回看日期、目标预警及方案版本")
+                rules = payload.get("rules", {})
+                apparel_tracking.validate_rules(rules)
+                if "asOf" in keys and not isinstance(payload["asOf"], str):
+                    raise ValueError("请提供 YYYY-MM-DD 格式的回看日期")
+                if "reviewRevision" in keys:
+                    revision = payload["reviewRevision"]
+                    if not isinstance(revision, str) or not revision.strip():
+                        raise ValueError("复盘方案版本无效，请重新读取方案")
+            elif not checking_dates and keys != {"bindings", "start", "end"}:
+                raise ValueError("请指定七表绑定和统计起止日期或复盘模式")
+            operation = self.begin_request_operation("apparel-metrics", RELATIONSHIP_QUERY_TIMEOUT_SECONDS)
+            scope = (active_user_workspace_key(), active_workspace_key())
+            operation.progress("querying", 10, "正在读取库存快照日期" if checking_dates else "正在核对经营数据与期间覆盖")
+            with QUERY_ADMISSION.slot(scope, operation.check_canceled), open_connection(
+                read_only=True, purpose="apparel-metrics",
+            ) as connection, operation.database_connection(connection), connection.read_snapshot():
+                if checking_dates:
+                    report = read_snapshot_dates(connection, payload["snapshotTable"])
+                elif "review" in keys:
+                    if "reviewRevision" in keys:
+                        saved_plan = apparel_review_plan.validate_review_revision(connection, payload["bindings"], revision)
+                        saved_rules = saved_plan.get("rules", {})
+                        rules = payload.get("rules", saved_rules)
+                    if decision_review.platform(payload["bindings"]):
+                        if rules or "asOf" in keys:
+                            raise ValueError("平台复盘不适用库存快照日或出库目标")
+                        report = decision_review.build_platform(
+                            connection, payload["bindings"], payload["review"], operation.check_canceled)
+                    else:
+                        report = build_apparel_review(
+                            connection, payload["bindings"], payload["review"],
+                            as_of=payload.get("asOf"), check_canceled=operation.check_canceled,
+                            add_decision_brief=decision_review.apparel_brief,
+                        )
+                    if rules:
+                        report["tracking"] = apparel_tracking.evaluate(report, rules)
+                    use_saved = ("reviewRevision" in keys and "asOf" not in keys and rules == saved_rules
+                                 and saved_plan["review"] == report["review"]["mode"])
+                    report["followup"] = apparel_followup.describe(
+                        connection, report, (self.request_actor(), self.request_role()), revision if use_saved else None,
+                    )
+                else:
+                    report = build_apparel_metrics(connection, **payload)
+            operation.check_canceled()
+            if checking_dates:
+                receipt = operation.succeed({"totalDays": report["totalDays"]}, "已读取库存快照日期")
+                self.send_json({**report, "operation": receipt})
+                return
+            summary = {
+                "analysisWindow": report["analysisWindow"], "rowCounts": report["rowCounts"],
+                "diagnosticCount": len(report["diagnostics"]),
+            }
+            if "review" in keys:
+                summary.update(review=report["review"], previousWindow=report["previous"]["analysisWindow"])
+                summary["diagnosticCount"] += len(report["previous"]["diagnostics"])
+            receipt = operation.succeed(summary, "经营分析完成")
+            self.send_json({**report, "operation": receipt})
+        except OperationError as error:
+            self.send_operation_error(error, operation, status=error.http_status)
+        except (TypeError, ValueError) as error:
+            self.send_operation_error(error, operation, status=400)
+        except Exception as error:
+            self.send_operation_error(error, operation, status=500, prefix="经营分析失败：")
+
     def analyze_table_duplicates(self) -> None:
         operation: OperationContext | None = None
         try:
@@ -8956,20 +9552,13 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     })
                     return
                 if scope in {"metric", "aggregate"}:
-                    analysis_fields = set(columns) | calc_names
-                    ast = parse_and_validate_formula(formula_text, mode="aggregate", available_fields=analysis_fields)
-                    expression = ast_to_sql(
-                        ast,
-                        mode="aggregate",
-                        resolve_field=lambda field: (
-                            quote_identifier(field)
-                            if field in raw_fields
-                            else f"({calculated_field_expression(connection, table_key, field)})"
-                        ),
+                    expression, output_name, definition = custom_metric_formula_sql(
+                        connection, table_key, formula_text, output_name,
                     )
-                    dependencies = ast_dependencies(ast)
+                    filters = normalize_filters(analysis_field_names(connection, table_key, columns), payload.get("filters", []))
+                    where, params = build_where_sql(filters, connection, table_key)
                     total_row = connection.execute(
-                        f"SELECT {expression} AS {quote_identifier(output_name)} FROM {quote_identifier(table_key)}"
+                        f"SELECT {expression} AS {quote_identifier(output_name)} FROM {quote_identifier(table_key)}{where}", params,
                     ).fetchone()
                     group_field = str(payload.get("groupField") or "").strip()
                     group_rows: list[dict[str, Any]] = []
@@ -8978,18 +9567,23 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                         if group_field not in raw_fields and group_field not in calc_names:
                             raise ValueError(f"分组字段不存在：{group_field}")
                         group_alias = str(payload.get("groupAlias") or group_field).strip() or group_field
-                        group_expression = quote_identifier(group_field) if group_field in raw_fields else f"({calculated_field_expression(connection, table_key, group_field)})"
+                        if duckdb_identifier_key(group_alias) == duckdb_identifier_key(output_name):
+                            raise ValueError("分组字段和指标输出名称重复")
+                        group_expression = group_value_sql(
+                            quote_identifier(group_field) if group_field in raw_fields
+                            else f"({calculated_field_expression(connection, table_key, group_field)})"
+                        )
                         group_rows = [
-                            dict(row)
+                            row_to_dict(row)
                             for row in connection.execute(
                                 f"""
                                 SELECT {group_expression} AS {quote_identifier(group_alias)},
                                        {expression} AS {quote_identifier(output_name)}
-                                FROM {quote_identifier(table_key)}
+                                FROM {quote_identifier(table_key)}{where}
                                 GROUP BY {group_expression}
-                                ORDER BY {quote_identifier(output_name)} DESC
+                                ORDER BY {quote_identifier(output_name)} DESC, {quote_identifier(group_alias)} ASC
                                 LIMIT 20
-                                """
+                                """, params,
                             ).fetchall()
                         ]
                     self.send_json({
@@ -8997,8 +9591,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                             "scope": "metric",
                             "tableKey": table_key,
                             "formulaText": formula_text,
-                            "formulaAst": ast,
-                            "dependencies": {"fields": dependencies},
+                            "formulaAst": definition["formulaAst"],
+                            "dependencies": definition["dependencies"],
+                            "filters": filters,
                             "columns": [output_name],
                             "rows": [dict(total_row)] if total_row else [],
                             "groupColumns": [group_alias, output_name] if group_alias else [],
@@ -9079,14 +9674,20 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                             (metric_key, table_key),
                         )
                         return {"metricKey": metric_key}
+                    previous = existing or {}
+                    filters = item.get("filters", previous.get("filters", []))
+                    if not isinstance(filters, list):
+                        raise ValueError("指标筛选条件必须是数组")
+                    normalized = normalize_filters(analysis_field_names(target, table_key), filters)
+                    build_where_sql(normalized, target, table_key)
                     return upsert_metric_formula_definition(
                         target,
                         metric_key=metric_key,
                         table_key=table_key,
                         name=metric_name,
                         formula_text=formula_text,
-                        time_field=str(item.get("timeField") or "").strip(),
-                        filters=item.get("filters") if isinstance(item.get("filters"), list) else [],
+                        time_field=str(item.get("timeField", previous.get("timeField")) or "").strip(),
+                        filters=filters,
                         fmt=metric_format,
                         description=str(item.get("description") or "").strip(),
                         source=str(item.get("source") or "manual"),
@@ -10515,6 +11116,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             )
 
             def mutation(target: sqlite3.Connection) -> str:
+                validate_view_source(target, payload, module_key, table_key)
                 insert_table_view(
                     target,
                     view_key,
@@ -10554,12 +11156,26 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json({"error": "JSON 格式错误"}, status=400)
             return
 
+        if not isinstance(payload, dict):
+            self.send_json({"error": "视图配置必须是对象"}, status=400)
+            return
+
+        def missing_view():
+            if "expectedViewRevision" in payload:
+                self.send_audited_mutation_error(ViewEditConflict(), "")
+            else:
+                self.send_json({"error": f"未找到视图：{view_key}"}, status=404)
+
+        def mutate_view(target, action, *args, **kwargs):
+            validate_view_edit(target, payload, view_key)
+            return action(target, view_key, *args, **kwargs)
+
         timestamp = datetime.now().isoformat(timespec="seconds")
         if str(payload.get("action", "")).strip() == "delete":
             with open_connection() as connection:
                 existing = read_table_view_module_row(connection, view_key)
                 if not existing:
-                    self.send_json({"error": f"未找到视图：{view_key}"}, status=404)
+                    missing_view()
                     return
                 audit_spec = self.audit_event_spec(
                     payload,
@@ -10573,7 +11189,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 outcome = self.commit_audited_mutation(
                     connection,
                     audit_spec,
-                    lambda target: delete_table_view_row(target, view_key),
+                    lambda target: mutate_view(target, delete_table_view_row),
                     error_prefix="删除视图失败：",
                 )
                 if outcome is None:
@@ -10621,7 +11237,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             ensure_asset_metadata_columns(connection)
             existing = read_table_view_module_row(connection, view_key, with_provenance=True)
             if not existing:
-                self.send_json({"error": f"未找到视图：{view_key}"}, status=404)
+                missing_view()
                 return
             provenance = resolve_domain_enhancement_source(
                 payload.get("domainEnhancementSource"),
@@ -10642,7 +11258,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             outcome = self.commit_audited_mutation(
                 connection,
                 audit_spec,
-                lambda target: update_table_view_row(target, view_key, timestamp, **changes),
+                lambda target: mutate_view(target, update_table_view_row, timestamp, **changes),
                 error_prefix="更新视图失败：",
             )
             if outcome is None:
@@ -10722,6 +11338,10 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                         agent_managed=agent_managed,
                         provenance_json=dump_domain_enhancement_source(provenance),
                     )
+                    record_dashboard_version(
+                        target, dashboard_key, actor=self.request_actor(), action_log_key=audit_spec.request_key,
+                        summary="新建仪表盘",
+                    )
                     return dashboard_key
 
                 outcome = self.commit_audited_mutation(
@@ -10771,6 +11391,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     )
 
                     def delete_mutation(target: sqlite3.Connection) -> str:
+                        validate_dashboard_edit(target, payload, dashboard_key)
                         delete_dashboard_and_widgets(target, dashboard_key)
                         return dashboard_key
 
@@ -10800,6 +11421,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     state["canvasWidthMode"] = canvas_width_mode if canvas_width_mode in {"stretch", "center"} else "stretch"
                 state.setdefault("schemaVersion", 1)
                 state.setdefault("sort", 10)
+                state.setdefault("canvasWidthMode", "stretch")
                 if not isinstance(state.get("filters"), list):
                     state["filters"] = []
                 provenance = resolve_domain_enhancement_source(
@@ -10819,12 +11441,17 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 )
 
                 def update_mutation(target: sqlite3.Connection) -> str:
+                    validate_dashboard_edit(target, payload, dashboard_key)
                     update_dashboard_config_json(
                         target,
                         dashboard_key,
                         json.dumps(state, ensure_ascii=False, separators=(",", ":")),
                         timestamp,
                         provenance_json=dump_domain_enhancement_source(provenance),
+                    )
+                    record_dashboard_version(
+                        target, dashboard_key, actor=self.request_actor(), action_log_key=audit_spec.request_key,
+                        summary="更新仪表盘配置",
                     )
                     return dashboard_key
 
@@ -10915,6 +11542,17 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         if change_source not in {"human", "ai", "system"}:
             change_source = "human"
         action_log_key = str(payload.get("actionLogKey") or "").strip()[:120]
+        append_widgets = "preserveWidgetIds" in payload
+        retained_ids = payload.get("preserveWidgetIds", [])
+        if not isinstance(retained_ids, list) or any(not isinstance(key, str) or not key for key in retained_ids):
+            self.send_json({"error": "保留组件必须是组件键数组"}, status=400)
+            return
+        if append_widgets and (
+            change_source != "ai" or not action_log_key.startswith("web-action-")
+            or self.audit_request_key(payload, "dashboard-save") != action_log_key
+        ):
+            self.send_json({"error": "保留原组件的追加操作必须对应已确认的看板动作"}, status=403)
+            return
         if canvas_width_mode not in {"stretch", "center"}:
             canvas_width_mode = "stretch"
         if not isinstance(widgets, list):
@@ -10941,6 +11579,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         for index, widget in enumerate(widgets):
             if not isinstance(widget, dict):
                 self.send_json({"error": f"widgets[{index}] 必须是对象"}, status=400)
+                return
+            if isinstance(widget.get("filters"), list) and any(
+                isinstance(rule, dict) and "rollingDays" in rule for rule in widget["filters"]
+            ):
+                self.send_json({"error": "滚动日期仅支持看板全局筛选，请在筛选中心设置"}, status=400)
                 return
             module_key = str(widget.get("id", "")).strip()
             title = str(widget.get("title", "")).strip()
@@ -11080,6 +11723,13 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
         filter_rows = []
         dashboard_widget_ids = {str(row[1]) for row in rows}
+        if append_widgets:
+            if (not rows or len(set(retained_ids)) != len(retained_ids)
+                    or dashboard_widget_ids.intersection(retained_ids)
+                    or set(layout_by_id) != dashboard_widget_ids):
+                self.send_json({"error": "追加请求只能提交新增组件及其布局"}, status=400)
+                return
+            dashboard_widget_ids.update(retained_ids)
         for index, item in enumerate(filters):
             if not isinstance(item, dict):
                 self.send_json({"error": f"filters[{index}] 必须是对象"}, status=400)
@@ -11118,6 +11768,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             }
             if target_mode == "selected":
                 filter_row["targetWidgetIds"] = target_widget_ids
+            if "rollingDays" in item:
+                filter_row["rollingDays"] = item["rollingDays"]
             filter_rows.append(filter_row)
 
         dashboard_state = {
@@ -11128,6 +11780,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         }
 
         with open_connection() as connection:
+            try:
+                validate_rolling_filters(connection, filters)
+            except ValueError as error:
+                self.send_json({"error": str(error)}, status=400)
+                return
             ensure_dashboard_tables(connection)
             try:
                 normalized_rows = []
@@ -11145,6 +11802,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                         )
                         if not had_relation_key:
                             normalized_relationship.pop("relationKey", None)
+                        normalized_relationship.update(relationship_widget_analysis(raw_relationship))
                         config["relationship"] = normalized_relationship
                         row = (*row[:5], json.dumps(config, ensure_ascii=False, separators=(",", ":")), *row[6:])
                     normalized_rows.append(row)
@@ -11171,12 +11829,49 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             grant_mutation_payload: Mapping[str, Any] = payload
             if action_log_key.startswith("web-action-"):
                 current_dashboard_snapshot = dashboard_snapshot(connection, dashboard_key)
+                # Build the complete proposal for the existing grant check. Old cards
+                # keep their original JSON, provenance, layout and audit timestamps.
+                retained = []
+                if append_widgets:
+                    saved = connection.execute(
+                        f'SELECT "模块键", "标题", "图表类型", "数据源键", "配置JSON", "启用", "排序", '
+                        f'"领域增强来源JSON" FROM {quote_identifier(DASHBOARD_WIDGET_TABLE)} '
+                        'WHERE "仪表盘键" = ? ORDER BY "排序", "id"', (dashboard_key,),
+                    ).fetchall()
+                    # The client only sees enabled cards. Keep disabled rows in the
+                    # proposal so the grant still checks the complete stored baseline.
+                    saved_ids = [item["模块键"] for item in saved if item["启用"] == 1]
+                    # The second form permits an exact replay. The original grant,
+                    # request digest and persisted version must still match.
+                    appended_ids = [row[1] for row in rows]
+                    if saved_ids not in (retained_ids, retained_ids + appended_ids):
+                        self.send_json({"error": "已保存组件发生变化，请刷新看板后重新确认"}, status=409)
+                        return
+                    if saved_ids != retained_ids:
+                        if [item["模块键"] for item in saved[-len(rows):]] != appended_ids:
+                            self.send_json({"error": "追加组件顺序已变化，请重新确认"}, status=409)
+                            return
+                        saved = saved[:-len(rows)]
+                    retained = [dict(item) for item in saved]
+                    last_sort = max((int(item["排序"] or 0) for item in retained), default=0)
+                    rows = [(*row[:7], last_sort + row[7], *row[8:]) for row in rows]
                 current_dashboard_config = (
                     current_dashboard_snapshot.get("config")
                     if isinstance(current_dashboard_snapshot.get("config"), Mapping)
                     else {}
                 )
                 proposed_dashboard_state = deepcopy(dashboard_state)
+                if append_widgets:
+                    # Compare against the exact shape of older CLI snapshots.
+                    # Only omit values the catalog supplies by default.
+                    if "canvasWidthMode" not in current_dashboard_config and canvas_width_mode == "stretch":
+                        proposed_dashboard_state.pop("canvasWidthMode")
+                    existing_filters = current_dashboard_config.get("filters")
+                    if isinstance(existing_filters, list):
+                        for proposed, original in zip(proposed_dashboard_state["filters"], existing_filters):
+                            if (isinstance(original, dict) and "sourceWidgetId" not in original
+                                    and proposed["sourceWidgetId"] == "" and proposed["origin"] == "filter-center"):
+                                proposed.pop("sourceWidgetId")
                 proposed_dashboard_state["sort"] = current_dashboard_config.get("sort", 10)
                 if not dashboard_name:
                     proposed_dashboard_state["name"] = (
@@ -11189,7 +11884,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     "_webAgentDashboardSnapshot": {
                         "dashboardKey": dashboard_key,
                         "config": proposed_dashboard_state,
-                        "widgets": [
+                        "widgets": retained + [
                             {
                                 "模块键": str(row[1]),
                                 "标题": str(row[2]),
@@ -11214,14 +11909,21 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 # HTTP payload provenance remains business metadata; it is not proof of an Agent confirmation.
                 source="frontend",
                 details={
-                    "widgets": len(rows),
+                    "widgets": len(retained_ids) + len(rows),
                     "filters": len(filter_rows),
                     "payloadDigest": payload_digest,
+                    **({"templateMode": payload["templateIntent"].get("mode")}
+                       if isinstance(payload.get("templateIntent"), dict) else {}),
                 },
             )
 
             def mutation(target: sqlite3.Connection) -> dict[str, Any]:
                 existing_state = read_dashboard_config_row(target, dashboard_key, with_provenance=True)
+                validate_dashboard_edit(target, payload, dashboard_key)
+                if "copyIntent" in payload:
+                    validate_dashboard_copy(target, payload, dashboard_key, bool(existing_state))
+                if "templateIntent" in payload:
+                    validate_template_save(target, payload, dashboard_key, bool(existing_state))
                 if existing_state:
                     before_snapshot = dashboard_snapshot(target, dashboard_key)
                     record_dashboard_version(
@@ -11242,22 +11944,31 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                         dashboard_state["name"] = previous.get("name") or dashboard_state["name"]
                 else:
                     dashboard_state["sort"] = next_sort(target, DASHBOARD_CONFIG_TABLE, "id")
-                dashboard_provenance = resolve_domain_enhancement_source(
-                    payload.get("domainEnhancementSource"),
-                    existing_state[DOMAIN_ENHANCEMENT_SOURCE_COLUMN] if existing_state else None,
-                    actor=change_source,
-                    timestamp=timestamp,
-                )
-                delete_dashboard_widgets(target, dashboard_key)
+                if not append_widgets:
+                    dashboard_provenance = resolve_domain_enhancement_source(
+                        payload.get("domainEnhancementSource"),
+                        existing_state[DOMAIN_ENHANCEMENT_SOURCE_COLUMN] if existing_state else None,
+                        actor=change_source,
+                        timestamp=timestamp,
+                    )
+                    # The ordinary editor receives enabled cards only. Explicit
+                    # template replacement keeps its separate, all-cards contract.
+                    visible_only = (change_source == "human" and "expectedDashboardRevision" in payload
+                                    and "templateIntent" not in payload and "copyIntent" not in payload)
+                    if visible_only:
+                        hidden = {w["模块键"] for w in before_snapshot["widgets"] if w["启用"] != 1}
+                        if any(row[1] in hidden for row in rows):
+                            raise DashboardEditConflict("组件标识与停用组件冲突，原看板未修改。")
+                    delete_dashboard_widgets(target, dashboard_key, visible_only=visible_only)
+                    upsert_dashboard_config(
+                        target,
+                        dashboard_key,
+                        json.dumps(dashboard_state, ensure_ascii=False, separators=(",", ":")),
+                        timestamp,
+                        provenance_json=dump_domain_enhancement_source(dashboard_provenance),
+                    )
                 if rows:
                     insert_dashboard_widgets(target, rows, with_provenance=True)
-                upsert_dashboard_config(
-                    target,
-                    dashboard_key,
-                    json.dumps(dashboard_state, ensure_ascii=False, separators=(",", ":")),
-                    timestamp,
-                    provenance_json=dump_domain_enhancement_source(dashboard_provenance),
-                )
                 after_snapshot = dashboard_snapshot(target, dashboard_key)
                 dashboard_version = record_dashboard_version(
                     target,
@@ -11276,7 +11987,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     duration_ms=duration_ms,
                     object_type="dashboard",
                     object_key=dashboard_key,
-                    details={"widgets": len(rows), "filters": len(filter_rows), "source": change_source},
+                    details={"widgets": len(retained_ids) + len(rows), "filters": len(filter_rows), "source": change_source},
                 )
                 return dashboard_version
 
@@ -11296,9 +12007,28 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 if dashboard_version is None:
                     self.send_json({"error": "看板保存幂等重放后无法恢复版本"}, status=500)
                     return
+            if outcome.replayed and any(
+                key in payload for key in ("expectedDashboardRevision", "templateIntent", "copyIntent")
+            ):
+                latest = list_dashboard_versions(connection, dashboard_key, limit=1)
+                # Older receipts have no version. A recorded one must still identify
+                # the latest save, even if a later edit restored identical content.
+                current = bool(latest) and dashboard_version["version"] in (None, latest[0]["version"])
+                if current:
+                    try:
+                        current = dashboard_restore_preview(connection, dashboard_key, latest[0]["id"])["matchesCurrent"]
+                    except ValueError:
+                        current = False
+                if not current:
+                    self.send_json({
+                        "error": "此前的保存已提交，看板随后已变化或删除。请刷新看板后核对。",
+                        "code": "DASHBOARD_SAVE_SUPERSEDED", "committed": True,
+                        "audit": outcome.receipt(),
+                    }, status=409)
+                    return
             response = build_payload(connection)
             response["savedDashboardKey"] = dashboard_key
-            response["savedDashboardModules"] = len(rows)
+            response["savedDashboardModules"] = len(retained_ids) + len(rows)
             response["savedDashboardFilters"] = len(filter_rows)
             response["dashboardVersion"] = dashboard_version
             response["audit"] = outcome.receipt()
@@ -11445,9 +12175,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 existing = read_relationship_mutation_row(connection, relation["relationKey"], with_save_metadata=True)
                 migration_plan: list[dict[str, Any]] = []
                 migrated_widgets: list[dict[str, Any]] = []
+                check_usage = False
                 if existing:
                     existing_relation = project_relationship_mutation_row(existing)
                     if scoped_relationship_signature(existing_relation) != scoped_relationship_signature(relation):
+                        check_usage = True
                         usage = find_relationship_widget_usage(connection, existing_relation, include_scope=True)
                         if usage:
                             migration_plan = build_relationship_widget_migration_plan(connection, existing_relation, relation)
@@ -11491,13 +12223,28 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 )
 
                 def mutation(target: sqlite3.Connection) -> dict[str, Any]:
+                    validate_relationship_edit(
+                        target, payload, relation["relationKey"], find_relationship_widget_usage if check_usage else None,
+                        check_views=check_usage or bool(existing and bool(existing["启用"]) != relation["enabled"]),
+                    )
                     persist_relationship(
                         target, relation, sort=sort, created_at=created_at, timestamp=timestamp, provenance=provenance,
                     )
+                    affected_dashboards = sorted({item["dashboardKey"] for item in migration_plan})
+                    for dashboard_key in affected_dashboards:
+                        record_dashboard_version(
+                            target, dashboard_key, actor=self.request_actor(), action_log_key=audit_spec.request_key,
+                            summary="关联组件迁移前快照",
+                        )
                     next_migrated_widgets = (
                         migrate_relationship_widgets(target, migration_plan, relation, timestamp)
                         if migration_plan else []
                     )
+                    for dashboard_key in affected_dashboards:
+                        record_dashboard_version(
+                            target, dashboard_key, actor=self.request_actor(), action_log_key=audit_spec.request_key,
+                            summary=f"迁移关联组件 · {relation['name']}",
+                        )
                     next_validation_receipt = record_relationship_validation(
                         target,
                         relation["relationKey"],
@@ -11570,6 +12317,75 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             return
         self.send_json(response)
 
+    def field_profile_history(self) -> None:
+        try:
+            payload = self.read_json_body()
+            field = payload.get("field")
+            row_count = payload.get("rowCount")
+            if (set(payload) != {"tableKey", "field", "rowCount"}
+                    or not isinstance(field, str) or not field.strip() or field == "id"
+                    or not isinstance(payload.get("tableKey"), str) or not payload["tableKey"].strip()
+                    or type(row_count) is not int or not 0 <= row_count < 2**63):
+                raise ValueError("请选择一条历史记录")
+            with open_connection(purpose="field-profile-history") as connection:
+                table_key = self.resolve_query_table_key(connection, payload.get("tableKey"))
+                if table_key != payload.get("tableKey"):
+                    raise ValueError("数据源已变化，请刷新后重试")
+                profiles = load_cached_field_profiles(connection, table_key, [field], row_count)
+            self.send_json({"profile": profiles[0] if profiles else None})
+        except ValueError as error:
+            self.send_json({"error": str(error)}, status=400)
+        except Exception as error:
+            self.send_json({"error": f"读取历史统计失败：{error}"}, status=500)
+
+    def check_source_field(self) -> None:
+        operation = None
+        try:
+            payload = self.read_json_body()
+            operation = self.begin_request_operation("field-check", FIELD_PROFILE_ANALYSIS_TIMEOUT_SECONDS, payload)
+            if payload.get("scope") != "table" or set(payload) - {"scope", "tableKey", "field", "checks", "operationKey"}:
+                raise ValueError("请明确选择单个字段和全表范围")
+            checks = validate_field_checks(payload.get("checks"))
+            field = payload.get("field")
+            table_key = payload.get("tableKey")
+            if not isinstance(field, str) or not field.strip() or field == "id" or not isinstance(table_key, str) or not table_key:
+                raise ValueError("请选择数据源和一个可检查的字段")
+            scope = (active_user_workspace_key(), active_workspace_key())
+            identity = ("field-check-v1", table_key, field, *checks)
+            operation.progress("resolving", 5, "正在核对检查范围")
+            with QUERY_ADMISSION.slot(scope, operation.check_canceled, key=identity):
+                cache_key, result = FIELD_CHECK_CACHE.lookup(
+                    scope, table_key, json.dumps(identity, ensure_ascii=False).encode("utf-8"), database_cache_fingerprint(),
+                )
+                cached = result is not None
+                if not cached:
+                    with open_connection(purpose="field-check") as connection, operation.database_connection(connection):
+                        if self.resolve_query_table_key(connection, table_key) != table_key:
+                            raise ValueError("数据源已变化，请刷新后重试")
+                        expression = ""
+                        if field not in table_columns(connection, table_key):
+                            calculated = list_calculated_fields(connection, table_key, enabled_only=True)
+                            if not any(item.get("name") == field for item in calculated):
+                                raise ValueError("字段不存在或不可检查")
+                            expression = calculated_field_expression(connection, table_key, field)
+                        operation.progress("querying", 15, f"正在检查「{field}」的 {len(checks)} 个项目")
+                        stats = field_check_stats(connection, table_key, field, checks, value_expression=expression)
+                        operation.check_canceled()
+                        result = {"tableKey": table_key, "field": field, "checks": checks, "stats": stats,
+                                  "checkedAt": datetime.now().isoformat(timespec="seconds")}
+                operation.check_canceled()
+                receipt = operation.succeed({"tableKey": table_key, "field": field, "checks": checks,
+                                             "rows": result["stats"]["rows"], "cacheHit": cached}, "字段检查完成")
+                if not cached:
+                    FIELD_CHECK_CACHE.publish(cache_key, result)
+            self.send_json({**result, "operation": receipt, "cacheHit": cached})
+        except (OperationCanceled, OperationTimedOut, OperationConflict, OperationNotFound) as error:
+            self.send_operation_error(error, operation, status=error.http_status)
+        except ValueError as error:
+            self.send_operation_error(error, operation, status=400)
+        except Exception as error:
+            self.send_operation_error(error, operation, status=500, prefix="字段检查失败：")
+
     def analyze_field_profiles(self) -> None:
         operation: OperationContext | None = None
         try:
@@ -11586,8 +12402,12 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             operation.progress("resolving", 5, "正在核对数据源字段")
             table_ref = str(payload.get("tableKey") or payload.get("moduleKey") or "").strip()
             requested_payload = payload.get("fields")
-            if requested_payload is not None and not isinstance(requested_payload, list):
-                raise ValueError("字段列表格式错误")
+            if "checks" in payload or "field" in payload or "scope" in payload:
+                raise ValueError("单项检查请使用字段检查入口")
+            if "fields" in payload and (not isinstance(requested_payload, list) or not requested_payload
+                                        or not all(isinstance(field, str) for field in requested_payload)
+                                        or not any(field.strip() for field in requested_payload)):
+                raise ValueError("请至少选择一个有效字段")
             with QUERY_ADMISSION.slot((active_user_workspace_key(), active_workspace_key()), operation.check_canceled), open_connection(purpose="field-profile-analysis") as connection:
                 with operation.database_connection(connection):
                     table_key = self.resolve_query_table_key(connection, table_ref)
@@ -11596,6 +12416,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                         table_key,
                         requested_payload,
                         on_analyzing=lambda count: operation.progress("analyzing", 12, f"正在分析 {count} 个字段"),
+                        requested_only=payload.get("requestedOnly") is True,
+                        before_field=lambda index, field, total: operation.progress(
+                            "querying", 12 + int(index * 85 / total),
+                            f"正在分析第 {index + 1}/{total} 列「{field}」",
+                        ),
                     )
             result = {
                 "tableKey": table_key,
@@ -11616,6 +12441,131 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_operation_error(error, operation, status=400)
         except Exception as error:
             self.send_operation_error(error, operation, status=500, prefix="字段分析失败：")
+
+    def auxiliary_templates(self, action: str) -> None:
+        if not self.require_owner_role("仅工作区所有者可复用辅助表"):
+            return
+        try:
+            body = self.read_json_body()
+            intent = body.get("intent") if isinstance(body, dict) else None
+            source_key = intent.get("source") if isinstance(intent, dict) else None
+            user, sandbox = active_user_workspace_key(), active_workspace_key()
+            if not isinstance(source_key, str) or not source_key or source_key == sandbox:
+                raise ValueError("请显式选择另一个来源工作区")
+            info, store = resolve_workspace_store(ROOT, DB_PATH, source_key, expected_user_workspace_key=user)
+            if (info.get("status"), info.get("userWorkspaceKey"), info.get("key")) != ("active", user, source_key):
+                raise ValueError("来源工作区不可用")
+            actor = self.request_actor(), self.request_role()
+            with connect_workspace_database(store.descriptor, project_root=ROOT, read_only=True,
+                                            purpose="auxiliary-source", close_on_context_exit=True) as source, \
+                    source.read_snapshot(), open_connection(purpose="auxiliary-target") as db:
+                if action == "options":
+                    self.send_json({"tables": business_auxiliaries.options(source, db)})
+                    return
+                if action == "preview":
+                    self.send_json(business_auxiliaries.review(source, db, (user, sandbox), intent, actor))
+                    return
+                token = body.get("token")
+                if body.get("confirm") is not True or not isinstance(token, str) or not token or not body.get("requestKey"):
+                    raise ValueError("请预演并确认复制所选辅助表")
+                spec = self.audit_event_spec(body, request_prefix="auxiliary", object_type="auxiliary-tables",
+                    object_key=sandbox, action="copy", details={"sourceWorkspace": source_key,
+                    "sourceTables": intent.get("tables"), "talentSource": intent.get("talent"),
+                    "reviewDigest": equivalence_digest([intent, token])})
+
+                def copy(target):
+                    return business_auxiliaries.review(source, target, (user, sandbox), intent, actor,
+                        token=token, request_key=spec.request_key, sync=initialize_auxiliary_talents)
+
+                outcome = self.commit_audited_mutation(db, spec, copy, error_prefix="未复制辅助表：", mutation_payload=body)
+                if outcome is None:
+                    return
+            invalidate_table_query_cache()
+            EQUIVALENCE_IDLE.wake((user, sandbox))
+            self.send_json({"committed": True, "report": outcome.value, "replayed": outcome.replayed,
+                            "audit": outcome.receipt()})
+        except (ValueError, TypeError, KeyError) as error:
+            self.send_json({"error": str(error), "committed": False}, status=400)
+
+    def business_template(self, action: str) -> None:
+        if not self.require_owner_role("仅工作区所有者可预演或套用业务模板"):
+            return
+        try:
+            body = self.read_json_body()
+            intent = body.get("intent") if isinstance(body, dict) else None
+            if (not isinstance(intent, dict) or set(intent) - {"repairSettlement"} != {"source", "mode", "version"}
+                    or ("repairSettlement" in intent and (intent["repairSettlement"] is not True
+                        or intent["mode"] != "copy" or intent["version"] != 0))):
+                raise ValueError("请指定来源工作区、操作和版本")
+            source_key, mode, version = intent["source"], intent["mode"], intent["version"]
+            if not isinstance(source_key, str) or not source_key or type(version) is not int or version < 0:
+                raise ValueError("来源或版本无效")
+            user, sandbox = active_user_workspace_key(), active_workspace_key()
+            if mode not in ("publish", "copy") or (mode == "publish" and (source_key != sandbox or version)):
+                raise ValueError("只能在当前工作区发布经验版本")
+            if mode == "copy" and source_key == sandbox:
+                raise ValueError("请选择其他来源工作区")
+            info, store = resolve_workspace_store(ROOT, DB_PATH, source_key, expected_user_workspace_key=user)
+            if info.get("status") != "active" or info.get("key") != source_key or info.get("userWorkspaceKey") != user:
+                raise ValueError("来源工作区不可用")
+            with connect_workspace_database(store.descriptor, project_root=ROOT, read_only=True,
+                                            purpose="template-source", close_on_context_exit=True) as source, source.read_snapshot():
+                head = business_templates.revisions(source)
+                if action == "versions":
+                    self.send_json({"head": head})
+                    return
+                model = business_templates.read_source(source, version)
+            actor = (self.request_actor(), self.request_role())
+            with open_connection(purpose="business-template") as connection:
+                if action == "preview":
+                    self.send_json(business_templates.review(connection, model, intent, actor))
+                    return
+                token = body.get("token")
+                if body.get("confirm") is not True or not isinstance(token, str) or not token or not body.get("requestKey"):
+                    raise ValueError("请先预演并确认本次操作")
+                spec = self.audit_event_spec(body, request_prefix="template", object_type="business-template",
+                    object_key=sandbox, action=mode,
+                    details={"sourceWorkspace": source_key, "revision": version,
+                             "reviewDigest": equivalence_digest([intent, token])})
+                def install(target):
+                    return business_templates.review(target, model, intent, actor, token=token, request_key=spec.request_key)
+                outcome = self.commit_audited_mutation(connection, spec, install, error_prefix="模板未应用：",
+                                                       mutation_payload=body)
+                if outcome is None:
+                    return
+            invalidate_table_query_cache()
+            EQUIVALENCE_IDLE.wake((user, sandbox))
+            self.send_json({"committed": True, "report": outcome.value, "replayed": outcome.replayed,
+                            "audit": outcome.receipt()})
+        except (ValueError, TypeError, KeyError) as error:
+            self.send_json({"error": str(error), "committed": False}, status=400)
+
+    def update_field_equivalence(self, preview_only: bool) -> None:
+        payload = self.read_json_body()
+        intent = payload.get("intent")
+        if not isinstance(intent, dict):
+            self.send_json({"error": "缺少明确的字段等价操作"}, status=400)
+            return
+        try:
+            with open_connection() as connection:
+                if preview_only:
+                    self.send_json(equivalence_actions.preview(connection, intent, actor=(self.request_actor(), self.request_role())))
+                    return
+                token = payload.get("token")
+                spec = self.audit_event_spec(payload, request_prefix="field-equivalence", object_type="field-equivalence",
+                    object_key=str(intent.get("key") or "industry-template"), action=str(intent.get("action") or ""),
+                    details={"intentDigest": equivalence_digest([intent, token])})
+                authorize_web_agent_execution_grant(connection, spec, payload)
+                outcome = run_audited_mutation(connection, spec, lambda target: equivalence_actions.apply(target, intent, token, actor=(self.request_actor(), self.request_role())))
+                connection.commit()
+            EQUIVALENCE_IDLE.wake((active_user_workspace_key(), active_workspace_key()))
+            self.send_json({"audit": outcome.receipt()})
+        except equivalence_actions.ReviewChanged as error:
+            self.send_json({"error": str(error)}, status=409)
+        except (WebAgentExecutionGrantError, AuditRequestConflict) as error:
+            self.send_audited_mutation_error(error, "")
+        except (ValueError, TypeError) as error:
+            self.send_json({"error": str(error)}, status=400)
 
     def recommend_relationship_candidates(self) -> None:
         operation: OperationContext | None = None
@@ -11660,21 +12610,41 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json({"error": "JSON 格式错误"}, status=400)
             return
 
+        if not isinstance(payload, dict):
+            self.send_json({"error": "关系预览参数必须是对象"}, status=400)
+            return
         try:
             limit = int(payload.get("limit", 20) or 20)
             with open_connection() as connection:
+                if "additionalMapping" in payload and set(payload) != {
+                    "relationKey", "expectedRelationshipRevision", "additionalMapping",
+                }:
+                    self.send_json({"error": "试算仅接受一条已保存关系和一组新增字段"}, status=400)
+                    return
+                try:
+                    validate_relationship_edit(connection, payload, payload.get("relationKey"))
+                except RelationshipEditConflict as error:
+                    self.send_audited_mutation_error(error, "")
+                    return
                 relation = self.normalize_relationship_payload(connection, payload)
-                preview = build_relationship_preview(
-                    connection,
-                    relation["leftTableKey"],
-                    relation["rightTableKey"],
-                    relation["fieldMappings"],
-                    join_type=relation["joinType"],
-                    sample_limit=limit,
-                    relation_filters=relation["relationFilters"],
-                    pre_aggregation=relation["preAggregation"],
-                )
-            self.send_json({"relationshipPreview": preview})
+                if "additionalMapping" in payload:
+                    response = {"comparison": compare_relationship_mapping(connection, relation, payload["additionalMapping"])}
+                elif "effectGroup" in payload:
+                    page = relationship_effect_page(connection, relation, payload["effectGroup"], payload.get("offset", 0))
+                    response = {"effect": page}
+                else:
+                    preview = build_relationship_preview(
+                        connection,
+                        relation["leftTableKey"],
+                        relation["rightTableKey"],
+                        relation["fieldMappings"],
+                        join_type=relation["joinType"],
+                        sample_limit=limit,
+                        relation_filters=relation["relationFilters"],
+                        pre_aggregation=relation["preAggregation"],
+                    )
+                    response = {"relationshipPreview": preview}
+            self.send_json(response)
         except ValueError as error:
             self.send_json({"error": str(error)}, status=400)
         except Exception as error:
@@ -11784,6 +12754,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 ensure_relationship_table(connection)
                 row = read_relationship_mutation_row(connection, relation_key)
                 if row is None:
+                    if "expectedRelationshipRevision" in payload:
+                        self.send_audited_mutation_error(RelationshipEditConflict(), "")
+                        return
                     self.send_json({"error": f"未找到关系：{relation_key}"}, status=404)
                     return
                 relationship = project_relationship_mutation_row(row)
@@ -11804,10 +12777,14 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     details={"affectedWidgets": len(usage), "force": bool(payload.get("force"))},
                     source="frontend",
                 )
+                def delete(target):
+                    validate_relationship_edit(target, payload, relation_key, find_relationship_widget_usage, check_views=True)
+                    return delete_relationship(target, relation_key)
+
                 outcome = self.commit_audited_mutation(
                     connection,
                     audit_spec,
-                    lambda target: delete_relationship(target, relation_key),
+                    delete,
                     error_prefix="删除关系失败：",
                 )
                 if outcome is None:
@@ -12274,6 +13251,8 @@ def _encode_response_json(payload: Any) -> bytes:
 
 def _send_encoded_json(handler: BaseHTTPRequestHandler, data: bytes, status: int = 200) -> None:
     handler.send_response(status)
+    if getattr(handler, "_unread_body", False):
+        handler.send_header("Connection", "close")
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Content-Length", str(len(data)))
     handler.send_header("Cache-Control", "no-store")
@@ -12449,6 +13428,9 @@ def main() -> None:
         daemon=True,
     )
     cli_lifecycle_worker.start()
+    equivalence_worker = threading.Thread(target=EQUIVALENCE_IDLE.run,
+        args=(cli_lifecycle_stop, equivalence_business_busy, equivalence_idle_batch), name="abcd-field-equivalence", daemon=True)
+    equivalence_worker.start()
     url = f"http://{args.host}:{args.port}/"
     print(f"ABCD 服务已启动：{url}")
     print(
@@ -12469,6 +13451,7 @@ def main() -> None:
     finally:
         cli_lifecycle_stop.set()
         cli_lifecycle_worker.join()
+        equivalence_worker.join()
         server.server_close()
         shutdown_web_agent_schedulers()
 

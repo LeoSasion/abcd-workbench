@@ -299,7 +299,7 @@ check(
   relationship.includes('onLoadEdge={openCanvasRelationshipEdge}')
     && relationship.includes('onSaveEdge={openCanvasRelationshipEdge}')
     && /function openCanvasRelationshipEdge[\s\S]*?loadRelationshipEdge\(edge\)[\s\S]*?setShowTalentRelationshipBuilder\(true\)/.test(relationship)
-    && /function openCanvasDraftConnection[\s\S]*?createRelationshipDraftFromCanvas\(connection\)[\s\S]*?setTalentDraftConnection\(/.test(relationship)
+    && /function openCanvasDraftConnection[\s\S]*?createRelationshipDraftFromCanvas\(connection, !drawing\)[\s\S]*?setTalentDraftConnection\(/.test(relationship)
     && !relationship.includes('saveRelationshipEdge')
     && relationshipGraph.includes('onSaveEdge: (edge: RelationshipGraphEdge) => void;')
     && relationshipGraph.includes('onClick={() => onSaveEdge(selectedEdge)}'),
@@ -356,7 +356,7 @@ check(
   'blank-workspace-real-counts',
   workflowWorkspace.includes('const dashboardCount = payload.config.dashboards.length;')
     && dashboardModel.includes('if (!firstTable) return [];')
-    && dashboardModel.includes("if (!dashboardPage || dashboardKey !== 'default')")
+    && dashboardModel.includes("if (!includeStarters || !dashboardPage || dashboardKey !== 'default')")
     && app.includes("area === 'dashboards' && payload.config.dashboards.length === 0")
     && app.includes('title="暂无仪表盘"')
     && app.includes("data.config.dashboards?.[0]?.key ?? ''")
@@ -616,7 +616,7 @@ check(
     && /runMutation\(configRequest, \(options\) => saveCalculatedFormula\([\s\S]*?\}, options\), setPayload\)/.test(agentActionExecutor)
     && /runMutation\(configRequest, \(options\) => deleteCalculatedFormula\(tableKey, fieldKey, options\), setPayload\)/.test(agentActionExecutor)
     && /runMutation\(context\.dashboardRequest, \(options\) => saveDashboardModules\([\s\S]*?actionLogKey: options\.operationKey,[\s\S]*?\}, options\)/.test(agentDashboardActionExecutor)
-    && /runMutation\(context\.dashboardRequest,\s*\(options\) => updateDashboardConfig\(dashboardKey, \{ action: 'delete' \}, options\)/.test(agentDashboardActionExecutor)
+    && /runMutation\(context\.dashboardRequest,\s*\(options\) => updateDashboardConfig\(dashboardKey, \{ action: 'delete', expectedDashboardRevision: targetDashboard\.templateRevision \?\? '' \}, options\)/.test(agentDashboardActionExecutor)
     && /saveCalculatedFormula\([\s\S]*?options:\s*[^=\n]+ = \{\}[\s\S]*?postJson\([\s\S]*?, options\);/.test(formulaApi),
 );
 check(
@@ -664,7 +664,7 @@ check(
     && dashboardWidgetCard.includes('<DashboardRelationshipWidgetCard {...props} />')
     && dashboardWidgetCard.includes('<TableWidgetCard {...props} />')
     && dashboardWidgetCard.includes('selectedFormulaMetric?.name, themeRevision, widget]')
-    && dashboardRelationshipWidgetCard.includes('[chartRows, metricName, themeRevision, widget]')
+    && dashboardRelationshipWidgetCard.includes('[chartRows, metricLabel, rate, themeRevision, widget]')
     && charting.includes("readCssToken('--bi-success', '#15803d')")
     && charting.includes("readCssToken('--bi-danger', '#dc2626')")
     && !charting.includes("color: '#16a34a'")

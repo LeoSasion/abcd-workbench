@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sys
 import tempfile
+import uuid
 from contextlib import closing
 from pathlib import Path
 
+import apparel_followup
+import apparel_review_plan
 from bi_metadata import (
     ensure_local_secret_table,
     ensure_theme_palette_table,
@@ -19,6 +23,7 @@ from business_knowledge import ensure_business_knowledge_table
 from calculated_fields import ensure_calculated_field_table
 from connector_sync import ensure_connector_table
 from dashboard_schema import ensure_dashboard_tables
+from field_equivalence_store import EquivalenceStore
 from field_profiles import ensure_field_profile_cache_table
 from import_dashboard_data import ensure_import_job_table, ensure_import_policy_table
 from product_hardening import ensure_product_hardening_tables
@@ -47,6 +52,21 @@ def require_tmp_path(path: Path) -> Path:
     if TMP_ROOT.resolve() != TMP_ROOT or TMP_ROOT not in path.parents:
         raise ValueError(f"Regression fixtures must reside under {TMP_ROOT}: {path}")
     return path
+
+
+def require_fixture_database(path: Path) -> None:
+    # The visual suite serves a disposable installation from tmp/reg-*/.
+    if (
+        os.environ.get("ABCD_ISOLATED_REGRESSION_ROOT") == str(ROOT)
+        and ROOT.parent.name == "tmp"
+        and re.fullmatch(r"reg-[a-z0-9_]{8}", ROOT.name)
+        and path.resolve() == path
+        and path.parent.parent == ROOT / "workspaces/user-main"
+        and re.fullmatch(r"main|workspace-[a-f0-9]{8}", path.parent.name)
+        and path.name == "workspace.duckdb"
+    ):
+        return
+    require_tmp_path(path)
 
 
 def require_fixture_project(path: Path) -> Path:
@@ -158,10 +178,69 @@ def create_regression_database(database: Path) -> Path:
             ensure_product_hardening_tables,
             ensure_talent_map_table,
             ensure_business_knowledge_table,
+            apparel_review_plan.ensure_table,
+            apparel_followup.ensure_table,
         ):
             initialize(connection)
+        EquivalenceStore(connection).ensure()
         connection.commit()
     return database
+
+
+def create_fixture_table(connection, filename, fields, rows):
+    from import_dashboard_data import create_custom_table
+    from import_job_schema import import_staging_table_name
+    from sqlite_helpers import quote_identifier
+    from storage_engine import workspace_store
+
+    require_fixture_database(connection.descriptor.database_path)
+    stage = import_staging_table_name(uuid.uuid4().hex)
+    engine = workspace_store(connection.descriptor, project_root=ROOT).import_engine()
+    engine.create_staging_from_rows(
+        connection, stage, ["__row_no", *fields],
+        ([str(i).zfill(12), *(row.get(key, "") for key in fields)] for i, row in enumerate(rows, 1)),
+    )
+    result = create_custom_table(connection, filename, fields, rows[:100], staging_table=stage, total_records=len(rows))
+    connection.execute(f"DROP TABLE {quote_identifier(stage)}")
+    return result
+
+
+def iter_fastexcel_rows(path: Path):
+    from import_dashboard_data import open_fastexcel_table
+
+    with open_fastexcel_table(require_tmp_path(path)) as (_, rows):
+        yield from rows
+
+
+def create_module_table_from_upload(
+    filename: str, content: Path | bytes, *, connection: WorkspaceDatabaseConnection,
+    user_workspace_key: str, workspace_key: str, request_key: str = "",
+) -> dict:
+    """Import a disposable file via the real staging and execution paths."""
+    from import_dashboard_data import execute_staged_import, stage_uploaded_table
+    from import_job_schema import import_staging_table_name
+    from sqlite_helpers import quote_identifier
+    from storage_engine import workspace_store
+
+    descriptor = connection.descriptor
+    require_fixture_database(descriptor.database_path)
+    if (descriptor.user_workspace_key, descriptor.workspace_key) != (user_workspace_key, workspace_key):
+        raise ValueError("Synthetic upload scope does not match the fixture database")
+    stage = import_staging_table_name(uuid.uuid4().hex)
+    with tempfile.TemporaryDirectory(dir=TMP_ROOT, prefix="fixture-upload-") as temporary:
+        source = content
+        if isinstance(content, bytes):
+            source = Path(temporary) / ("fixture" + Path(filename).suffix)
+            source.write_bytes(content)
+        stage_uploaded_table(
+            connection, stage, filename, require_tmp_path(source),
+            import_engine=workspace_store(descriptor, project_root=ROOT).import_engine(),
+        )
+        result = execute_staged_import(
+            connection, staging_table=stage, filename=filename, action="create", request_key=request_key,
+        )
+        connection.execute(f"DROP TABLE {quote_identifier(stage)}")
+        return result
 
 
 def write_import_workbook(path: Path) -> None:

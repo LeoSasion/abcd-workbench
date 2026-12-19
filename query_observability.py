@@ -72,7 +72,7 @@ def build_query_shape(payload: Mapping[str, Any], *, kind: str = "table") -> dic
         "groupCount": group_count,
         "sortCount": len(_items(payload.get("sort"))),
         "measureCount": measure_count,
-        "hasSearch": bool(str(payload.get("search") or "").strip()),
+        "hasSearch": bool(str(payload.get("search") or "").strip() or payload.get("searchTerms")),
     }
     aggregation = str(payload.get("aggregation") or "").strip().lower()
     if aggregation in AGGREGATIONS:

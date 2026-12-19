@@ -58,6 +58,8 @@ export interface QueryReceipt {
 }
 export type ModuleType = 'dashboard' | 'table' | string;
 export interface NavigationModule {
+  sourceRevision?: string;
+  formulaRevision?: string;
   id: number;
   moduleKey: string;
   name: string;
@@ -134,6 +136,7 @@ export interface WebAgentContextReceipt {
   } | null;
 }
 export interface TableViewConfig {
+  viewRevision?: string;
   id: number;
   viewKey: string;
   moduleKey: string;
@@ -158,6 +161,7 @@ export interface TableFieldConfig {
   sort: number;
 }
 export interface FieldProfileConfig {
+  analysisKind?: NonNullable<FieldProfileConfig['analysis']>['kind'];
   analysis?: {
     kind: 'number' | 'time' | 'identifier' | 'category' | 'text';
     label: string;
@@ -251,6 +255,11 @@ export interface RelationshipRecommendation {
   relevanceScore?: number;
   confidence: number;
   evidenceStatus?: 'unverified' | 'no-overlap' | 'weak-overlap' | 'review-required' | 'supported' | 'strong';
+  evidenceSource?: 'sample' | 'field-equivalence';
+  coverage?: [number, number];
+  distinct?: [number, number];
+  shared?: number;
+  sampled?: boolean;
   autoPlannable?: boolean;
   requiresPreview?: boolean;
   overlapRatio: number;
@@ -379,6 +388,13 @@ export interface AgentActionExecutionRecord {
   updatedAt?: string;
 }
 export interface AgentAskResponse {
+  efficiency?: {
+    elapsedMs: number;
+    groupedColumns: number;
+    profileColumns: number;
+    calls: { stage: 'brief' | 'plan' | 'match'; ok: boolean; inputChars: number; ms: number;
+      inputTokens?: number; outputTokens?: number; cacheHits?: number }[];
+  };
   question: string;
   intent: string;
   matched: {
@@ -862,6 +878,7 @@ export interface SystemStatusReport {
     connectors: number;
     importJobs: number;
     failedImportJobs: number;
+    pendingRepairs?: number | null;
     semanticFields?: number;
     metrics?: number;
     indexRecommendations?: number;
@@ -993,6 +1010,29 @@ export interface AuditEvent {
   createdAt: string;
   updatedAt?: string;
 }
+export interface DashboardRestorePreview {
+  dashboardKey: string;
+  currentName: string;
+  targetName: string;
+  sourceChanged: boolean;
+  settingsChanged: boolean;
+  versionId: number;
+  version: number;
+  currentSignature: string;
+  currentCount: number;
+  targetCount: number;
+  currentFilterCount: number;
+  targetFilterCount: number;
+  filtersChanged: boolean;
+  layoutChanged: boolean;
+  hasRecoveryMetadata: boolean;
+  added: string[];
+  removed: string[];
+  changed: string[];
+  addedCount: number;
+  removedCount: number;
+  changedCount: number;
+}
 export interface DashboardVersionInfo {
   id: number;
   version: number;
@@ -1058,6 +1098,8 @@ export interface DataRelationshipReconciliation {
   unmatchedRightTotal: number;
   preAggregationDifference: number;
   joinedDifference: number;
+  duplicateAttributionGroups?: number;
+  duplicateAttributionTotal?: number;
 }
 export interface DataRelationshipPreviewMetrics {
   leftRows: number;
@@ -1089,7 +1131,29 @@ export interface TalentRelationshipSyncConfig {
   }>;
   timeField?: string;
 }
+export type DependentView = { viewKey: string; name: string; revision: string; fields: string[] };
+export type RelationshipSaveDraft = {
+  relationKey?: string;
+  expectedRelationshipRevision?: string;
+  confirmedViews?: DependentView[];
+  confirmedWidgets?: { dashboardKey: string; moduleKey: string; revision?: string }[];
+  name: string;
+  leftTableKey: string;
+  rightTableKey: string;
+  fieldMappings: DataRelationshipFieldMapping[];
+  relationFilters: DataRelationshipFilterRule[];
+  preAggregation?: DataRelationshipConfig['preAggregation'];
+  validation?: DataRelationshipConfig['validation'];
+  talentSync?: DataRelationshipConfig['talentSync'];
+  joinType: DataRelationshipJoinType;
+  enabled: boolean;
+  force?: boolean;
+  migrateWidgets?: boolean;
+};
+
 export interface DataRelationshipConfig {
+  relationshipRevision?: string;
+  dependentViews?: DependentView[];
   relationKey: string;
   name: string;
   leftTableKey: string;
@@ -1244,6 +1308,7 @@ export type DashboardBarOrientation = 'vertical' | 'horizontal';
 export type DashboardPieShape = 'donut' | 'pie';
 export interface DashboardFilterRule {
   id: string;
+  rollingDays?: 1 | 7 | 30;
   field: string;
   operator: DashboardFilterOperator;
   value: string;
@@ -1291,6 +1356,7 @@ export interface TableQueryRequest {
   columns?: string[];
   filters?: DashboardFilterRule[];
   search?: string;
+  searchTerms?: string[];
   searchColumns?: string[];
   sort?: TableQuerySortRule[];
   offset?: number;
@@ -1319,6 +1385,7 @@ export interface TableQueryResult {
   columns?: string[];
   filters: Array<Pick<DashboardFilterRule, 'field' | 'operator'> & { value: unknown }>;
   search?: string;
+  searchTerms?: string[];
   sort: TableQuerySortRule[];
   groups?: TableQueryGroupField[];
   measure?: string;
@@ -1424,8 +1491,26 @@ export interface DomainEnhancementImpact {
   automaticMigration: boolean;
   backupRequiredBeforeUpgrade: boolean;
 }
+export interface DashboardTemplateIntent {
+  mode: 'create' | 'overwrite';
+  userWorkspaceKey: string;
+  workspaceKey: string;
+  revision: string;
+  sources: Array<{ id: number; moduleKey: string; tableKey: string; name: string; columns: string[]; formulaRevision?: string }>;
+}
+
+export interface DashboardCopyIntent {
+  mode: 'draft' | 'saved';
+  userWorkspaceKey: string;
+  workspaceKey: string;
+  sourceKey: string;
+  revision: string;
+}
+
 export interface DashboardPageConfig {
   key: string;
+  templateRevision?: string;
+  templateWidgetCount?: number;
   name: string;
   sort: number;
   canvasWidthMode?: 'stretch' | 'center' | string;
@@ -1451,6 +1536,7 @@ export interface DashboardDataPayload {
   };
   tableData: Record<string, Array<Record<string, unknown>>>;
   tableColumns: Record<string, string[]>;
+  detailFieldSources?: Record<string, Record<string, string>>;
   fieldProfiles?: Record<string, FieldProfileConfig[]>;
   calculatedFields?: Record<string, string[]>;
   chartCapabilities?: ChartCapabilityRegistry;

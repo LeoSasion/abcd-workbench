@@ -16,8 +16,10 @@ from bi_metadata import (
     ensure_theme_palette_table,
     ensure_user_preferences_table,
     list_theme_palettes,
+    save_user_preferences,
     upsert_theme_palette,
 )
+from export_dashboard_data import load_app_config
 from runtime_dependencies import load_duckdb
 from storage_engine import WorkspaceStorageDescriptor
 from workspace_database import WorkspaceDatabaseConnection, workspace_database
@@ -33,6 +35,9 @@ def verify_theme_palette_visibility(connection: WorkspaceDatabaseConnection) -> 
     if visible_before_keys != system_keys:
         raise AssertionError(f"Visible default themes drifted: {sorted(visible_before_keys)}")
 
+    initial = load_app_config(connection)
+    assert initial["preferences"] == preferences
+    assert {item["themeKey"] for item in initial["themePalettes"]} == system_keys
     default_theme_key = preferences["themeKey"]
     if default_theme_key != DEFAULT_USER_PREFERENCES["themeKey"]:
         raise AssertionError(f"Loaded preference theme drifted: {default_theme_key}")
@@ -44,7 +49,7 @@ def verify_theme_palette_visibility(connection: WorkspaceDatabaseConnection) -> 
     with patch.object(
         bi_metadata, "normalize_theme_tokens", wraps=bi_metadata.normalize_theme_tokens,
     ) as token_reads:
-        upsert_theme_palette(
+        custom = upsert_theme_palette(
             connection,
             {
                 "themeKey": custom_key,
@@ -60,6 +65,11 @@ def verify_theme_palette_visibility(connection: WorkspaceDatabaseConnection) -> 
     if custom_key not in visible_with_custom_keys:
         raise AssertionError("New custom theme should be visible before deletion.")
 
+    selected = save_user_preferences(connection, {**preferences, "themeKey": custom_key})
+    existing = load_app_config(connection)
+    assert existing["preferences"] == selected
+    assert custom in existing["themePalettes"]
+    save_user_preferences(connection, preferences)
     delete_theme_palette(connection, custom_key)
     visible_after_delete = list_theme_palettes(connection)
     visible_after_delete_keys = {item["themeKey"] for item in visible_after_delete}

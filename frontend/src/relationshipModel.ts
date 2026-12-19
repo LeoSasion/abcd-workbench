@@ -13,12 +13,17 @@ const RELATIONSHIP_QUALITY_LABELS = {
   strong: '高置信',
   medium: '待确认',
   weak: '低置信',
+  unverified: '待核验',
+  'review-required': '需复核',
 };
 
 export function relationshipQualityClass(edge: RelationshipGraphEdge): keyof typeof RELATIONSHIP_QUALITY_LABELS {
   if (edge.saved) return edge.validationState === 'validated' ? 'validated' : edge.validationState === 'stale' ? 'stale' : 'draft';
-  if ((edge.confidence ?? 0) >= 0.85 && (edge.overlapRatio ?? 0) >= 0.2) return 'strong';
-  if ((edge.confidence ?? 0) >= 0.7) return 'medium';
+  const status = edge.recommendation?.evidenceStatus;
+  if (!status || status === 'unverified') return 'unverified';
+  if (status === 'review-required') return 'review-required';
+  if (status === 'strong') return 'strong';
+  if (status === 'supported') return 'medium';
   return 'weak';
 }
 
@@ -31,8 +36,10 @@ export function relationshipRecommendationSummary(edge: RelationshipGraphEdge): 
   if (quality === 'stale') return '关系曾完成验证，但关联数据源已经刷新，需要重新预览后才能用于新组件。';
   if (quality === 'draft') return '关系配置已保存，但尚未通过样本预览，不会作为新跨表组件的默认关系。';
   if (quality === 'validated') return edge.usedWidgets.length ? `已验证，并被 ${edge.usedWidgets.length} 个看板组件复用。` : '已完成样本验证，可被视图和看板复用。';
-  if (quality === 'strong') return '字段语义和样本值都有支持，适合优先预览并保存。';
-  if (quality === 'medium') return '字段语义较接近，但样本支持还需要预览确认。';
+  if (quality === 'unverified') return '当前为初步样本。字段等价分析完成后，请重新推荐并预览。';
+  if (quality === 'review-required') return '请核对字段含义、不同值数量和业务粒度。名称相同也可能无法唯一定位记录。';
+  if (quality === 'strong') return '两侧字段值覆盖较好，请预览核对唯一性和金额。';
+  if (quality === 'medium') return '字段语义较接近，仍需预览确认。';
   if ((edge.overlapRatio ?? 1) <= 0) return '样本值暂未重合，只适合人工核对，不建议直接保存。';
   return '推荐信号较弱，建议先查看字段含义和预览样本。';
 }
@@ -82,4 +89,9 @@ export function relationshipModelAdvice(edge: RelationshipGraphEdge): Array<{ to
   if (edge.saved && !edge.enabled) items.push({ tone: 'weak', title: '关系已停用', body: '停用关系不会作为默认复用对象，启用后再用于看板建模。' });
   if (!items.length) items.push({ tone: 'strong', title: '未发现明显风险', body: '字段语义、样本重合和保存状态没有出现明显冲突。' });
   return items.slice(0, 3);
+}
+
+export function enrichmentSubject(target: string, measures: { field: string; outputField?: string }[] = []) {
+  const outputs = measures.map((item) => item.outputField?.trim() || item.field).filter(Boolean);
+  return outputs.length ? `${target} ← ${outputs.join('、')}` : `${target} · 仅保存匹配`;
 }

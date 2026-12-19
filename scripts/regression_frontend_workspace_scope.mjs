@@ -85,7 +85,7 @@ requirePattern(apiText, /import \{[^}]*\brequest\b[^}]*\} from ['"]\.\/apiClient
   'api-client-not-used-by-barrel', 'The public API barrel must route requests through the scoped internal client.');
 requirePattern(appText, /await fetchAppBootstrap\(\{ signal: lease\.controller\.signal, scope: lease\.scope \}\)[\s\S]*?const \{ userWorkspaceRegistry, workspaceRegistry, session, dashboardData: data \} = bootstrap/,
   'scoped-bootstrap-missing', 'App bootstrap must return parent registry, sandbox registry, and business payload under one validated request scope.');
-requirePattern(workspaceActionsText, /function activate\([\s\S]*?setActiveWorkspaceKey\(workspaceKey\)[\s\S]*?window\.location\.reload\(\)[\s\S]*?function switchWorkspace\([\s\S]*?sandboxRequestScope\(workspace\)[\s\S]*?guardDashboardChanges\(['"]切换工作区['"][\s\S]*?if \(scopeIsCurrent\(requestScope\)\) activate\(workspace\.key\)/,
+requirePattern(workspaceActionsText, /reloadInWorkspace as activate[\s\S]*?function switchWorkspace\([\s\S]*?sandboxRequestScope\(workspace\)[\s\S]*?guardDashboardChanges\(['"]切换工作区['"][\s\S]*?if \(scopeIsCurrent\(requestScope\)\) activate\(workspace\.key\)/,
   'workspace-switch-missing-draft-guard', 'Workspace switching must reuse the unsaved dashboard guard and then reload request state.');
 requirePattern(workspaceActionsText, /function createWorkspace\([\s\S]*?sandboxRequestScope\(\)[\s\S]*?guardDashboardChanges\(['"]创建并切换工作区['"][\s\S]*?createWorkspaceConfig\([\s\S]*?sourceWorkspaceKey: requestScope\.workspaceKey \}, \{ requestScope \}\)[\s\S]*?if \(!isCurrent\(\)\) return;[\s\S]*?activate\(response\.workspace\.key\)/,
   'workspace-create-missing-draft-guard', 'Sandbox creation must reuse the unsaved dashboard guard, keep the displayed source scope, and switch only for a current receipt.');
@@ -109,7 +109,7 @@ requirePattern(appText, /error instanceof ApiResponseError[\s\S]*?error\.status 
   'workspace-auth-recovery-missing', 'A stale workspace token must enter scoped recovery instead of a generic reload dead end.');
 requirePattern(appText, /error instanceof WorkspaceSelectorError[\s\S]*?SCOPE_\(\?:REQUIRED\|INVALID\)[\s\S]*?setWorkspaceAuthRequired\(true\)/,
   'invalid-workspace-recovery-missing', 'Invalid local or server workspace scopes must enter explicit selection recovery.');
-requirePattern(recoveryText, /verifyUserWorkspace[\s\S]*?setUserWorkspaceToken[\s\S]*?window\.location\.reload\(\)/,
+requirePattern(recoveryText, /await verifyUserWorkspace\(target\.key[\s\S]*?setUserWorkspaceToken\(target\.key, verification\.token\)[\s\S]*?reloadInWorkspace\(target\.defaultWorkspaceKey, target\.key\)/,
   'workspace-auth-recovery-verification-missing', 'Recovery must verify the selected user workspace before persisting the session token and reloading.');
 requirePattern(selectionKeyboardText, /function handleRadioGroupKeyDown[\s\S]*?handleRovingKey\(event, ['"]radio['"]\)/,
   'workspace-radio-keyboard-helper-missing', 'Workspace radio groups must share Arrow, Home, and End keyboard activation.');
@@ -193,7 +193,7 @@ requirePattern(workspaceRecoveryPanelText, /const canManage = memberRole !== ['"
   'workspace-recovery-role-boundary-missing', 'Editors may create and verify recovery points, viewers stay read-only, and only owners may restore.');
 requirePattern(workspaceRecoveryPanelText, /requestDiscardDashboardChanges\(['"]恢复到新沙盒['"][\s\S]*?performRestore\(target, name\)/,
   'workspace-recovery-draft-guard-missing', 'Restoring to a sibling sandbox must pass through the unsaved-dashboard guard before the server mutation.');
-requirePattern(workspaceRecoveryPanelText, /restoreWorkspaceSnapshot\([\s\S]*?expectedManifestSha256:\s*snapshot\.manifestSha256[\s\S]*?setWorkspaces\(response\.workspaces\)[\s\S]*?setActiveWorkspaceKey\(response\.workspace\.key\)[\s\S]*?window\.location\.reload\(\)/,
+requirePattern(workspaceRecoveryPanelText, /restoreWorkspaceSnapshot\([\s\S]*?expectedManifestSha256:\s*snapshot\.manifestSha256[\s\S]*?setWorkspaces\(response\.workspaces\)[\s\S]*?reloadInWorkspace\(response\.workspace\.key\)/,
   'workspace-recovery-switch-receipt-missing', 'A successful restore must trust the verified receipt, update workspace state, switch, and reload scoped data.');
 requirePattern(workspaceRecoveryPanelText, /恢复只会创建同一用户工作区下的新沙盒，不覆盖当前或原始沙盒[\s\S]*?历史来源 · 已删除/,
   'workspace-recovery-history-boundary-missing', 'The UI must retain deleted-source recovery points and explain non-overwrite restoration.');
@@ -576,10 +576,155 @@ for (const [rule, check] of [
     findings.push({ rule, detail: String(error) });
   }
 }
+requirePattern(appText, /acceptWorkspaceScope\(userWorkspaceRegistry.activeUserWorkspaceKey, workspaceRegistry.activeWorkspaceKey, data.workspace\)[\s\S]*?setPayload\(data\)/,
+  'validate-view-scope', 'Bootstrap registries and data must match this tab before rendering.');
+// Run the real selector and request code twice with separate histories, as
+// two browser documents with the same origin and localStorage.
+{
+  const ts = createRequire(import.meta.url)(path.join(root, 'frontend/node_modules/typescript/lib/typescript.js'));
+  const prefs = new Map();
+  const storage = { getItem: k => prefs.get(k) ?? null, setItem: (k, v) => prefs.set(k, v) };
+  const tab = (state = null) => {
+    const listeners = new Set();
+    let applyPopState;
+    const location = {
+      href: 'http://fixture.invalid/?ui=studio', pathname: '/', hash: '',
+      get search() { return new URL(this.href).search; },
+      reload: () => listeners.forEach(run => run()),
+    };
+    const entries = [{ state, url: location.href }];
+    let position = 0;
+    const history = {
+      get state() { return entries[position].state; },
+      replaceState(s, _, url) {
+        if (url) location.href = new URL(url, location.href).href;
+        entries[position] = { state: structuredClone(s), url: location.href };
+      },
+      pushState(s, title, url) {
+        entries.length = ++position;
+        this.replaceState(s, title, url);
+      },
+      go(delta) {
+        assert.ok(delta && entries[position + delta], 'must traverse to an existing history entry');
+        position += delta;
+        location.href = entries[position].url;
+        applyPopState();
+      },
+    };
+    const win = { history, location, setTimeout, clearTimeout, localStorage: storage, addEventListener: (type, fn) => {
+      if (type === 'popstate') { applyPopState = fn; return; }
+      assert.equal(type, 'beforeunload');
+      listeners.add(fn);
+    }};
+    const load = (text, req) => {
+      const out = {};
+      const js = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+      new Function('exports', 'require', 'window', 'fetch', js)(out, req, win, async (_, init) => init.headers);
+      return out;
+    };
+    const client = load(storageText);
+    const api = load(apiClientText, name => name === './workspaceClient' ? client : {});
+    const requestScope = async () => {
+      const headers = await api.request('/api/dashboard-modules', { method: 'POST' });
+      return [headers.get('X-BI-User-Workspace-Key'), headers.get('X-BI-Workspace-Key')];
+    };
+    const accept = (user, key) => client.acceptWorkspaceScope(user, key, { key, userWorkspaceKey: user });
+    const refs = [];
+    let cursor;
+    const react = {
+      useEffect: fn => fn(), useLayoutEffect: fn => fn(),
+      useState: init => [refs[cursor++] ??= init()],
+      useRef: value => refs[cursor++] ??= { current: value },
+    };
+    const routeApi = load(read('frontend/src/appRoute.ts'), () => load(workspaceNavigationText));
+    const sync = load(read('frontend/src/useAppRouteSync.ts'), name =>
+      ({ react, 'react-dom': { flushSync: fn => fn() }, './workspaceClient': client, './appRoute': routeApi })[name] ?? { __esModule: true, default: { warning() {} } });
+    const guard = appText.match(/function canSwitchPanel\(\) \{[\s\S]*?\n  \}/)[0];
+    const canSwitch = new Function('panel', 'tableImportExitBlocked', 'Toast', guard + '\nreturn canSwitchPanel();');
+    const navigate = (area, panel = null, dashboardDirty = false, moduleKey = '') => {
+      cursor = 0;
+      sync.useAppRouteSync({ enabled: true, dashboardDirty, route: { area, panel, moduleKey },
+        onApplyRoute: () => canSwitch(panel, panel === 'tableImport', { warning() {} }) });
+    };
+    return { client, requestScope, accept, location, history, navigate, entries };
+  };
+  const a = tab(), b = tab();
+  a.accept('user-main', 'main');
+  b.accept('user-main', 'main');
+  b.client.reloadInWorkspace('copy', 'other');
+  const c = tab(b.history.state);
+  c.accept('other', 'copy');
+  assert.deepEqual(await a.requestScope(), ['user-main', 'main']);
+  assert.deepEqual(await c.requestScope(), ['other', 'copy']);
+  assert.deepEqual(await tab(a.history.state).requestScope(), ['user-main', 'main']);
+  assert.deepEqual(await tab().requestScope(), ['other', 'copy']);
+  // Both initial route normalization and subsequent in-app navigation must
+  // preserve this tab's selection when another tab updated the preference.
+  for (const area of ['views', 'dashboards']) {
+    a.navigate(area);
+    assert.deepEqual(await tab(a.history.state).requestScope(), ['user-main', 'main']);
+  }
+  a.navigate('jobs', 'tableImport');
+  const importUrl = a.location.href;
+  a.history.go(-1);
+  assert.equal(a.location.href, importUrl, 'refusing to discard a batch must also restore the import URL');
+  const importing = tab(a.history.state);
+  importing.navigate('sources', 'tableImport', false, 'A');
+  importing.navigate('sources', null, false, 'A');
+  importing.navigate('sources', null, false, 'B');
+  importing.navigate('sources', 'tableImport', false, 'B');
+  const pending = importing.location.href;
+  importing.history.go(-3);
+  assert.equal(importing.location.href, pending, 'an unresolved import must retain its original source and mode');
+  assert.deepEqual(await tab(a.history.state).requestScope(), ['user-main', 'main']);
+  a.client.writeWorkspaceStorage('test', 'alpha');
+  c.client.writeWorkspaceStorage('test', 'beta');
+  assert.equal(a.client.readWorkspaceStorage('test'), 'alpha');
+  assert.equal(c.client.readWorkspaceStorage('test'), 'beta');
+  // Return to B in A → B → C → D. Block forward, back and a multi-entry
+  // traversal while dirty, then check that all original entries still work.
+  const guarded = tab(a.history.state);
+  guarded.accept('user-main', 'main');
+  for (const area of ['views', 'dashboards', 'sources', 'jobs']) guarded.navigate(area);
+  const original = structuredClone(guarded.entries);
+  guarded.history.go(-2);
+  guarded.navigate('dashboards', null, true);
+  for (const delta of [1, -1, 2]) {
+    guarded.history.go(delta);
+    assert.equal(guarded.location.href, original[1].url);
+    assert.deepEqual(guarded.entries, original, 'a blocked navigation must preserve the entire history');
+  }
+  guarded.navigate('dashboards');
+  guarded.history.go(-1);
+  assert.equal(guarded.location.href, original[0].url);
+  guarded.navigate('views');
+  guarded.history.go(3);
+  assert.equal(guarded.location.href, original[3].url);
+  guarded.navigate('jobs');
+  guarded.navigate('views');
+  guarded.history.go(-4);
+  // Identical route fields need no React update. The next click should push
+  // a new entry, not replace the first 'views' entry.
+  guarded.navigate('dashboards');
+  assert.equal(guarded.entries.length, 2);
+  assert.deepEqual(guarded.entries[0], original[0]);
+  a.client.reloadInWorkspace('new');
+  assert.deepEqual(a.history.state.biScope, ['user-main', 'new']);
+  // Simulate cancel, continuing to edit, then a normal reload.
+  assert.deepEqual(await a.requestScope(), ['user-main', 'main']);
+  a.location.reload();
+  assert.deepEqual(await tab(a.history.state).requestScope(), ['user-main', 'main']);
+  assert.throws(() => a.client.acceptWorkspaceScope('user-main', 'main', {key: 'copy', userWorkspaceKey: 'user-main'}), a.client.WorkspaceSelectorError);
+  assert.throws(() => a.accept('other', 'main'), a.client.WorkspaceSelectorError);
+  await assert.rejects(tab({biScope: ['user-main', '']}).requestScope(), { code: 'WORKSPACE_SELECTOR_INVALID' });
+  prefs.set('biActiveWorkspaceKey','invalid key');
+  await assert.rejects(tab().requestScope(), { code: 'WORKSPACE_SELECTOR_INVALID' });
+}
 
 const payload = {
   ok: findings.length === 0,
   checked: [
+    'frontend/src/workspaceClient.ts',
     'frontend/src/api.ts',
     'frontend/src/apiClient.ts',
     'frontend/src/workspaceSnapshotApi.ts',

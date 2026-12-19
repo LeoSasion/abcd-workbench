@@ -189,23 +189,34 @@ def test_http_bound():
     server = LimitedServer(('127.0.0.1', 0), Handler)
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
-    def get(route):
+    def send(route, *, body=None, delay=0):
         client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
         try:
-            client.request('GET', route)
+            if delay:
+                client.connect()
+                time.sleep(delay)
+            client.request('GET' if body is None else 'POST', route, body=body)
             response = client.getresponse()
             return response.status, response.getheader('Retry-After'), response.getheader('Connection'), response.read()
         finally: client.close()
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [pool.submit(get, '/slow') for _ in range(2)]
+            futures = [pool.submit(send, '/slow') for _ in range(2)]
             wait_for(lambda: started[0] == 2)
             try:
-                assert get('/overflow') == (503, '1', 'close', b'')
+                # A busy listener can send the response before the client has
+                # finished sending its headers. Neither request should be reset.
+                for i in range(12):
+                    assert send('/overflow', body=b'{}' if i % 2 else None,
+                                delay=0.001 if i % 3 == 0 else 0) == (503, '1', 'close', b'')
+                # On Windows a client can resume several scheduler ticks after connect.
+                for body in (None, b'{}'):
+                    assert send('/overflow', body=body, delay=0.04) == (503, '1', 'close', b'')
+                assert started[0] == 2
             finally: release.set()
             assert all(f.result(timeout=5)[0] == 200 for f in futures)
         wait_for(lambda: server._request_slots._value == 2)
-        assert get('/health')[0] == 200
+        assert send('/health')[0] == 200
     finally:
         release.set()
         server.shutdown()

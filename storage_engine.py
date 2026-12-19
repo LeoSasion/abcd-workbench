@@ -243,6 +243,15 @@ class _DuckDBReadOnlyConnection:
     def commit(self) -> None:
         raise StorageReadOnlyViolation("只读连接不允许 commit", engine="duckdb")
 
+    @contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Keep related SELECTs consistent without allowing transaction SQL from callers."""
+        self._connection.begin()
+        try:
+            yield
+        finally:
+            self._connection.rollback()
+
     def rollback(self) -> None:
         self._connection.rollback()
 
@@ -396,11 +405,21 @@ def duckdb_connection_config(database_path: Path) -> dict[str, str]:
 
 def _is_duckdb_reader_handoff(error: Exception, path: Path) -> bool:
     message = str(error)
+    if type(error).__module__ == "_duckdb" and type(error).__name__ == "PermissionException":
+        return message == (
+            f'Permission Error: Cannot access file "{path}.wal"'
+            ' - file system operations are disabled by configuration'
+        )
     return "Cannot open file" in message or (
         type(error).__module__ == "_duckdb"
         and type(error).__name__ == "BinderException"
-        and message.startswith("Binder Error: Unique file handle conflict: Cannot attach ")
-        and f'the database file "{path}" is already attached by database ' in message
+        # DuckDB can report an alias rather than the file stem. Only a
+        # collision with that same alias on this exact file is a handoff.
+        and re.fullmatch(
+            r'Binder Error: Unique file handle conflict: Cannot attach "([^"]+)"'
+            rf' - the database file "{re.escape(str(path))}" is already attached by database "\1"',
+            message,
+        ) is not None
     )
 
 
@@ -484,6 +503,7 @@ class ImportEngine(ABC):
         *,
         delimiter: str | None = None,
         encoding: str = "utf-8",
+        numbered: bool = False,
     ) -> StagingResult:
         raise StorageEngineUnavailable(
             f"{self.engine} ImportEngine 未实现直接 CSV staging",
@@ -498,6 +518,7 @@ class ImportEngine(ABC):
         table_name: str,
         *,
         sheet: int | str = 0,
+        numbered: bool = False,
     ) -> StagingResult:
         raise StorageEngineUnavailable(
             f"{self.engine} ImportEngine 未实现 Excel staging",
@@ -623,6 +644,16 @@ class DuckDBImportEngine(_RowImportEngine):
     engine = "duckdb"
 
     @staticmethod
+    def _staging_projection(table_name, columns, numbered, offset=0):
+        if not numbered:
+            return "CREATE TEMP TABLE", ""
+        if not re.fullmatch(r"__abcd_import_stage_[0-9a-f]{24}", table_name):
+            raise StorageEngineError("无效的持久暂存表", engine="duckdb")
+        if any(name.lower() == "__row_no" for name in columns):
+            raise StorageEngineError("暂存行号与原字段重名，请调整 __row_no 字段名", engine="duckdb")
+        return "CREATE TABLE", f'ROW_NUMBER() OVER () + {offset} AS "__row_no", '
+
+    @staticmethod
     def _clean_cell_expression(identifier: str) -> str:
         normalized = f"TRIM(COALESCE(CAST({identifier} AS VARCHAR), ''))"
         normalized = f"LTRIM({normalized}, CHR(65279))"
@@ -718,6 +749,25 @@ class DuckDBImportEngine(_RowImportEngine):
     @staticmethod
     def _duckdb_csv_error(error: BaseException) -> StorageEngineError:
         message = str(error)
+        # Arrow wraps reader errors. Classify only the diagnostic prefix, never
+        # a CSV row echoed later in a parser error.
+        first_line = message.partition("\n")[0]
+        if first_line.startswith("INTERNAL Error:") or (
+            "arrow_scan: get_next failed()" in first_line and "INTERNAL Error:" in first_line
+        ):
+            return StorageEngineError(
+                "DuckDB 读取 CSV 时发生内部错误，未完成暂存",
+                engine="duckdb",
+                details={"code": "DUCKDB_CSV_INTERNAL_ERROR", "rejectedRows": 0},
+            )
+        if first_line.startswith("Out of Memory Error:") or (
+            "arrow_scan: get_next failed()" in first_line and "Out of Memory Error:" in first_line
+        ):
+            return StorageEngineError(
+                "DuckDB 暂存 CSV 时内存不足",
+                engine="duckdb",
+                details={"code": "DUCKDB_CSV_OUT_OF_MEMORY", "rejectedRows": 0},
+            )
         line = re.search(r"CSV Error on Line:\s*(\d+)", message)
         shape = re.search(r"Expected Number of Columns:\s*(\d+)\s+Found:\s*(\d+)", message)
         details: dict[str, Any] = {"rejectedRows": 0}
@@ -776,6 +826,7 @@ class DuckDBImportEngine(_RowImportEngine):
         *,
         delimiter: str | None = None,
         encoding: str = "utf-8",
+        numbered: bool = False,
     ) -> StagingResult:
         source = Path(source_path).resolve()
         root = Path(allowed_root).resolve()
@@ -784,7 +835,10 @@ class DuckDBImportEngine(_RowImportEngine):
         options = [
             "all_varchar = true",
             "header = true",
-            "parallel = true",
+            # DuckDB 1.5.4's parallel CSV reader can fail inside Arrow get_next
+            # on valid large files (negative offset cast to unsigned). Keep the
+            # reader sequential without changing the workspace thread limit.
+            "parallel = false",
             "strict_mode = true",
             "ignore_errors = false",
             "null_padding = false",
@@ -836,6 +890,7 @@ class DuckDBImportEngine(_RowImportEngine):
                 if len(source_columns) != len(expected_columns):
                     raise StorageEngineError("CSV staging 字段数与严格解析表头不一致", engine=self.engine)
                 target.register(registration, reader)
+                create, position = self._staging_projection(table_name, expected_columns, numbered)
                 select_sql = ", ".join(
                     f"{self._clean_cell_expression(quote_identifier(source_name))} "
                     f"AS {quote_identifier(target_name)}"
@@ -844,8 +899,8 @@ class DuckDBImportEngine(_RowImportEngine):
                 try:
                     connection.execute(f"DROP TABLE IF EXISTS {quote_identifier(table_name)}")
                     connection.execute(
-                        f"CREATE TEMP TABLE {quote_identifier(table_name)} AS "
-                        f"SELECT {select_sql} FROM {quote_identifier(registration)}"
+                        f"{create} {quote_identifier(table_name)} AS "
+                        f"SELECT {position}{select_sql} FROM {quote_identifier(registration)}"
                     )
                 finally:
                     target.unregister(registration)
@@ -875,7 +930,7 @@ class DuckDBImportEngine(_RowImportEngine):
             for row in connection.execute(f"PRAGMA table_info({quote_identifier(table_name)})").fetchall()
         )
         row_count = int(connection.execute(f"SELECT COUNT(*) FROM {quote_identifier(table_name)}").fetchone()[0])
-        return StagingResult(table_name, columns, row_count)
+        return StagingResult(table_name, columns[1:] if numbered else columns, row_count)
 
     def create_excel_staging(
         self,
@@ -885,6 +940,7 @@ class DuckDBImportEngine(_RowImportEngine):
         table_name: str,
         *,
         sheet: int | str = 0,
+        numbered: bool = False,
     ) -> StagingResult:
         source = Path(source_path).resolve()
         root = Path(allowed_root).resolve()
@@ -894,6 +950,7 @@ class DuckDBImportEngine(_RowImportEngine):
             raise StorageEngineError("Excel staging 只支持 XLS、XLSX、XLSM 或 XLSB", engine=self.engine)
         registration = f"abcd_excel_{hashlib.sha256(str(source).encode('utf-8')).hexdigest()[:16]}"
         target = getattr(connection, "raw_connection", connection)
+        staged_rows = 0
         columns: tuple[str, ...] = ()
         created = False
         batch = None
@@ -903,10 +960,13 @@ class DuckDBImportEngine(_RowImportEngine):
                 source_columns = [str(name) for name in batch.schema.names]
                 if not columns:
                     columns = tuple(make_unique_headers(source_columns))
+                    self._staging_projection(table_name, columns, numbered)
                     connection.execute(f"DROP TABLE IF EXISTS {quote_identifier(table_name)}")
-                if batch_count and not columns:
+                if not columns:
                     raise StorageEngineError("Excel staging 缺少表头", engine=self.engine)
-                if batch_count:
+                # A header-only sheet still needs the same schema (including the
+                # row number for durable staging) before the caller checks row_count.
+                if batch_count or not created:
                     target.register(registration, batch)
                     cleaned = [
                         self._clean_cell_expression(quote_identifier(source_name))
@@ -916,32 +976,26 @@ class DuckDBImportEngine(_RowImportEngine):
                         f"{expression} AS {quote_identifier(target_name)}"
                         for expression, target_name in zip(cleaned, columns)
                     )
-                    has_content = " OR ".join(f"({expression}) <> ''" for expression in cleaned)
+                    has_content = " OR ".join(f"{quote_identifier(name)} <> ''" for name in columns)
+                    create, position = self._staging_projection(table_name, columns, numbered, staged_rows)
                     try:
-                        if not created:
-                            connection.execute(
-                                f"CREATE TEMP TABLE {quote_identifier(table_name)} AS "
-                                f"SELECT {selected} FROM {quote_identifier(registration)} "
-                                f"WHERE {has_content}"
-                            )
-                            created = True
-                        else:
-                            connection.execute(
-                                f"INSERT INTO {quote_identifier(table_name)} "
-                                f"SELECT {selected} FROM {quote_identifier(registration)} "
-                                f"WHERE {has_content}"
-                            )
+                        prefix = (f"{create} {quote_identifier(table_name)} AS " if not created
+                                  else f"INSERT INTO {quote_identifier(table_name)} ")
+                        connection.execute(
+                            f"{prefix}SELECT {position}* FROM (SELECT {selected} FROM {quote_identifier(registration)}) "
+                            f"AS cleaned WHERE {has_content}"
+                        )
+                        created = True
+                        if numbered and batch_count:
+                            staged_rows = int(connection.execute(
+                                f"SELECT COUNT(*) FROM {quote_identifier(table_name)}"
+                            ).fetchone()[0])
                     finally:
                         target.unregister(registration)
         if batch is None:
             raise StorageEngineError("Excel staging 缺少有效表头", engine=self.engine)
         if not columns:
             raise StorageEngineError("Excel staging 缺少表头", engine=self.engine)
-        if not created:
-            connection.execute(
-                f"CREATE TEMP TABLE {quote_identifier(table_name)} "
-                f"({', '.join(f'{quote_identifier(name)} VARCHAR' for name in columns)})"
-            )
         row_count = int(connection.execute(
             f"SELECT COUNT(*) FROM {quote_identifier(table_name)}"
         ).fetchone()[0] or 0)

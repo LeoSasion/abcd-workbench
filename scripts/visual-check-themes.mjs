@@ -9,7 +9,8 @@ import { captureFailureScreenshot, closeVisualAuditResources, formatError, write
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
 const outputDir = path.join(projectRoot, 'tmp', 'ui-theme-audit');
-const baseUrl = process.env.UI_AUDIT_URL || process.argv[2] || 'http://localhost:8765/';
+import { fixtureUrl } from './lib/fixture_url.mjs';
+const baseUrl = fixtureUrl();
 const auditScope = { userWorkspaceKey: 'user-main', workspaceKey: 'main' };
 const browserExecutable = findAuditBrowserExecutable();
 
@@ -47,6 +48,22 @@ async function fetchThemePalettes() {
     throw new Error('No themePalettes returned by /api/dashboard-data.');
   }
   return themes.filter((theme) => theme?.enabled !== false && theme?.themeKey && theme?.tokens);
+}
+
+async function waitForColors(page) {
+  // Wait for the rendered palette, even when the browser misses frames under load.
+  await page.evaluate(async () => {
+    const deadline = performance.now() + 3000;
+    let settled = 0;
+    while (performance.now() < deadline) {
+      await new Promise(requestAnimationFrame);
+      const changing = document.getAnimations().some(animation => animation instanceof CSSTransition
+        && /(?:color|opacity)$/.test(animation.transitionProperty) && animation.playState === 'running');
+      settled = changing ? 0 : settled + 1;
+      if (settled === 2) return;
+    }
+    throw new Error('Theme colors did not settle.');
+  });
 }
 
 function inspectThemePage({ theme, hoverTarget, colors }) {
@@ -177,7 +194,7 @@ async function collectInteractiveThemeIssues(page, theme, colors) {
     if (!await locator.count()) continue;
     try {
       await locator.hover({ timeout: 5000 });
-      await page.waitForTimeout(80);
+      await waitForColors(page);
       const findings = await page.evaluate(inspectThemePage, { theme, hoverTarget: target, colors });
       findings.forEach(pushIssue);
     } catch (error) {
@@ -236,7 +253,7 @@ try {
       await openDashboard();
       for (const theme of themes) {
         await applyVisualTheme(page, theme, { baseUrl, scope: auditScope, openDashboard });
-        await page.waitForTimeout(250);
+        await waitForColors(page);
         const issues = await withPageColorTools(page, async (colors) => [
           ...await page.evaluate(inspectThemePage, { theme, colors }),
           ...await collectInteractiveThemeIssues(page, theme, colors),

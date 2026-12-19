@@ -9,7 +9,8 @@ position: fixed;
 inset: 0;
 width: 100vw;
 height: 100dvh;
-overflow: hidden;
+/* A transformed canvas keeps its logical size. Focusing a control must not scroll the whole frame. */
+overflow: clip;
 background: var(--bi-bg);
 }
 #bi-viewport-canvas {
@@ -245,9 +246,7 @@ margin-right: 0;
 .left-rail {
 height: 50px;
 }
-.talent-toolbar {
-grid-template-columns: 1fr;
-}
+.talent-toolbar,
 .talent-relationship-builder {
 grid-template-columns: 1fr;
 }

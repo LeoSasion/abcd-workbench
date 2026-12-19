@@ -1,14 +1,8 @@
 import { hasNumbers, isObject, parseJsonResponse, postJson, request } from './apiClient';
 import type {
-  DashboardDataPayload,
-  TableFieldConfig,
-  TableQueryRequest,
-  TableQueryResult,
-  OperationReceipt,
-  TableViewConfig,
-  ScopedRequestOptions,
-  DomainEnhancementSource,
-  FieldProfileConfig,
+  DashboardDataPayload, DomainEnhancementSource, FieldProfileConfig,
+  OperationReceipt, ScopedRequestOptions, TableFieldConfig,
+  TableQueryRequest, TableQueryResult, TableViewConfig,
 } from './types';
 import type { WorkspaceSnapshotInfo } from './workspaceSnapshotApi';
 const isTableQueryEnvelope = (value: unknown) => {
@@ -33,7 +27,7 @@ export async function queryTable(
 }
 
 export async function analyzeFieldProfiles(
-  payload: { tableKey: string; fields?: string[] },
+  payload: { tableKey: string; fields: string[]; requestedOnly?: boolean },
   options: ScopedRequestOptions = {},
 ): Promise<{
   tableKey: string;
@@ -42,6 +36,7 @@ export async function analyzeFieldProfiles(
   analyzedAt: string;
   operation: OperationReceipt;
 }> {
+  if (!payload.fields.length) throw new Error('请先选择字段');
   return postJson('/api/field-profiles/analyze', payload, options);
 }
 
@@ -103,6 +98,7 @@ export async function updateTableFields(
 }
 
 export function createTableView(payload: {
+  expectedSourceRevision?: string;
   moduleKey: string;
   tableKey: string;
   name: string;
@@ -120,5 +116,6 @@ export async function updateTableView(
   payload: { action?: 'update' | 'delete'; name?: string; tagName?: string; config?: Record<string, unknown>; domainEnhancementSource?: DomainEnhancementSource },
   options: ScopedRequestOptions = {},
 ): Promise<DashboardDataPayload & { updatedViewKey?: string; deletedViewKey?: string }> {
-  return postJson(`/api/table-views/${encodeURIComponent(view.viewKey)}`, payload, options);
+  const guarded = { ...payload, expectedViewRevision: view.viewRevision ?? '' };
+  return postJson(`/api/table-views/${encodeURIComponent(view.viewKey)}`, guarded, options);
 }

@@ -89,8 +89,9 @@ export function ImportSchemaChangeReport({ change, targetName }: {
   </section>;
 }
 
-export function ImportTaskReceipt({ envelope, upload, onImportAnother }: {
+export function ImportTaskReceipt({ envelope, upload, onImportAnother, children }: {
   envelope: ImportJobEnvelope; upload: ImportUploadReceipt | null; onImportAnother: () => void;
+  children?: React.ReactNode;
 }) {
   const result = envelope.importResult;
   if (envelope.job.status !== 'succeeded' || !result) return null;
@@ -124,6 +125,7 @@ export function ImportTaskReceipt({ envelope, upload, onImportAnother }: {
     </div>
     <div className="import-result-metrics">{metrics.map(([label, value, unit]) =>
       <article key={label}><span>{label}</span><strong>{formatCompactNumber(value ?? 0)}</strong><em>{unit}</em></article>)}</div>
+    {children}
     <dl className="import-receipt-summary">{summary.map(([label, value]) =>
       <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     {envelope.recoverySnapshot?.status === 'ready' && <div className="import-result-note">

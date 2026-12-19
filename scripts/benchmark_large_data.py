@@ -1624,7 +1624,7 @@ def main() -> int:
         help="保留历史报告的批大小分组值。暂存导入使用 DuckDB 集合写入。",
     )
     parser.add_argument("--repeats", type=int, default=1)
-    parser.add_argument("--output-dir", default="reports/performance")
+    parser.add_argument("--output-dir", default=str(ROOT / "tmp" / "performance"))
     parser.add_argument(
         "--xlsx-rows",
         type=int,
@@ -1644,6 +1644,11 @@ def main() -> int:
         help="xlsm 使用不含宏的扩展名兼容夹具，不伪造 VBA 项目",
     )
     args = parser.parse_args()
+    fixture_root = ROOT / "tmp"
+    if fixture_root.resolve() != fixture_root:
+        raise ValueError("基准夹具目录不能指向仓库外部")
+    fixture_root.mkdir(exist_ok=True)
+    tempfile.tempdir = str(fixture_root)
     sizes = parse_sizes(args.sizes)
     batch_rows_values = parse_batch_rows(args.import_batch_rows)
     storage_engines = parse_storage_engines(args.storage_engines)

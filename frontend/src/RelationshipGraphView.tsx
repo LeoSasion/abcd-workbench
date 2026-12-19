@@ -1,3 +1,5 @@
+import { useStudio } from './InterfaceMode';
+import { dashboardDataRevision } from './dashboardMetricValue';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import Button from './Button';
@@ -30,9 +32,11 @@ import {
 } from './fieldSemantics';
 import type { RelationshipEdgeUsageItem, RelationshipGraphEdge } from './metadataImpact';
 import { RelationshipOverviewCanvas } from './RelationshipOverviewCanvas';
+import { RelationshipEffectButton } from './RelationshipEffectButton';
 import { RelationshipValidationHistory } from './RelationshipValidationHistory';
 import { buildRelationshipTableViews, type RelationshipTableView } from './relationshipCanvasModel';
 import {
+  enrichmentSubject,
   formatRelationshipPercent,
   relationshipAggregationLabel,
   relationshipFilterOperatorLabel,
@@ -45,25 +49,48 @@ import {
 } from './relationshipModel';
 import type { DashboardDataPayload, DataRelationshipConfig, FieldSemanticConfig, NavigationModule, ReferenceSourceConfig } from './types';
 
+const StudioMatch = lazy(() => import('./studio/StudioMatch'));
 const RelationshipModelCanvas = lazy(() => import('./RelationshipModelCanvas').then((module) => ({ default: module.RelationshipModelCanvas })));
 type RelationshipViewMode = 'overview' | 'model';
-type RelationshipDisplayStatus = 'validated' | 'pending' | 'system-reference';
+type RelationshipDisplayStatus = 'validated' | 'pending' | 'stale' | 'candidate' | 'system-reference';
 export type RelationshipEdgeFilter = 'priority' | 'all' | 'saved' | 'pending' | 'used';
 
 export function relationshipDisplayStatus(edge: RelationshipGraphEdge, systemReference: boolean): RelationshipDisplayStatus {
   if (systemReference) return 'system-reference';
-  return edge.saved && edge.validationState === 'validated' ? 'validated' : 'pending';
+  if (!edge.saved) return 'candidate';
+  if (edge.validationState === 'validated' || edge.validationState === 'stale') return edge.validationState;
+  return 'pending';
+}
+
+export function filterRelationshipEdges(edges: RelationshipGraphEdge[], filter: RelationshipEdgeFilter, referenceEdgeKeys: Set<string>, name: (key: string) => string, search: string) {
+  return edges.filter((edge) => {
+    const systemReference = referenceEdgeKeys.has(edge.key);
+    const status = relationshipDisplayStatus(edge, systemReference);
+    if (filter === 'saved' && (!edge.saved || systemReference)) return false;
+    if (filter === 'pending' && status !== 'pending' && status !== 'stale') return false;
+    if (filter === 'used' && !edge.usedWidgets.length) return false;
+    if (filter === 'priority' && !systemReference && !edge.saved && !edge.usedWidgets.length && relationshipQualityClass(edge) !== 'strong') return false;
+    if (!search) return true;
+    return [name(edge.leftTableKey), name(edge.rightTableKey), ...edge.fieldMappings.flatMap((mapping) => [mapping.leftField, mapping.rightField]), systemReference ? '系统引用' : relationshipQualityLabel(edge), ...edge.reasons, edge.relationship?.name, ...(edge.relationship?.preAggregation?.measures ?? []).flatMap((item) => [item.field, item.outputField])]
+      .join(' ').toLocaleLowerCase('zh-CN').includes(search);
+  });
 }
 
 function RelationshipStatusLabel({ status }: { status: RelationshipDisplayStatus }) {
-  const label = status === 'validated' ? '已验证' : status === 'system-reference' ? '系统引用' : '待验证';
-  const icon = status === 'validated'
-    ? <IconTickCircle aria-hidden="true" />
-    : status === 'system-reference'
-      ? <IconInfoCircle aria-hidden="true" />
-      : <IconAlertCircle aria-hidden="true" />;
-  return <span className={`relationship-status-label ${status}`}>{icon}<span>{label}</span></span>;
+  const icon = status === 'validated' ? <IconTickCircle aria-hidden="true" />
+    : status === 'system-reference' ? <IconInfoCircle aria-hidden="true" />
+    : status === 'candidate' ? <IconBranch aria-hidden="true" />
+    : <IconAlertCircle aria-hidden="true" />;
+  return <span className={`relationship-status-label ${status === 'stale' ? 'pending' : status}`}>{icon}<span>{RELATIONSHIP_STATUS_LABELS[status]}</span></span>;
 }
+
+const RELATIONSHIP_STATUS_LABELS = {
+  validated: '已验证',
+  pending: '待验证',
+  stale: '需重新验证',
+  candidate: '推荐候选',
+  'system-reference': '系统引用',
+} as const;
 
 function RelationshipNavigatorItem({
   edge,
@@ -79,6 +106,11 @@ function RelationshipNavigatorItem({
   onSelect: () => void;
 }) {
   const status = relationshipDisplayStatus(edge, systemReference);
+  const mappings = edge.fieldMappings.map(({ leftField, rightField }) => `${leftField} = ${rightField}`);
+  const model = edge.relationship;
+  const measures = model?.preAggregation?.enabled ? model.preAggregation.measures : [];
+  const filters = model?.relationFilters?.filter((rule) => rule.enabled !== false) ?? [];
+  const subject = systemReference ? model?.name : edge.saved ? enrichmentSubject(tableName(edge.leftTableKey), measures) : '推荐匹配';
   return (
     <button
       type="button"
@@ -88,10 +120,14 @@ function RelationshipNavigatorItem({
       onClick={onSelect}
     >
       <span className="relationship-navigator-item-head">
-        <strong>{tableName(edge.leftTableKey)}{' → '}{tableName(edge.rightTableKey)}</strong>
+        <strong>{subject || tableName(edge.leftTableKey)}</strong>
         <RelationshipStatusLabel status={status} />
       </span>
-      <span>{edge.fieldMappings.length} 组字段映射 · 下游 {edge.usedWidgets.length}</span>
+      {!systemReference && model?.name && model.name !== subject && <span>备注　{model.name}</span>}
+      <span>来源　{tableName(edge.rightTableKey)}{!edge.saved && ` ↔ ${tableName(edge.leftTableKey)}`}</span>
+      {mappings.map((mapping, i) => <span key={i}>{i ? '且' : '匹配'}　{mapping}</span>)}
+      {filters.map((rule, i) => <span key={i}>限定　{rule.field} {relationshipFilterOperatorLabel(rule.operator)} {rule.value}</span>)}
+      <span>{systemReference ? `同步　${model?.talentSync?.fieldBindings?.map((b) => `${b.sourceField} → ${b.targetField}`).join('、') || '按系统引用配置'}` : !measures.length ? '补充　未指定固定字段' : `取值　${measures.every((item) => item.aggregation === 'none') ? '唯一匹配时取原值' : measures.map((item) => item.field + relationshipAggregationLabel(item.aggregation)).join('、')}`}</span>
     </button>
   );
 }
@@ -128,9 +164,9 @@ export function RelationshipNavigator({
   onSelectEdge: (edgeKey: string) => void;
 }) {
   const groups = [
-    { key: 'saved', title: '已保存模型', edges: edges.filter((edge) => edge.saved && !referenceEdgeKeys.has(edge.key)) },
+    { key: 'saved', title: '已保存规则', edges: edges.filter((edge) => edge.saved && !referenceEdgeKeys.has(edge.key)) },
     { key: 'system-reference', title: '系统引用', edges: edges.filter((edge) => referenceEdgeKeys.has(edge.key)) },
-    { key: 'candidate', title: '候选关系', edges: edges.filter((edge) => !edge.saved && !referenceEdgeKeys.has(edge.key)) },
+    { key: 'candidate', title: '系统推荐', edges: edges.filter((edge) => !edge.saved && !referenceEdgeKeys.has(edge.key)) },
   ].filter((group) => group.edges.length > 0);
   return (
     <nav className="relationship-navigator" aria-label="关系列表">
@@ -228,11 +264,9 @@ export function RelationshipGraphView({
   payload,
   tableModules,
   tableName,
-  edges,
   visibleEdges,
   selectedEdge,
   referenceSources,
-  referenceEdges,
   referenceEdgeKeys,
   onSelectEdge,
   onLoadEdge,
@@ -243,15 +277,15 @@ export function RelationshipGraphView({
   onCreateWidget,
   onCreateDraftConnection,
   readOnly = false,
+  drawing = false,
 }: {
+  drawing?: boolean;
   payload: DashboardDataPayload;
   tableModules: NavigationModule[];
   tableName: (tableKey: string) => string;
-  edges: RelationshipGraphEdge[];
   visibleEdges: RelationshipGraphEdge[];
   selectedEdge?: RelationshipGraphEdge;
   referenceSources: ReferenceSourceConfig[];
-  referenceEdges: RelationshipGraphEdge[];
   referenceEdgeKeys: ReadonlySet<string>;
   onSelectEdge: (edgeKey: string) => void;
   onLoadEdge: (edge: RelationshipGraphEdge) => void;
@@ -263,8 +297,10 @@ export function RelationshipGraphView({
   onCreateDraftConnection: (connection: { leftTableKey: string; leftField: string; rightTableKey: string; rightField: string }) => void;
   readOnly?: boolean;
 }) {
+  const studio = useStudio();
+  const [focus, setFocus] = useState(true);
   const [viewMode, setViewMode] = useState<RelationshipViewMode>('overview');
-  const [showCanvasFields, setShowCanvasFields] = useState(true);
+  useEffect(() => { if (drawing) setViewMode('model'); }, [drawing]);
   const [showFieldEvidence, setShowFieldEvidence] = useState(false);
   const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
   const activeSelectedEdgeKey = selectedEdge?.key ?? '';
@@ -278,6 +314,8 @@ export function RelationshipGraphView({
     [payload, referenceSources, tableModules, visibleEdges],
   );
   const tableViewByKey = useMemo(() => new Map(tableViews.map((table) => [table.tableKey, table])), [tableViews]);
+  const canCheck = studio && !selectedIsReference && selectedEdge?.saved && selectedEdge.relationship;
+  const checking = canCheck && focus && viewMode === 'overview';
   const selectedClass = selectedEdge ? (selectedIsReference ? 'system-reference' : relationshipQualityClass(selectedEdge)) : 'weak';
   const selectedLeftSemantic = selectedEdge ? relationshipFieldSemantic(payload, selectedEdge.leftTableKey, selectedEdge.leftField) : undefined;
   const selectedRightSemantic = selectedEdge ? relationshipFieldSemantic(payload, selectedEdge.rightTableKey, selectedEdge.rightField) : undefined;
@@ -309,52 +347,35 @@ export function RelationshipGraphView({
       rightFields: buildPreviewFields(rightTable, selectedEdge.fieldMappings.map((mapping) => mapping.rightField), selectedIsReference ? '引用键' : rightIsUnique ? 'PK' : 'FK'),
     };
   }, [selectedEdge, selectedLeftSemantic, selectedRightSemantic, selectedIsReference, tableViewByKey]);
-  function connectFields(connection: { leftTableKey: string; leftField: string; rightTableKey: string; rightField: string }) {
-    const existingEdge = [...edges, ...referenceEdges].find((edge) => (
-      edge.leftTableKey === connection.leftTableKey
-      && edge.leftField === connection.leftField
-      && edge.rightTableKey === connection.rightTableKey
-      && edge.rightField === connection.rightField
-    ) || (
-      edge.leftTableKey === connection.rightTableKey
-      && edge.leftField === connection.rightField
-      && edge.rightTableKey === connection.leftTableKey
-      && edge.rightField === connection.leftField
-    ));
-    if (existingEdge) {
-      onSelectEdge(existingEdge.key);
-      onLoadEdge(existingEdge);
-      return;
-    }
-    onCreateDraftConnection(connection);
-  }
-  if (!edges.length && !referenceSources.length) {
-    return (
-      <div className="relationship-map-card">
-        <div className="relationship-map-head"><div><span>关联图</span><strong>暂无可视化关联</strong></div></div>
-        <div className="relationship-empty compact"><IconBranch /><strong>还没有关系候选</strong><span>点击“推荐关系”开始。</span></div>
-      </div>
-    );
-  }
   return (
     <div className="relationship-map-card relationship-two-pane-workbench" data-testid="relationship-two-pane-workbench" style={{ '--relationship-inspector-width': `${inspectorWidth}px` } as CSSProperties}>
-      <button type="button" className="relationship-inspector-resize" aria-label="调整关系详情宽度" title="拖动或用左右方向键调整详情宽度" onMouseDown={startInspectorResize} onKeyDown={(event) => resizeHorizontalPanelWithKeyboard(event, resizeOptions)} />
+      <div role="separator" tabIndex={0} aria-orientation="vertical" aria-valuenow={inspectorWidth}
+        aria-valuemin={resizeOptions.minWidth} aria-valuemax={resizeOptions.maxWidth} aria-valuetext={`${inspectorWidth} 像素`}
+        className="relationship-inspector-resize" aria-label="调整关系详情宽度" title="拖动或用左右方向键调整详情宽度"
+        onMouseDown={startInspectorResize} onKeyDown={(event) => resizeHorizontalPanelWithKeyboard(event, resizeOptions)} />
       <section className="relationship-canvas-pane" aria-label="关系画布">
         <div className="relationship-canvas-toolbar">
           <div>
             <span>关系画布</span>
-            <strong>{viewMode === 'overview' ? '业务关系概览' : '自由建模画布'}</strong>
+            <strong>{checking ? '字段与匹配结果' : viewMode === 'overview' ? '业务关系概览' : '自由建模画布'}</strong>
           </div>
           <div className="relationship-canvas-controls">
-            <label><input type="checkbox" checked={showCanvasFields} onChange={(event) => setShowCanvasFields(event.currentTarget.checked)} />显示字段</label>
             <div className="relationship-filter-segments relationship-view-mode" role="group" aria-label="关系画布模式">
-              <button type="button" className={viewMode === 'overview' ? 'active' : ''} aria-pressed={viewMode === 'overview'} onClick={() => setViewMode('overview')}><IconGridView aria-hidden="true" />概览</button>
+              {canCheck && <button type="button" className={checking ? 'active' : ''} aria-pressed={!!checking} onClick={() => { setViewMode('overview'); setFocus(true); }}>匹配核对</button>}
+              <button type="button" className={viewMode === 'overview' && !checking ? 'active' : ''} aria-pressed={viewMode === 'overview' && !checking} onClick={() => { setViewMode('overview'); setFocus(false); }}><IconGridView aria-hidden="true" />概览</button>
               <button type="button" className={viewMode === 'model' ? 'active' : ''} aria-pressed={viewMode === 'model'} onClick={() => setViewMode('model')}><IconFlowChartStroked aria-hidden="true" />建模</button>
             </div>
           </div>
         </div>
-        <div className={`relationship-canvas-stage${showCanvasFields ? '' : ' hide-canvas-fields'}`}>
-          {viewMode === 'overview' ? (
+        <div className="relationship-canvas-stage">
+          {checking && canCheck && selectedEdge ? <Suspense fallback={<p>正在加载关联…</p>}>
+            <StudioMatch key={JSON.stringify([dashboardDataRevision(payload), canCheck])} relation={canCheck}
+              target={tableName(selectedEdge.leftTableKey)} source={tableName(selectedEdge.rightTableKey)}
+              leftFields={payload.tableColumns[selectedEdge.leftTableKey] ?? []}
+              rightFields={payload.tableColumns[selectedEdge.rightTableKey] ?? []}
+              onEdit={readOnly ? undefined : pair => onLoadEdge(pair
+                ? { ...selectedEdge, fieldMappings: [...selectedEdge.fieldMappings, pair] } : selectedEdge)} />
+          </Suspense> : viewMode === 'overview' ? (
             <RelationshipOverviewCanvas
               tableViews={tableViews}
               edges={visibleEdges}
@@ -369,16 +390,16 @@ export function RelationshipGraphView({
                 edges={visibleEdges}
                 selectedEdgeKey={activeSelectedEdgeKey}
                 onSelectEdge={onSelectEdge}
-                onConnectFields={connectFields}
+                onConnectFields={onCreateDraftConnection}
                 readOnly={readOnly}
               />
             </Suspense>
           )}
-          <div className="relationship-canvas-legend" aria-label="关系状态图例">
+          {!checking && <div className="relationship-canvas-legend" aria-label="关系状态图例">
             <RelationshipStatusLabel status="validated" />
             <RelationshipStatusLabel status="pending" />
             {referenceSources.length > 0 && <RelationshipStatusLabel status="system-reference" />}
-          </div>
+          </div>}
         </div>
       </section>
 
@@ -387,11 +408,13 @@ export function RelationshipGraphView({
           <div className="relationship-inspector-head">
             <div>
               <RelationshipStatusLabel status={relationshipDisplayStatus(selectedEdge, selectedIsReference)} />
-              <strong>{tableName(selectedEdge.leftTableKey)}{' → '}{tableName(selectedEdge.rightTableKey)}</strong>
+              <strong>{selectedIsReference ? selectedEdge.relationship?.name : !selectedEdge.saved ? '推荐匹配' : enrichmentSubject(tableName(selectedEdge.leftTableKey), selectedEdge.relationship?.preAggregation?.enabled ? selectedEdge.relationship.preAggregation.measures : [])}</strong>
             </div>
-            <span>{selectedIsReference ? '只读关系' : selectedEdge.saved ? '正式模型' : '候选关系'}</span>
+            <span>{selectedIsReference ? '只读关系' : selectedEdge.saved ? '已保存模型' : '未保存'}</span>
           </div>
 
+          {!selectedIsReference && selectedEdge.relationship && <RelationshipEffectButton key={selectedEdge.key}
+            relation={selectedEdge.relationship} target={tableName(selectedEdge.leftTableKey)} source={tableName(selectedEdge.rightTableKey)} />}
           <section className="relationship-mini-preview" aria-label={`${tableName(selectedEdge.leftTableKey)} 到 ${tableName(selectedEdge.rightTableKey)}，${relationshipJoinTypeLabel(selectedEdge.joinType)}`}>
             <div className="relationship-inspector-section-head"><strong>关系图（简图）</strong><Button size="small" theme="borderless" onClick={() => setViewMode('model')}>查看完整关系图</Button></div>
             <div className="relationship-mini-preview-stage">
@@ -431,7 +454,7 @@ export function RelationshipGraphView({
             <div className="relationship-edge-stats">
               {[
                 [selectedIsReference ? '引用方式' : selectedEdge.saved ? '验证匹配率' : '推荐置信度', selectedIsReference ? relationshipJoinTypeLabel(selectedEdge.joinType) : selectedEdge.saved ? typeof selectedValidationMetrics?.matchRate === 'number' ? formatRelationshipPercent(selectedValidationMetrics.matchRate) : missingMetricLabel : formatRelationshipPercent(selectedEdge.confidence)],
-                [selectedIsReference ? '字段映射' : selectedEdge.saved ? '行数膨胀' : '样本重合率', selectedIsReference ? `${selectedEdge.fieldMappings.length} 组` : selectedEdge.saved ? (typeof selectedValidationMetrics?.rowInflationRate === 'number' ? `${selectedValidationMetrics.rowInflationRate.toFixed(2)}×` : missingMetricLabel) : formatRelationshipPercent(selectedEdge.overlapRatio)],
+                [selectedIsReference ? '字段映射' : selectedEdge.saved ? '行数膨胀' : '左右覆盖率', selectedIsReference ? `${selectedEdge.fieldMappings.length} 组` : selectedEdge.saved ? (typeof selectedValidationMetrics?.rowInflationRate === 'number' ? `${selectedValidationMetrics.rowInflationRate.toFixed(2)}×` : missingMetricLabel) : selectedEdge.recommendation?.coverage?.map(formatRelationshipPercent).join(' / ') ?? '待核验'],
                 ['字段语义推断', !selectedLeftSemantic || !selectedRightSemantic ? '信息不足' : selectedCardinality.label],
                 ['看板使用', selectedUsageItems.length ? `${selectedUsageItems.length} 组件` : '未使用'],
               ].map(([label, value]) => <article key={label}><span>{label}</span><strong>{value}</strong></article>)}

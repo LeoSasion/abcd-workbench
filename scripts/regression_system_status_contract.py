@@ -21,6 +21,8 @@ from workspace_registry import DEFAULT_USER_WORKSPACE_KEY, DEFAULT_WORKSPACE_KEY
 
 PYTHON = sys.executable
 LIVE_BASE_URL = "http://localhost:8765"
+ISOLATED = (os.environ.get("ABCD_ISOLATED_REGRESSION_ROOT") == str(ROOT)
+            and ROOT.parent.name == "tmp" and ROOT.name.startswith("reg-"))
 REQUIRE_HTTP = os.environ.get("BI_REQUIRE_HTTP_STATUS_CONTRACT") == "1"
 HTTP_SCOPE_HEADERS = {
     "X-BI-User-Workspace-Key": DEFAULT_USER_WORKSPACE_KEY,
@@ -34,8 +36,8 @@ def assert_contract(payload: dict, source: str) -> None:
     health = payload.get("health")
     if not isinstance(health, dict) or "ok" not in health:
         raise AssertionError(f"{source} missing health.ok")
-    if bool(payload["ok"]) != bool(health["ok"]):
-        raise AssertionError(f"{source} top-level ok and health.ok drifted")
+    if payload["ok"] is not True or health["ok"] is not True:
+        raise AssertionError(f"{source} must report ok=true and health.ok=true")
     if "summary" not in payload or not isinstance(payload["summary"], dict):
         raise AssertionError(f"{source} missing summary")
     connectors = payload.get("connectors")
@@ -94,12 +96,21 @@ def decode_output(value: bytes) -> str:
     return value.decode("utf-8", errors="replace")
 
 
+class RejectRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise AssertionError(f"Expected a direct fixture response, got HTTP {code}")
+
+
 def load_http_payload(base_url: str, route: str, *, timeout: int, open_request) -> dict | None:
     try:
         scoped_request = request.Request(parse.urljoin(base_url, route), headers=HTTP_SCOPE_HEADERS)
         with open_request(scoped_request, timeout=timeout) as response:
+            if response.status != 200:
+                raise AssertionError(f"{scoped_request.full_url} returned HTTP {response.status}, expected 200")
             return json.loads(response.read().decode("utf-8"))
     except OSError:
+        if ISOLATED:
+            raise
         return None
 
 
@@ -121,7 +132,7 @@ def serve_fixture(project: Path):
 
 def assert_http_contract(base_url: str, *, require_dashboard: bool) -> None:
     open_request = (
-        request.build_opener(request.ProxyHandler({})).open
+        request.build_opener(request.ProxyHandler({}), RejectRedirect()).open
         if require_dashboard
         else request.urlopen
     )
@@ -294,7 +305,16 @@ def main() -> None:
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--fixture-root", type=Path)
     target.add_argument("--live-base-url", type=live_base_url, default=LIVE_BASE_URL)
+    target.add_argument("--http-only", help="校验指定本机合成实例")
     args = parser.parse_args()
+    if args.http_only:
+        target = parse.urlsplit(args.http_only)
+        if (target.scheme != "http" or target.hostname != "127.0.0.1" or not target.port or target.port < 10000
+                or target.username is not None or target.path not in ("", "/") or target.query or target.fragment):
+            parser.error("请提供明确的本机合成实例地址")
+        assert_http_contract(args.http_only.rstrip("/"), require_dashboard=True)
+        print("system status contract regression passed")
+        return
     fixture_root = require_fixture_project(args.fixture_root) if args.fixture_root is not None else None
 
     if fixture_root is None and not REQUIRE_HTTP:

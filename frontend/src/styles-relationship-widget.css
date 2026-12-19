@@ -1,0 +1,24 @@
+.rw-entry { flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
+.app-modal.rw-dialog { width: min(710px, calc(var(--bi-viewport-width) - 28px)); }
+.rw-dialog .app-modal-body { grid-template-columns: minmax(0,1fr); gap: 16px; }
+.rw-model,.rw-preview { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.rw-model { padding: 14px 16px; background: var(--bi-accent-soft); border-radius: 12px; }
+.rw-model strong { color: var(--bi-accent-deep); }
+.rw-dialog small,.rw-help { color: var(--bi-muted-strong); font-size: 13px; line-height: 1.6; }
+.rw-form { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: end; gap: 14px; }
+.rw-group { display:flex; align-items:end; gap:8px; }
+.rw-form label { flex: 1; display: grid; gap: 6px; color: var(--bi-muted-strong); font-size: 13px; min-width: 0; }
+.rw-form :is(input, select) {
+  display: block; min-width: 0; width: 100%; height: 36px; text-overflow: ellipsis;
+  padding: 0 10px; background: var(--bi-surface); border: 1px solid var(--bi-border);
+  color: var(--bi-text); border-radius: 8px; font-size: 14px;
+}
+.rw-preview > div { overflow: auto; max-height: 252px; border-radius: 10px; border: 1px solid var(--bi-border-soft); }
+.rw-preview table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rw-preview :is(th,td) { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--bi-border-soft); }
+.rw-preview :is(th,td):last-child { text-align: right; }
+.rw-preview th { background: var(--bi-panel); position: sticky; top: 0; }
+.rw-preview tr:last-child td { border: 0; }
+@container bi-viewport (max-width: 580px) {
+  .rw-form { grid-template-columns:minmax(0,1fr); }
+}

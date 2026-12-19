@@ -27,21 +27,21 @@ export function stableMutationErrorMessage(error: unknown, actionLabel: string):
   return `${actionLabel}结果尚未确认。请先刷新页面或相关列表核对；若仍未完成，可保持当前条件不变后重试。${detail}`;
 }
 
-export function useLatestRequest() {
+export function useLatestRequest(localCancelOnly = false) {
   const leaseRef = useRef<LatestRequestLease | null>(null);
   const stableMutationRef = useRef<{ intentKey: string; operationKey: string } | null>(null);
 
   const cancel = useCallback(() => {
     const lease = leaseRef.current;
     leaseRef.current = null;
-    if (lease?.operationKey && lease.userWorkspaceKey && lease.workspaceKey) {
+    if (!localCancelOnly && lease?.operationKey && lease.userWorkspaceKey && lease.workspaceKey) {
       void requestOperationCancel(lease.operationKey, {
         userWorkspaceKey: lease.userWorkspaceKey,
         workspaceKey: lease.workspaceKey,
       }).catch(() => undefined);
     }
     lease?.controller.abort();
-  }, []);
+  }, [localCancelOnly]);
 
   const createLease = useCallback((kind = '', operationKey = '', scope?: WorkspaceRequestScope): LatestRequestLease => {
     cancel();

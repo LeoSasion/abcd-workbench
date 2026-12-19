@@ -4,7 +4,7 @@ import { AppDialogFrame } from './AppDialogFrame';
 import { formatLocalTimestamp } from './displayFormat';
 import { useDelayedLoading } from './useDelayedLoading';
 import './styles-workspace-recovery.css';
-import { setActiveWorkspaceKey } from './workspaceClient';
+import { reloadInWorkspace } from './workspaceClient';
 import { useWorkspaceSnapshotList } from './useWorkspaceSnapshotList';
 import {
   createWorkspaceSnapshot,
@@ -158,11 +158,10 @@ export function WorkspaceRecoveryPanel({
       }, options),
       (response) => {
         setWorkspaces(response.workspaces);
-        setActiveWorkspaceKey(response.workspace.key);
         setRestoreTarget(null);
         Toast.success(`已恢复为新沙盒“${response.workspace.name}”`);
         onClose();
-        window.location.reload();
+        reloadInWorkspace(response.workspace.key);
       },
       'workspace-snapshot-restore', `${snapshot.sourceWorkspaceKey}:${snapshot.snapshotKey}:${snapshot.manifestSha256}:${name}`,
     );

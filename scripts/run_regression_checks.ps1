@@ -1,4 +1,5 @@
 param(
+    [switch]$DualUi,
     [string]$Python = $env:BI_PYTHON,
     [string]$RuntimeCheck
 )
@@ -11,6 +12,12 @@ if ($PSVersionTable.PSVersion.Major -lt 6) {
 . $runtimeSetup
 
 $Python = & (Get-CheckScriptInvocationPath (Join-Path $PSScriptRoot "lib\resolve_check_python.ps1")) -Python $Python
+
+if (-not $RuntimeCheck -and ($env:ABCD_ISOLATED_REGRESSION_ROOT -ne $root.Path -or
+    (Split-Path -Leaf (Split-Path -Parent $root.Path)) -ne 'tmp')) {
+    & (Get-CheckScriptInvocationPath (Join-Path $PSScriptRoot "run_isolated_regression.ps1")) -Python $Python -DualUi:$DualUi
+    return
+}
 
 function Invoke-BiJson {
     param([string[]]$Arguments)
@@ -400,6 +407,28 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "[35/53] Quality script step labels should stay sequential"
+powershell -NoProfile -ExecutionPolicy Bypass -Command (Get-WindowsPowerShellCheckCommand (Join-Path $root "scripts\regression_restart_dashboard_server.ps1"))
+if ($LASTEXITCODE -ne 0) { throw "Restart safety regression failed" }
+& $Python scripts\regression_workspace_bootstrap.py
+if ($LASTEXITCODE -ne 0) { throw "workspace_bootstrap regression failed" }
+& $Python scripts\regression_planning_efficiency.py
+if ($LASTEXITCODE -ne 0) { throw "planning_efficiency regression failed" }
+& $Python scripts\regression_field_equivalence.py
+if ($LASTEXITCODE -ne 0) { throw "field_equivalence regression failed" }
+& $Python scripts\regression_grouped_import.py
+if ($LASTEXITCODE -ne 0) { throw "grouped_import regression failed" }
+& $Python scripts\regression_trade_reconciliation.py
+if ($LASTEXITCODE -ne 0) { throw "trade_reconciliation regression failed" }
+& $Python scripts\regression_trade_history.py
+if ($LASTEXITCODE -ne 0) { throw "trade_history regression failed" }
+& $Python scripts\regression_business_templates.py
+if ($LASTEXITCODE -ne 0) { throw "business_templates regression failed" }
+& $Python scripts\regression_apparel_metrics.py
+if ($LASTEXITCODE -ne 0) { throw "apparel_metrics regression failed" }
+& $Python scripts\regression_apparel_review_plan.py
+if ($LASTEXITCODE -ne 0) { throw "apparel_review_plan regression failed" }
+& $Python scripts\regression_validation_receipts.py
+if ($LASTEXITCODE -ne 0) { throw "validation_receipts regression failed" }
 node scripts\regression_quality_step_labels.mjs
 if ($LASTEXITCODE -ne 0) {
     throw "Quality script step label regression failed"
@@ -442,15 +471,10 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "[42/53] Frontend TypeScript and Vite build"
-Push-Location -LiteralPath (Join-Path $root "frontend")
-try {
-    npm run build
-    if ($LASTEXITCODE -ne 0) {
-        throw "Frontend build failed"
-    }
-} finally {
-    Pop-Location
-}
+& (Get-CheckScriptInvocationPath (Join-Path $PSScriptRoot "build_frontend.ps1"))
+if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
+node scripts\regression_frontend_interfaces.mjs
+if ($LASTEXITCODE -ne 0) { throw "Dual UI bundle regression failed" }
 
 Write-Host "[43/53] Frontend workspace boundaries and bundle size should stay within budget"
 node scripts\regression_frontend_workflow_workspace.mjs

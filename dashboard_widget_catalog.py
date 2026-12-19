@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from datetime import datetime
 from functools import cache
@@ -13,10 +13,10 @@ from calculated_fields import analysis_field_names, read_calculated_field
 from dashboard_schema import ensure_dashboard_tables, read_dashboard_config_catalog_rows
 from deterministic_json import compact_sorted_json
 from formula_engine import ast_dependencies, parse_and_validate_formula
-from relationship_tools import relationship_signature, scoped_relationship_signature
+from relationship_tools import relationship_field_calculation_capabilities, relationship_signature, scoped_relationship_signature
 from stored_json import decode_json_object_or_empty, decode_json_or_default, iter_matching_json_strings
 from sqlite_helpers import quote_identifier, table_columns, table_exists
-from workspace_schema import DASHBOARD_CONFIG_TABLE, DASHBOARD_WIDGET_TABLE, METRIC_TABLE
+from workspace_schema import DASHBOARD_CONFIG_TABLE, DASHBOARD_WIDGET_TABLE, METRIC_TABLE, RELATION_TABLE
 
 
 def _load_widget_configs(connection: sqlite3.Connection, table_key: str = "") -> list[dict[str, Any]]:
@@ -289,6 +289,9 @@ def find_relationship_widget_usage_by_key(
     if not table_exists(connection, DASHBOARD_WIDGET_TABLE):
         return usage_by_key
     configs = _read_enabled_relationship_widget_configs(connection)
+    saved_keys = {row[0] for row in connection.execute(
+        f'SELECT "关系键" FROM {quote_identifier(RELATION_TABLE)}'
+    ).fetchall()} if table_exists(connection, RELATION_TABLE) else set()
     no_keys = frozenset()
     for row, config in configs:
         widget_relationship = config.get("relationship")
@@ -296,7 +299,7 @@ def find_relationship_widget_usage_by_key(
             continue
         widget_relation_key = str(widget_relationship.get("relationKey", "") or "").strip()
         matched_keys = keys_by_saved_id.get(widget_relation_key, no_keys)
-        if len(matched_keys) != len(usage_by_key):
+        if widget_relation_key not in saved_keys and len(matched_keys) != len(usage_by_key):
             matched_keys = matched_keys | keys_by_signature.get(signature(widget_relationship), no_keys)
         if not matched_keys:
             continue
@@ -436,14 +439,21 @@ def build_relationship_widget_migration_plan(
     if not isinstance(pre_aggregation, dict) or not pre_aggregation.get("enabled"):
         pre_aggregation = None
     right_group_fields = set(pre_aggregation.get("groupFields", []) if pre_aggregation else [])
-    right_measure_fields = {
-        str(field or "").strip()
-        for measure in (pre_aggregation.get("measures", []) if pre_aggregation else [])
-        if isinstance(measure, dict)
-        for field in (measure.get("field"), measure.get("outputField"))
-        if str(field or "").strip()
+    measures = pre_aggregation["measures"] if pre_aggregation else []
+    outputs = {m["outputField"] for m in measures}
+    # Grouping uses projection names. Older metrics can still refer to a
+    # source column if it selects exactly one output.
+    sources = Counter(m["field"] for m in measures)
+    unique_sources = {field for field, count in sources.items() if count == 1} - right_group_fields
+    # Match query resolution: an explicit output wins over a legacy source name.
+    projections = {m["field"]: m for m in measures if m["field"] in unique_sources}
+    projections.update({m["outputField"]: m for m in measures})
+    right_measure_fields = set(projections)
+    numeric_checks = []
+    right_available_fields = right_group_fields | outputs
+    filter_fields = right_group_fields | (unique_sources - outputs) | {
+        m["field"] for m in measures if m["field"] == m["outputField"]
     }
-    right_available_fields = right_group_fields | right_measure_fields
     plan: list[dict[str, Any]] = []
     for item in usage:
         issues: list[str] = []
@@ -452,6 +462,9 @@ def build_relationship_widget_migration_plan(
         if not isinstance(widget_relationship, dict):
             issues.append("组件关系配置不存在")
         else:
+            if widget_relationship.get("aggregation") == "match-rate" and next_relationship["joinType"] != "left":
+                issues.append("匹配率只能使用左连接")
+
             def validate_field(raw_field: Any, label: str, right_allowed: set[str] = right_available_fields) -> None:
                 if not isinstance(raw_field, dict):
                     issues.append(f"{label}配置格式错误")
@@ -459,10 +472,11 @@ def build_relationship_widget_migration_plan(
                 side = str(raw_field.get("side", "") or "").strip()
                 field = str(raw_field.get("field", "") or "").strip()
                 columns = left_columns if side == "left" else right_columns if side == "right" else set()
-                if not field or field not in columns:
+                if side == "right" and pre_aggregation:
+                    if field not in right_allowed:
+                        issues.append(f"{label}“{field}”未包含在新的右表预聚合输出中")
+                elif not field or field not in columns:
                     issues.append(f"{label}“{field or '未指定'}”不在新的{'左表' if side == 'left' else '右表'}中")
-                elif side == "right" and pre_aggregation and field not in right_allowed:
-                    issues.append(f"{label}“{field}”未包含在新的右表预聚合输出中")
 
             raw_groups = widget_relationship.get("groupFields", [])
             for group in raw_groups if isinstance(raw_groups, list) else []:
@@ -470,6 +484,12 @@ def build_relationship_widget_migration_plan(
             measure = widget_relationship.get("measure")
             if measure:
                 validate_field(measure, "指标字段", right_measure_fields)
+                if (isinstance(measure, dict) and measure.get("side") == "right"
+                        and widget_relationship.get("aggregation") in ("sum", "avg", "min", "max")):
+                    field = str(measure.get("field") or "").strip()
+                    projection = projections.get(field)
+                    if projection and projection["aggregation"] == "none":
+                        numeric_checks.append((len(plan), field, projection["field"]))
             raw_filters = config.get("filters", [])
             for widget_filter in raw_filters if isinstance(raw_filters, list) else []:
                 if not isinstance(widget_filter, dict):
@@ -477,13 +497,22 @@ def build_relationship_widget_migration_plan(
                 field = str(widget_filter.get("field", "") or "").strip()
                 if not field:
                     continue
-                exists_on_left = field in left_columns
-                exists_on_right = field in right_columns
+                side, source = widget_filter.get("side"), widget_filter.get("sourceTableKey")
+                exists_on_left = side != "right" and (not source or source == next_relationship["leftTableKey"]) and field in left_columns
+                exists_on_right = side != "left" and (not source or source == next_relationship["rightTableKey"]) and field in right_columns
                 if not exists_on_left and not exists_on_right:
                     issues.append(f"组件筛选字段“{field}”不在新的左右表中")
-                elif not exists_on_left and pre_aggregation and field not in right_available_fields:
+                elif not exists_on_left and pre_aggregation and field not in filter_fields:
                     issues.append(f"组件筛选字段“{field}”未包含在新的右表预聚合输出中")
         plan.append({**item, "compatible": not issues, "issues": issues})
+    if numeric_checks:
+        capabilities = relationship_field_calculation_capabilities(
+            connection, next_relationship["rightTableKey"], [source for _, _, source in numeric_checks],
+        )
+        for index, field, source in numeric_checks:
+            if not capabilities[source]["numeric"]:
+                plan[index]["compatible"] = False
+                plan[index]["issues"].append(f"指标字段“{field}”改为直接取“{source}”后不支持数值计算")
     return plan
 
 

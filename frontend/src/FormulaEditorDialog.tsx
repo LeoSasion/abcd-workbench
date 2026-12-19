@@ -3,8 +3,9 @@ import Input from '@douyinfe/semi-ui/lib/es/input';
 import Select from '@douyinfe/semi-ui/lib/es/select';
 
 import { AppDialogFrame } from './AppDialogFrame';
+import { formatFilterRuleSummaryList } from './dashboardFilterPresentation';
 import type { FormulaPreviewResult } from './formulaApi';
-import type { CalculatedFieldConfig } from './types';
+import type { CalculatedFieldConfig, MetricDefinitionConfig } from './types';
 
 export type FormulaEditorScope = 'row' | 'metric';
 export type FormulaEditorMode = 'create' | 'edit' | 'copy';
@@ -14,6 +15,8 @@ export type FormulaEditorDraft = {
   mode: FormulaEditorMode;
   fieldKey?: string;
   metricKey?: string;
+  filters: MetricDefinitionConfig['filters'];
+  timeField: string;
   name: string;
   label: string;
   formulaText: string;
@@ -63,8 +66,13 @@ export function FormulaEditorDialog({
   const fieldChoices = [...sourceColumns, ...calculatedFields.filter((field) => field.enabled !== false).map((field) => field.name)]
     .filter((field, index, array) => field && array.indexOf(field) === index)
     .slice(0, 80);
-  const previewColumns = preview?.groupRows?.length ? preview.groupColumns ?? [] : preview?.columns ?? [];
-  const previewRows = preview?.groupRows?.length ? preview.groupRows : preview?.rows ?? [];
+  const grouped = preview?.groupRows?.length;
+  const previewColumns = (grouped ? preview.groupColumns : preview?.columns) ?? [];
+  const previewRows = (grouped ? preview.groupRows : preview?.rows) ?? [];
+  const filterSummary = formatFilterRuleSummaryList(editor.filters.map((filter) => ({
+    ...filter, enabled: filter.enabled !== false,
+    value: Array.isArray(filter.value) ? JSON.stringify(filter.value) : String(filter.value ?? ''),
+  })));
   return (
     <AppDialogFrame
       ariaLabel="公式编辑器"
@@ -115,6 +123,13 @@ export function FormulaEditorDialog({
                 </label>
               )}
             </div>
+            {editor.scope === 'metric' && (editor.timeField || editor.filters.length > 0) && (
+              <div className="formula-helper-block">
+                <strong>保存时保留原有口径</strong>
+                {editor.timeField && <p>时间字段为「{editor.timeField}」，不随预览分组变化。</p>}
+                {editor.filters.length > 0 && <p>预览筛选　{filterSummary || '原筛选已停用'}</p>}
+              </div>
+            )}
             <div className="formula-template-row">
               {FORMULA_TEMPLATES.map((item) => <button key={item.value} type="button" className={editor.template === item.value ? 'active' : ''} onClick={() => onApplyTemplate(item.value)}>{item.label}</button>)}
             </div>
@@ -125,7 +140,7 @@ export function FormulaEditorDialog({
             <div className="formula-option-row">
               <label><input type="checkbox" checked={editor.enabled} onChange={(event) => onChange({ enabled: event.currentTarget.checked })} /><span>启用</span></label>
               <label><input type="checkbox" checked={editor.agentManaged} onChange={(event) => onChange({ agentManaged: event.currentTarget.checked })} /><span>允许 AI 管理</span></label>
-              {editor.scope === 'metric' && <Select className="formula-preview-group-control" prefix="预览分组" value={editor.groupField} optionList={sourceColumns.map((column) => ({ label: column, value: column }))} onChange={(groupField) => onChange({ groupField: String(groupField) }, false)} />}
+              {editor.scope === 'metric' && <Select className="formula-preview-group-control" prefix="预览分组" value={editor.groupField} optionList={sourceColumns.map((column) => ({ label: column, value: column }))} onChange={(groupField) => onChange({ groupField: String(groupField) })} />}
             </div>
           </section>
           <aside className="formula-editor-side">
@@ -135,7 +150,8 @@ export function FormulaEditorDialog({
             </div>
             <div className="formula-helper-block"><strong>函数</strong><p>{editor.scope === 'metric' ? 'SUM、AVG、MIN、MAX、COUNT、COUNT_DISTINCT、SAFE_DIVIDE、IF、ABS、ROUND、COALESCE、CONCAT' : 'IF、ABS、ROUND、COALESCE、CONCAT、SAFE_DIVIDE'}</p></div>
             <div className="formula-preview-block">
-              <div className="formula-preview-head"><strong>预览</strong><Button size="small" loading={busy} onClick={onPreview}>预览</Button></div>
+              <div className="formula-preview-head"><strong>{grouped ? '分组预览（最多 20 组）' : '计算结果'}</strong><Button size="small" loading={busy} onClick={onPreview}>预览</Button></div>
+              {!!grouped && <strong>整体结果　{String(preview.rows[0]?.[preview.columns[0]] ?? '—')}</strong>}
               {preview ? (
                 <div className="formula-preview-table-wrap">
                   <table className="formula-preview-table">

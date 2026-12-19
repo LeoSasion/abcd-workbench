@@ -78,6 +78,7 @@ from calculated_fields import (
     upsert_expression_calculated_field,
 )
 from export_dashboard_data import build_payload, write_payload_files
+from field_equivalence_store import definitions_changed
 from formula_engine import FormulaError, parse_and_validate_formula
 from import_dashboard_data import (
     ImportValidationError,
@@ -151,6 +152,7 @@ from product_hardening import (
     list_dashboard_versions,
     list_relationship_validation_history,
     public_audit_receipt,
+    record_dashboard_version,
     restore_dashboard_version,
     run_audited_dashboard_restore,
     run_control_plane_audited_mutation,
@@ -234,6 +236,7 @@ from dashboard_schema import (
     dashboard_exists,
     delete_dashboard_and_widgets,
     ensure_dashboard_tables,
+    rolling_filter_value,
     insert_dashboard_config,
     insert_dashboard_widget,
     insert_dashboard_widgets,
@@ -502,6 +505,7 @@ def cli_audited_mutation(
         [sqlite3.Connection, AuditEventSpec, Callable[[sqlite3.Connection], Any]],
         AuditedMutationResult[Any],
     ] | None = None,
+    version_dashboard_key: str | tuple[str, ...] | Callable[[Any], str] = (),
 ) -> Any:
     user_workspace_key, workspace_key, _ = cli_current_audit_scope(args)
     audit_spec = AuditEventSpec(
@@ -517,8 +521,23 @@ def cli_audited_mutation(
         action=action,
         details=details,
     )
+
+    def apply(target: sqlite3.Connection) -> Any:
+        result = mutation(target)
+        # Bind the persisted snapshot to the same transaction as the write and
+        # its audit. Replayed requests never invoke this callback.
+        keys = version_dashboard_key(result) if callable(version_dashboard_key) else version_dashboard_key
+        for key in (keys,) if isinstance(keys, str) else keys:
+            if not key:
+                continue
+            record_dashboard_version(
+                target, key, source="cli", actor=audit_spec.actor,
+                action_log_key=audit_spec.request_key, summary="CLI 更新看板",
+            )
+        return result
+
     try:
-        outcome = (audit_runner or run_audited_mutation)(connection, audit_spec, mutation)
+        outcome = (audit_runner or run_audited_mutation)(connection, audit_spec, apply)
         connection.commit()
         return outcome
     except AuditRequestConflict as error:
@@ -1278,6 +1297,21 @@ def resolve_dashboard_filter_source_table_key(
     raise CliError(f"筛选字段“{field}”同时存在于多个数据源；请用 --table 明确指定来源。")
 
 
+def _display_rolling_filters(connection, filters):
+    # Only mutate the output projection. Persistence and version signatures
+    # must keep the original range, including across Shanghai midnight.
+    today = None
+    for rule in filters:
+        if "rollingDays" not in rule:
+            continue
+        if today is None:
+            today = connection.execute("SELECT CAST(timezone('Asia/Shanghai', CURRENT_TIMESTAMP) AS DATE)").fetchone()[0]
+        try:
+            rule["value"] = rolling_filter_value(rule["rollingDays"], today)
+        except ValueError as error:
+            raise CliError(str(error)) from error
+
+
 def dashboard_filter_status(
     connection: sqlite3.Connection,
     state: dict[str, Any],
@@ -1299,12 +1333,14 @@ def dashboard_filter_status(
             "enabled": item.get("enabled", True) is not False,
             "sourceTableKey": str(item.get("sourceTableKey", "")),
             "origin": str(item.get("origin", "filter-center")),
+            **({"rollingDays": item["rollingDays"]} if "rollingDays" in item else {}),
             "targetMode": str(item.get("targetMode", "compatible")),
             "targetWidgetIds": item.get("targetWidgetIds", []),
         }
         for item in state.get("filters", [])
         if isinstance(item, dict)
     ]
+    _display_rolling_filters(connection, filters)
     for item in filters:
         if item["sourceTableKey"] or restrict_to_table_keys:
             continue
@@ -1743,6 +1779,7 @@ def command_set_field_config(args: argparse.Namespace) -> None:
         validate_column(columns, args.field, "字段")
         existing = read_latest_table_field_config_row(connection, table_key, args.field)
         label = args.label if args.label is not None else (existing["显示名"] if existing else args.field)
+        saved_label = str(label or args.field).strip() or args.field
         field_type = existing["字段类型"] if existing else configured_field_types(connection, table_key).get(args.field, "text")
         filterable = bool(existing["可筛选"]) if existing else True
         sortable = bool(existing["可排序"]) if existing else True
@@ -1766,12 +1803,14 @@ def command_set_field_config(args: argparse.Namespace) -> None:
             width = min(520, max(80, int(args.width)))
         timestamp = datetime.now().isoformat(timespec="seconds")
         def mutation(target: sqlite3.Connection) -> dict[str, Any]:
+            if not existing or existing["显示名"] != saved_label:
+                definitions_changed(target, table_key, {args.field})
             upsert_table_field_configs(
                 target,
                 [(
                     table_key,
                     args.field,
-                    str(label or args.field).strip() or args.field,
+                    saved_label,
                     field_type,
                     1 if filterable else 0,
                     1 if sortable else 0,
@@ -1809,7 +1848,7 @@ def command_set_field_config(args: argparse.Namespace) -> None:
         {
             "updatedField": args.field,
             "tableKey": table_key,
-            "label": str(label or args.field).strip() or args.field,
+            "label": saved_label,
             "filterable": filterable,
             "sortable": sortable,
             "defaultVisible": default_visible,
@@ -2576,6 +2615,7 @@ def command_add_dashboard(args: argparse.Namespace) -> None:
             "schemaVersion": 1,
             "name": args.name,
             "sort": next_sort(connection, DASHBOARD_CONFIG_TABLE, "id"),
+            "canvasWidthMode": "stretch",
             "filters": [],
         }
         timestamp = datetime.now().isoformat(timespec="seconds")
@@ -2598,6 +2638,7 @@ def command_add_dashboard(args: argparse.Namespace) -> None:
             object_type="dashboard",
             object_key=dashboard_key,
             action="create",
+            version_dashboard_key=dashboard_key,
             details={"name": args.name, "origin": created_by, "agentManaged": bool(agent_managed)},
             mutation=mutation,
         )
@@ -2692,9 +2733,11 @@ def command_copy_dashboard(args: argparse.Namespace) -> None:
 
         module_rows = read_dashboard_snapshot_widget_rows(connection, source_dashboard_key)
         copied_modules = []
+        copied_ids = {}
         for index, row in enumerate(module_rows):
             chart_type = str(row["图表类型"] or "widget").strip() or "widget"
             next_module_key = f"{chart_type}-copy-{seed}-{index + 1}"
+            copied_ids[row["模块键"]] = next_module_key
             config = clone_dashboard_widget_config(decode_json_or_default(row["配置JSON"], {}), seed, index, next_module_key)
             copied_modules.append(
                 (
@@ -2711,6 +2754,12 @@ def command_copy_dashboard(args: argparse.Namespace) -> None:
                 )
             )
 
+        for rule in target_state["filters"]:
+            if rule.get("sourceWidgetId"):
+                rule["sourceWidgetId"] = copied_ids.get(str(rule["sourceWidgetId"]), "")
+            if isinstance(rule.get("targetWidgetIds"), list):
+                rule["targetWidgetIds"] = [copied_ids[key] for key in rule["targetWidgetIds"]
+                                           if isinstance(key, str) and key in copied_ids]
         insert_dashboard_config(
             connection,
             target_dashboard_key,
@@ -2738,6 +2787,7 @@ def command_copy_dashboard(args: argparse.Namespace) -> None:
             object_type="dashboard",
             object_key=target_dashboard_key,
             action="copy",
+            version_dashboard_key=target_dashboard_key,
             details={
                 "sourceDashboardKey": source_dashboard_key,
                 "name": target_name,
@@ -2798,6 +2848,7 @@ def command_rename_dashboard(args: argparse.Namespace) -> None:
             object_type="dashboard",
             object_key=dashboard_key,
             action="rename",
+            version_dashboard_key=dashboard_key,
             details={"name": args.name},
             mutation=mutation,
         )
@@ -2927,6 +2978,7 @@ def command_retarget_dashboard_widgets(args: argparse.Namespace) -> None:
             object_type="dashboard",
             object_key=dashboard_key,
             action="retarget-widgets",
+            version_dashboard_key=dashboard_key,
             details={"targetTableRef": str(args.table)},
             mutation=mutation,
         )
@@ -3040,6 +3092,7 @@ def command_add_filter(args: argparse.Namespace) -> None:
                 "value": value,
                 "enabled": not args.disabled,
                 "sourceTableKey": source_table_key,
+                "sourceWidgetId": "",
                 "origin": "filter-center",
                 "targetMode": "compatible",
             }
@@ -3058,6 +3111,7 @@ def command_add_filter(args: argparse.Namespace) -> None:
             object_type="dashboard-filter",
             object_key=f"{dashboard_key}:{filter_id}",
             action="create",
+            version_dashboard_key=dashboard_key,
             details={
                 "dashboardKey": dashboard_key,
                 "tableRef": args.table,
@@ -3099,6 +3153,7 @@ def command_set_filter(args: argparse.Namespace) -> None:
         target = next((item for item in filters if str(item.get("id", "")) == args.filter_id), None)
         if target is None:
             raise CliError(f"未找到筛选器：{args.filter_id}")
+        previous_binding = (target.get("sourceTableKey"), target.get("field"), target.get("operator"))
         next_field = args.field if args.field is not None else str(target.get("field", ""))
         if next_field:
             requested_table = args.table or str(target.get("sourceTableKey", ""))
@@ -3117,6 +3172,9 @@ def command_set_filter(args: argparse.Namespace) -> None:
         target["operator"] = next_operator
         if args.value is not None:
             target["value"] = encode_dashboard_filter_value(next_operator, args.value)
+            target.pop("rollingDays", None)
+        elif "rollingDays" in target and previous_binding != (target.get("sourceTableKey"), target.get("field"), next_operator):
+            raise CliError("修改滚动筛选的数据源、字段或条件时，请用 --value 指定固定筛选值")
         if args.enable:
             target["enabled"] = True
         if args.disable:
@@ -3133,6 +3191,7 @@ def command_set_filter(args: argparse.Namespace) -> None:
             object_type="dashboard-filter",
             object_key=f"{dashboard_key}:{args.filter_id}",
             action="update",
+            version_dashboard_key=dashboard_key,
             details={
                 "intentDigest": cli_intent_digest({
                     "dashboardKey": dashboard_key,
@@ -3155,6 +3214,9 @@ def command_set_filter(args: argparse.Namespace) -> None:
                 None,
             )
             result = {"dashboard": dashboard_key, "updatedFilter": args.filter_id, "filter": replay_filter}
+        if isinstance(result.get("filter"), dict):
+            result["filter"] = dict(result["filter"])
+            _display_rolling_filters(connection, [result["filter"]])
     payload_refreshed = refresh_payload_files(args.db)
     print_payload({**result, "payloadRefreshed": payload_refreshed, "audit": outcome.receipt()}, args.json)
 
@@ -3185,6 +3247,7 @@ def command_remove_filter(args: argparse.Namespace) -> None:
             object_type="dashboard-filter",
             object_key=f"{dashboard_key}:{args.filter_id}",
             action="delete",
+            version_dashboard_key=dashboard_key,
             details={"dashboardKey": dashboard_key},
             mutation=mutation,
         )
@@ -3235,6 +3298,7 @@ def command_remove_stale_filters(args: argparse.Namespace) -> None:
             object_type="dashboard",
             object_key=dashboard_key,
             action="remove-stale-filters",
+            version_dashboard_key=dashboard_key,
             details={"tableRef": str(args.table or "")},
             mutation=mutation,
         )
@@ -3309,6 +3373,7 @@ def command_clear_filters(args: argparse.Namespace) -> None:
             object_type="dashboard",
             object_key=dashboard_key,
             action="clear-filters",
+            version_dashboard_key=dashboard_key,
             details={"scope": scope, "tableRef": str(args.table or "")},
             mutation=mutation,
         )
@@ -3372,6 +3437,7 @@ def command_link_relationship_widgets(args: argparse.Namespace) -> None:
                 object_type="dashboard-widget-batch",
                 object_key=dashboard_key or "all",
                 action="link-relationships",
+                version_dashboard_key=tuple(dict.fromkeys(item["dashboardKey"] for item in plan["matches"])),
                 details={
                     "dashboardRef": str(args.dashboard or ""),
                     "relationshipRef": str(args.relationship or ""),
@@ -4918,6 +4984,7 @@ def command_add_recommended_widgets(args: argparse.Namespace) -> None:
             object_type="dashboard",
             object_key=dashboard_key,
             action="add-recommended-widgets",
+            version_dashboard_key=dashboard_key,
             details={
                 "tableKey": table_key,
                 "limit": int(args.limit),
@@ -5350,6 +5417,7 @@ def command_add_widget(args: argparse.Namespace) -> None:
             object_type="dashboard-widget",
             object_key=widget_id,
             action="create",
+            version_dashboard_key=dashboard_key,
             details={
                 "dashboardKey": dashboard_key,
                 "widgetType": args.type,
@@ -5413,6 +5481,7 @@ def command_add_relationship_widget(args: argparse.Namespace) -> None:
                 measure=measure,
                 aggregation=args.agg,
                 join_type=join_type,
+                minimum_group_count=args.minimum_group_count,
                 limit=args.top_n,
                 sort_by=args.sort_by,
                 sort_direction=args.sort_direction,
@@ -5533,6 +5602,7 @@ def command_add_relationship_widget(args: argparse.Namespace) -> None:
             object_type="dashboard-widget",
             object_key=widget_id,
             action="create",
+            version_dashboard_key=dashboard_key,
             details={
                 "dashboardKey": dashboard_key,
                 "widgetType": args.type,
@@ -5567,7 +5637,7 @@ def command_set_widget(args: argparse.Namespace) -> None:
         ensure_dashboard_tables(connection)
         row = connection.execute(
             f"""
-            SELECT "模块键", "标题", "图表类型", "数据源键", "配置JSON"
+            SELECT "仪表盘键", "模块键", "标题", "图表类型", "数据源键", "配置JSON"
             FROM {quote_identifier(DASHBOARD_WIDGET_TABLE)}
             WHERE "模块键" = ?
             """,
@@ -5795,6 +5865,7 @@ def command_set_widget(args: argparse.Namespace) -> None:
             object_type="dashboard-widget",
             object_key=args.widget_id,
             action="update",
+            version_dashboard_key=row["仪表盘键"],
             details={
                 "intentDigest": cli_intent_digest({field: getattr(args, field, None) for field in intent_fields}),
             },
@@ -5881,6 +5952,7 @@ def command_copy_widget(args: argparse.Namespace) -> None:
             object_type="dashboard-widget",
             object_key=next_module_key,
             action="copy",
+            version_dashboard_key=lambda result: result["dashboardKey"],
             details={
                 "sourceWidget": args.widget_id,
                 "targetDashboard": str(args.dashboard or ""),
@@ -5939,6 +6011,7 @@ def command_remove_widget(args: argparse.Namespace) -> None:
             object_type="dashboard-widget",
             object_key=args.widget_id,
             action="delete",
+            version_dashboard_key=lambda result: result["dashboardKey"],
             details={},
             mutation=mutation,
         )

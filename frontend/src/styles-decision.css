@@ -1,0 +1,15 @@
+.decision { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.decision h3 { margin: 0; font-size: 18px; }
+.dc-check { display: grid; gap: 4px; border-inline-start: 4px solid var(--bi-success);
+  padding: 10px 14px; border-radius: 9px; background: var(--bi-panel); }
+.dc-check[data-risk="check"] { border-color: var(--bi-warning); }
+.dc-check[data-risk="risk"] { border-color: var(--bi-danger); }
+.dc-cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,208px),1fr)); gap: 10px; }
+.dc-cards button { display: grid; text-align: left; gap: 6px; padding: 14px 16px; cursor: pointer; border-radius: 14px;
+  background: var(--bi-surface); border: 1px solid var(--bi-border); font: inherit; color: var(--bi-text); overflow-wrap: anywhere; }
+.dc-cards button:is(:hover,[aria-pressed=true]) { background: var(--bi-accent-tint); border-color: var(--bi-accent); }
+.dc-cards strong { font-size: 26px; line-height: 1.25; }
+.dc-cards span { font-size: 13px; color: var(--bi-muted); }
+.dc-cards b { color: var(--bi-text); }
+.dc-cards b[data-adverse="true"] { color: var(--bi-danger); }
+.decision .review-actions [aria-pressed=true] { border-color: var(--bi-accent); background: var(--bi-accent-tint); }

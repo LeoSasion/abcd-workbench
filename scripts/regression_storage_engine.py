@@ -14,9 +14,9 @@ from contextlib import closing
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from unittest.mock import patch
 
 import openpyxl
 
@@ -464,6 +464,21 @@ def _verify_duckdb_effective_excel_staging(path: Path, store: WorkspaceStore) ->
             assert staged["parser"] == "fastexcel-arrow", staged
             assert staged["headers"] == ["订单号", "原始编码"], staged
             assert staged["rowCount"] == 2, staged
+            empty_path = path.with_name("headers-only.xlsx")
+            workbook = openpyxl.Workbook()
+            workbook.active.append(staged["headers"])
+            workbook.save(empty_path)
+            workbook.close()
+            try:
+                stage_uploaded_table(
+                    connection, staging_table, empty_path.name, empty_path,
+                    import_engine=store.import_engine(), allowed_root=empty_path.parent,
+                )
+            except import_dashboard_data_module.ImportValidationError as error:
+                assert "没有可写入的数据行" in str(error), error
+            else:
+                raise AssertionError("Excel 只有表头时必须按空数据文件拒绝导入")
+            assert not connection.execute(f'SELECT "__row_no" FROM "{staging_table}"').fetchall()
         finally:
             connection.execute(f'DROP TABLE IF EXISTS "{staging_table}"')
 
@@ -883,6 +898,9 @@ def _add_product_validation_assets(path: Path, *, storage_engine: str = "sqlite"
 
 
 def _verify_duckdb_product_lifecycle_transactions(project: Path) -> None:
+    from field_equivalence_store import EquivalenceStore
+    import trade_history_store
+
     database_path = project / "product-lifecycle.duckdb"
     load_duckdb(ROOT).connect(str(database_path)).close()
     descriptor = WorkspaceStorageDescriptor(
@@ -936,6 +954,10 @@ def _verify_duckdb_product_lifecycle_transactions(project: Path) -> None:
             ("talent-source-1", "待清理达人"),
         )
         ensure_product_hardening_tables(connection)
+        evidence = EquivalenceStore(connection)
+        evidence.ensure()
+        evidence.put("scan", "dirty", False)
+        trade_history_store.advance(connection, source_table_key)
 
     cleanup_plan_digest = ""
     try:
@@ -954,6 +976,8 @@ def _verify_duckdb_product_lifecycle_transactions(project: Path) -> None:
                 request_key=cleanup_request_key,
             )
             assert rolled_back_result["deletedSource"]["tableKey"] == source_table_key
+            assert EquivalenceStore(connection).get("scan", "dirty")
+            assert trade_history_store.revision(connection, source_table_key) == 0
             assert connection.execute(
                 "SELECT COUNT(*) FROM duckdb_tables() WHERE table_name = ?",
                 (source_table_key,),
@@ -979,6 +1003,8 @@ def _verify_duckdb_product_lifecycle_transactions(project: Path) -> None:
         ).fetchone()[0] == 0
 
     with store.connect() as connection:
+        assert not EquivalenceStore(connection).get("scan", "dirty")
+        assert trade_history_store.revision(connection, source_table_key) == 1
         committed_plan = build_source_cleanup_plan(connection, source_module_key)
         assert committed_plan["planDigest"] == cleanup_plan_digest
         committed_result = cleanup_source(
@@ -993,6 +1019,8 @@ def _verify_duckdb_product_lifecycle_transactions(project: Path) -> None:
             request_key=cleanup_request_key,
         )
         assert committed_result.get("replayed") is not True
+        assert EquivalenceStore(connection).get("scan", "dirty")
+        assert trade_history_store.revision(connection, source_table_key) == 0
         assert connection.execute(
             f'SELECT COUNT(*) FROM "{AUDIT_EVENT_TABLE}" WHERE "请求幂等键" = ?',
             (cleanup_request_key,),
@@ -2981,6 +3009,59 @@ def _verify_snapshot_receipt_collations(temp_parent: Path, engine: str) -> None:
         assert source.read_bytes() == source_bytes
 
 
+def _verify_workspace_open_handoff(store: WorkspaceStore) -> None:
+    duckdb = load_duckdb(ROOT)
+    connect = duckdb.connect
+    path = str(store.database_path.resolve())
+    denial = f'Permission Error: Cannot access file "{path}.wal" - file system operations are disabled by configuration'
+    name = Path(path).stem
+    conflict = (
+        f'Binder Error: Unique file handle conflict: Cannot attach "{name}"'
+        f' - the database file "{path}" is already attached by database "{name}"'
+    )
+    attempts = 0
+
+    def transient(database, *, read_only, config):
+        nonlocal attempts
+        attempts += 1
+        assert database == path and not read_only and config["enable_external_access"] == "false"
+        if attempts == 1:
+            raise duckdb.PermissionException(denial)
+        if attempts == 2:
+            raise duckdb.BinderException(conflict)
+        return connect(database, read_only=read_only, config=config)
+
+    with patch.object(duckdb, "connect", side_effect=transient):
+        with store.connect(read_only=True, purpose="import-control") as connection:
+            assert connection.execute("SELECT current_setting('enable_external_access')").fetchone()[0] is False
+    assert attempts == 3
+
+    for error, attempts_expected in (
+        (duckdb.PermissionException(denial), 2),
+        (duckdb.PermissionException(denial.replace(".wal", ".other.wal")), 1),
+        (duckdb.PermissionException(denial.replace(".wal", "")), 1),
+        (duckdb.PermissionException(denial + " (other reason)"), 1),
+        (duckdb.PermissionException("Cannot open file: permission denied"), 1),
+        (duckdb.BinderException(conflict), 2),
+        (duckdb.BinderException(conflict.replace(path, path + ".other")), 1),
+        (duckdb.BinderException(conflict.replace(f'by database "{name}"', 'by database "other"')), 1),
+        (duckdb.BinderException("Ambiguous reference to column name"), 1),
+        (RuntimeError(conflict), 1),
+        (RuntimeError(denial), 1),
+        (RuntimeError("Connection configuration mismatch"), 1),
+    ):
+        with patch.object(duckdb, "connect", side_effect=error) as opened, patch("storage_engine.time") as clock:
+            # Persistent handoff errors must still escape at the original deadline.
+            clock.monotonic.side_effect = [0.0, 0.1, 0.5]
+            try:
+                with store.connect(read_only=True, purpose="import-control"):
+                    raise AssertionError("An unsuccessful open must not yield a connection")
+            except Exception as raised:
+                assert raised is error, raised
+            assert opened.call_count == attempts_expected
+            assert clock.sleep.call_count == attempts_expected - 1
+
+
 def main() -> None:
     temp_parent = ROOT / "tmp"
     temp_parent.mkdir(exist_ok=True)
@@ -3100,6 +3181,7 @@ def main() -> None:
             DEFAULT_WORKSPACE_KEY,
         )
         store = workspace_store(descriptor, project_root=ROOT)
+        _verify_workspace_open_handoff(store)
         with store.connect(read_only=True) as connection:
             result = store.query_engine().fetch_all(
                 connection,

@@ -66,7 +66,7 @@ export function getFieldKindLabel(
   const calculatedValueType = getCalculatedFieldValueType(calculatedFieldConfigs, field);
   if (calculatedValueType) return { number: '数值', text: '文本', date: '时间', boolean: '布尔' }[calculatedValueType];
   if (isDateLikeColumn(field)) return '时间';
-  if (isIdentifierColumn(field)) return '标识';
+  if (isIdentifierColumn(field)) return '编号';
   return (numericColumns ? numericColumns.has(field) : columns.includes(field) && inferNumericColumns(rows, [field]).length > 0) ? '数值' : '文本';
 }
 
@@ -103,16 +103,18 @@ export function getDefaultFilterOperatorForField(
 ): DashboardFilterOperator {
   if (!field) return 'contains';
   const calculatedValueType = getCalculatedFieldValueType(calculatedFieldConfigs, field);
-  if (calculatedValueType === 'date' || isDateLikeColumn(field)) return 'between';
+  if (calculatedValueType) return calculatedValueType === 'date' || calculatedValueType === 'number' ? 'between' : 'contains';
+  if (isDateLikeColumn(field)) return 'between';
   if (isIdentifierColumn(field)) return 'contains';
-  return calculatedValueType === 'number' || (columns.includes(field) && inferNumericColumns(rows, [field]).length) ? 'between' : 'contains';
+  return columns.includes(field) && inferNumericColumns(rows, [field]).length ? 'between' : 'contains';
 }
 
 export function isFilterFieldDateLike(
   field: string,
   calculatedFieldConfigs: CalculatedFieldConfig[] = [],
 ): boolean {
-  return getCalculatedFieldValueType(calculatedFieldConfigs, field) === 'date' || isDateLikeColumn(field);
+  const type = getCalculatedFieldValueType(calculatedFieldConfigs, field);
+  return type ? type === 'date' : isDateLikeColumn(field);
 }
 
 export function getEmptyValueForOperator(operator: DashboardFilterOperator): string {

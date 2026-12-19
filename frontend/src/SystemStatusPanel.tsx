@@ -38,7 +38,9 @@ export function SystemStatusPanel({
   memberRole: WorkspaceMemberRole;
   onConfigApplied: (data: DashboardDataPayload) => void;
 }) {
-  const [report, setReport] = useState<SystemStatusReport | null>(null);
+  const [latestReport, setReport] = useState<SystemStatusReport | null>(null);
+  const report = latestReport?.workspace?.userWorkspaceKey === payload.workspace?.userWorkspaceKey
+    && latestReport?.workspace?.key === payload.workspace?.key ? latestReport : null;
   const [busy, setBusy] = useState(false);
   const [relationshipSavingKey, setRelationshipSavingKey] = useState('');
   const statusRequest = useLatestRequest();
@@ -63,7 +65,7 @@ export function SystemStatusPanel({
   useEffect(() => {
     void loadStatus();
     return statusRequest.cancel;
-  }, [loadStatus, statusRequest.cancel]);
+  }, [loadStatus, statusRequest.cancel, payload.workspace?.userWorkspaceKey, payload.workspace?.key]);
 
   const { dashboardModules, relationships } = payload.config;
   const showCandidates = Boolean(report);
@@ -106,7 +108,7 @@ export function SystemStatusPanel({
   ] : [];
   const dataModeLabel: Record<string, string> = { table: '数据表', view: '保存视图', relationship: '跨表关系' };
   const roleLabel: Record<string, string> = {
-    time: '时间字段', measure: '指标字段', dimension: '维度字段', identifier: '标识字段', status: '状态字段', text: '文本字段',
+    time: '时间字段', measure: '数值字段', dimension: '分类字段', identifier: '编号字段', status: '状态字段', text: '文本字段',
   };
 
   function saveRelationshipFromWidget(candidate: RelationshipCandidate) {
@@ -148,10 +150,21 @@ export function SystemStatusPanel({
           <div className={report.health.ok ? 'status-hero ok' : 'status-hero danger'}>
             <div>
               <span>{report.health.ok ? '配置健康' : '发现配置问题'}</span>
-              <strong>{report.health.ok ? '当前系统可以正常分析和展示' : `${report.health.errorCount} 个错误需要处理`}</strong>
+              <strong>{report.health.ok ? '当前配置通过检查' : `${report.health.errorCount} 个错误需要处理`}</strong>
               <em>工作区：{report.workspace?.name ?? '当前工作区'} · 生成时间：{report.generatedAt}</em>
             </div>
             <Tag color={report.health.ok ? 'green' : 'red'}>{report.health.ok ? 'OK' : '异常'}</Tag>
+          </div>
+          <div role="status" className="status-section">
+            <div className="status-section-head">
+              <strong>当前沙盒待修复变更</strong>
+              <Tag color={report.summary.pendingRepairs === 0 ? 'green' : 'orange'}>
+                {report.summary.pendingRepairs == null ? '暂时无法读取' : `${report.summary.pendingRepairs} 项`}
+              </Tag>
+            </div>
+            {Boolean(report.summary.pendingRepairs) && (
+              <span>正在处理的变更也可能暂时计入。请在操作完成后点击“重新体检”，仍有待修复项时联系工作区所有者核对审计记录。</span>
+            )}
           </div>
           <div className="status-summary-grid">
             {summaryItems.map((item) => <article key={item.label}><span>{item.label}</span><strong>{formatCompactNumber(item.value)}</strong><em>{item.hint}</em></article>)}

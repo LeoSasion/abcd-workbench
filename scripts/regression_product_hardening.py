@@ -9,12 +9,14 @@ import sys
 import tempfile
 from contextlib import closing, redirect_stdout
 from dataclasses import replace
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import bi_cli
+from asset_provenance import ensure_domain_enhancement_source_column
 import calculated_fields
 import product_hardening
 from calculated_fields import CALCULATED_FIELD_TABLE
@@ -26,6 +28,8 @@ from product_hardening import (
     AuditEventSpec,
     ensure_product_hardening_tables,
     dashboard_diff_summary,
+    dashboard_restore_preview,
+    dashboard_snapshot,
     list_audit_events,
     list_control_plane_audit_events,
     list_dashboard_versions,
@@ -39,9 +43,11 @@ from product_hardening import (
     run_control_plane_audited_mutation,
     system_event_summary,
 )
+from deterministic_json import compact_sorted_json
 from query_observability import query_diagnostic_summary
 from runtime_dependencies import load_duckdb
 from storage_engine import WorkspaceStorageDescriptor, workspace_store
+from workspace_bootstrap import create_empty_workspace_database
 from workspace_database import (
     WorkspaceDatabaseConnection,
     WorkspaceDatabaseCursor,
@@ -49,7 +55,7 @@ from workspace_database import (
     list_database_indexes,
     workspace_database,
 )
-from scripts.lib.regression_fixtures import create_regression_database
+from scripts.lib.regression_fixtures import create_module_table_from_upload, create_regression_database
 from workspace_schema import NAV_TABLE
 
 project_root = Path(__file__).resolve().parents[1]
@@ -99,7 +105,395 @@ def seed_legacy_audit_table(
     )
 
 
+def check_version_recovery(path: Path) -> None:
+    descriptor = WorkspaceStorageDescriptor("duckdb", path, "u-recovery", "sandbox-recovery")
+    create_empty_workspace_database(descriptor)
+    with workspace_database(descriptor, purpose="dashboard-recovery", project_root=project_root) as db:
+        source_a = compact_sorted_json({"schemaVersion": 1, "packKey": "pack-one", "state": "active"})
+        source_b = compact_sorted_json({"schemaVersion": 1, "packKey": "pack-two", "state": "modified"})
+        state = compact_sorted_json({"name": "核对", "filters": [{"sourceWidgetId": "w", "targetWidgetIds": ["w"]}]})
+        config = compact_sorted_json({"layout": {"i": "w", "x": 4}, "relationship": {"relationKey": "r"}})
+        insert_dashboard = (
+            'INSERT INTO "仪表盘配置" ("配置键","配置JSON","领域增强来源JSON","创建时间","更新时间") '
+            'VALUES (?, ?, ?, ?, ?)'
+        )
+        born = "2000-01-01T00:00:00"
+        db.execute(insert_dashboard, ("d", state, source_a, born, born))
+        db.execute(
+            'INSERT INTO "仪表盘模块" ("仪表盘键","模块键","标题","图表类型","数据源键","配置JSON",'
+            '"启用","排序","领域增强来源JSON","创建时间","更新时间") VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            ("d", "w", "旧卡", "metric", "orders", config, 1, 30, source_b, born, born),
+        )
+
+        def sources():
+            return (
+                db.execute('SELECT "领域增强来源JSON" FROM "仪表盘配置" WHERE "配置键" = ?', ("d",)).fetchone()[0],
+                *db.execute('SELECT "领域增强来源JSON", "创建时间" FROM "仪表盘模块" WHERE "模块键" = ?', ("w",)).fetchone(),
+            )
+
+        def must_reject(version_id):
+            before = dashboard_snapshot(db, "d"), list_dashboard_versions(db, "d")
+            for action in (dashboard_restore_preview, restore_dashboard_version):
+                try:
+                    action(db, "d", version_id)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("无效看板版本不得预览或恢复")
+            assert (dashboard_snapshot(db, "d"), list_dashboard_versions(db, "d")) == before
+
+        original = dashboard_snapshot(db, "d")
+        first = record_dashboard_version(db, "d")
+        first_id = list_dashboard_versions(db, "d")[0]["id"]
+        assert "领域增强来源JSON" not in compact_sorted_json(original)
+        assert first["signature"] == hashlib.sha256(compact_sorted_json(original).encode("utf-8")).hexdigest()
+        preview = dashboard_restore_preview(db, "d", first_id)
+        assert preview["hasRecoveryMetadata"] and not preview["changed"] and not preview["layoutChanged"]
+        assert preview["currentSignature"] != first["signature"]
+        assert preview["currentName"] == preview["targetName"] == "核对"
+        assert not preview["sourceChanged"] and not preview["settingsChanged"]
+        db.execute('UPDATE "仪表盘配置" SET "配置JSON" = ?', (compact_sorted_json({**json.loads(state), "name": "改名后"}),))
+        renamed = dashboard_restore_preview(db, "d", first_id)
+        assert (renamed["currentName"], renamed["targetName"]) == ("改名后", "核对")
+        assert not renamed["settingsChanged"] and not renamed["sourceChanged"] and not renamed["changed"]
+        db.execute('UPDATE "仪表盘配置" SET "配置JSON" = ?', (compact_sorted_json({**json.loads(state), "sort": 20}),))
+        assert dashboard_restore_preview(db, "d", first_id)["settingsChanged"]
+        db.execute('UPDATE "仪表盘配置" SET "配置JSON" = ?', (state,))
+        db.execute('UPDATE "仪表盘配置" SET "领域增强来源JSON" = ?', (source_b,))
+        dashboard_only = dashboard_restore_preview(db, "d", first_id)
+        assert dashboard_only["currentSignature"] != preview["currentSignature"]
+        assert dashboard_only["sourceChanged"] and not dashboard_only["settingsChanged"] and not dashboard_only["changed"]
+        db.execute('UPDATE "仪表盘模块" SET "领域增强来源JSON" = ?', (source_a,))
+        both = dashboard_restore_preview(db, "d", first_id)
+        assert both["currentSignature"] != dashboard_only["currentSignature"]
+        assert both["changed"] == ["旧卡"] and not both["layoutChanged"]
+        db.commit()
+        stale_spec = AuditEventSpec(
+            user_workspace_key=descriptor.user_workspace_key, workspace_key=descriptor.workspace_key,
+            actor="owner", role="owner", source="frontend", object_type="dashboard", object_key="d",
+            action="restore-version", request_key="outdated", details={"versionId": first_id},
+        )
+        try:
+            run_audited_mutation(db, stale_spec, lambda target: restore_dashboard_version(
+                target, "d", first_id, expected_current_signature=dashboard_only["currentSignature"],
+            ))
+        except ValueError as error:
+            assert "看板已更新" in str(error)
+        else:
+            raise AssertionError("预览后仅来源变化也必须重新查看")
+        assert not db.in_transaction
+        assert sources() == (source_b, source_a, born)
+        assert db.execute('SELECT COUNT(*) FROM "操作审计" WHERE "请求幂等键" = ?', ("outdated",)).fetchone()[0] == 0
+        assert len(list_dashboard_versions(db, "d")) == 1
+        second = record_dashboard_version(db, "d")
+        assert second["created"] and second["signature"] == first["signature"]
+        assert not record_dashboard_version(db, "d")["created"]
+        second_id = list_dashboard_versions(db, "d")[0]["id"]
+        # Their signed dashboard content is identical, but the sources differ.
+        first_plan = dashboard_restore_preview(db, "d", first_id)
+        second_plan = dashboard_restore_preview(db, "d", second_id)
+        assert first_plan["currentSignature"] != second_plan["currentSignature"]
+        assert not first_plan["matchesCurrent"] and second_plan["matchesCurrent"]
+        try:
+            restore_dashboard_version(db, "d", first_id, expected_current_signature=second_plan["currentSignature"])
+        except ValueError as error:
+            assert "预览" in str(error)
+        else:
+            raise AssertionError("同配置、不同来源的两个版本不能共用预览确认")
+        assert sources() == (source_b, source_a, born) and len(list_dashboard_versions(db, "d")) == 2
+        db.execute('DELETE FROM "仪表盘模块" WHERE "模块键" = ?', ("w",))
+        must_reject(second_id + 1)  # A pre-restore snapshot must not manufacture a requested version.
+        missing = dashboard_restore_preview(db, "d", first_id)
+        assert missing["added"] == ["旧卡"] and missing["removed"] == [] and not missing["changed"]
+        restore_dashboard_version(db, "d", first_id, expected_current_signature=missing["currentSignature"])
+        assert dashboard_snapshot(db, "d") == original and sources() == (source_a, source_b, born)
+        restore_dashboard_version(db, "d", second_id)
+        assert dashboard_snapshot(db, "d") == original and sources() == (source_b, source_a, born)
+        damaged, preceding = list_dashboard_versions(db, "d", limit=2)
+        damaged_id = damaged["id"]
+        db.execute('UPDATE "仪表盘版本" SET "恢复元数据JSON" = ? WHERE "id" = ?', ("{}", damaged_id))
+        must_reject(damaged_id)
+        assert record_dashboard_version(db, "d")["created"]
+        assert list_dashboard_versions(db, "d", limit=2)[1] == preceding  # Filter before applying the limit.
+        db.execute('UPDATE "仪表盘版本" SET "配置快照JSON" = ? WHERE "id" = ?', ("{}", first_id))
+        must_reject(first_id)
+
+        # Recreate a populated version table from before the nullable column existed.
+        db.commit()
+        db.execute("DROP INDEX idx_dashboard_version_key_time")
+        db.execute('ALTER TABLE "仪表盘版本" DROP COLUMN "恢复元数据JSON"')
+        db.execute('CREATE INDEX idx_dashboard_version_key_time ON "仪表盘版本" ("仪表盘键", "创建时间" DESC)')
+        db.commit()
+        legacy = dashboard_restore_preview(db, "d", second_id)
+        assert not legacy["hasRecoveryMetadata"] and not legacy["sourceChanged"] and legacy["changed"] == []
+        assert "恢复元数据JSON" not in database_table_columns(db, "仪表盘版本")
+        historic = list_dashboard_versions(db, "d")
+        ensure_product_hardening_tables(db)
+        assert historic == list_dashboard_versions(db, "d")
+        assert db.execute('SELECT COUNT("恢复元数据JSON") FROM "仪表盘版本"').fetchone()[0] == 0
+        assert not record_dashboard_version(
+            db, "d", source="ai", action_log_key="web-action-legacy", summary="保存前快照", snapshot=original,
+        )["created"]
+        restore_dashboard_version(db, "d", second_id)
+        assert sources() == (source_b, source_a, born)
+        db.execute('UPDATE "仪表盘模块" SET "标题" = ?', ("不同内容",))
+        db.execute('UPDATE "仪表盘配置" SET "配置JSON" = ?', ('{"name":"不同看板配置"}',))
+        restore_dashboard_version(db, "d", second_id)
+        assert dashboard_snapshot(db, "d") == original and sources()[:2] == ("{}", "{}")
+        saved = list_dashboard_versions(db, "d")[0]
+        saved_id = saved["id"]
+        db.execute('UPDATE "仪表盘模块" SET "仪表盘键" = ?', ("foreign",))
+        must_reject(saved_id)
+        db.execute('DELETE FROM "仪表盘模块" WHERE "模块键" = ?', ("w",))
+        db.execute('DELETE FROM "仪表盘配置" WHERE "配置键" = ?', ("d",))
+        must_reject(saved_id)
+        assert list_dashboard_versions(db, "d") == []
+        db.execute(insert_dashboard, ("d", state, source_b, born, born))
+        must_reject(saved_id)  # Recreated with the same key and same timestamp, but a new row identity.
+        for owner, sandbox, status in (
+            ("other-owner", "sandbox-recovery", "success"),
+            ("u-recovery", "other-sandbox", "success"),
+            ("u-recovery", "sandbox-recovery", "failed"),
+        ):
+            record_audit_event(
+                db, user_workspace_key=owner, workspace_key=sandbox, actor="local-owner", role="owner",
+                source="cli", object_type="dashboard", object_key="d", action="delete", status=status,
+            )
+        # Unknown legacy identity stays compatible unless a scoped deletion or later birth proves reuse.
+        assert list_dashboard_versions(db, "d") == historic
+        db.execute('UPDATE "仪表盘配置" SET "创建时间" = ?', ("2999-01-01T00:00:00",))
+        assert list_dashboard_versions(db, "d") == []
+        must_reject(second_id)
+        db.execute('UPDATE "仪表盘配置" SET "创建时间" = ?', (born,))
+        record_audit_event(
+            db, user_workspace_key="u-recovery", workspace_key="sandbox-recovery", actor="local-owner",
+            role="owner", source="cli", object_type="dashboard", object_key="d", action="delete", status="success",
+        )
+        must_reject(second_id)
+        assert list_dashboard_versions(db, "d") == []
+        # Reusing a key continues its version sequence without exposing, rewriting or renumbering old rows.
+        fresh = record_dashboard_version(db, "d")
+        assert fresh["version"] == saved["version"] + 1
+        current, = list_dashboard_versions(db, "d", limit=3)
+        assert current["version"] == fresh["version"] and current["signature"] == fresh["signature"]
+        for name in ["一", "二"]:
+            db.execute('UPDATE "仪表盘配置" SET "配置JSON" = ?', (compact_sorted_json({"name": name}),))
+            record_dashboard_version(db, "d")
+        page = list_dashboard_versions(db, "d", limit=2)
+        assert [row["version"] for row in page] == [fresh["version"] + 2, fresh["version"] + 1]
+        assert list_dashboard_versions(db, "d", limit=0) == page[:1]
+        receipt = restore_dashboard_version(db, "d", current["id"])
+        assert receipt == {"restoredVersion": fresh["version"], "newVersion": fresh["version"] + 3, "dashboardKey": "d"}
+        assert list_dashboard_versions(db, "d")[0]["version"] == receipt["newVersion"]
+        assert db.execute('SELECT COUNT(*) FROM "仪表盘版本"').fetchone()[0] == receipt["newVersion"]
+        must_reject(saved_id)
+
+
+def check_damaged_latest_snapshot(path: Path) -> None:
+    descriptor = WorkspaceStorageDescriptor("duckdb", path, "u-recovery", "sandbox-recovery")
+    create_empty_workspace_database(descriptor)
+    with workspace_database(descriptor, purpose="damaged-latest-snapshot", project_root=project_root) as db:
+        db.execute('INSERT INTO "仪表盘配置" ("配置键","配置JSON","创建时间","更新时间") VALUES (?,?,?,?)',
+                   ("d", compact_sorted_json({"name": "A"}), "t0", "t0"))
+        record_dashboard_version(db, "d")
+        target = list_dashboard_versions(db, "d")[0]
+        db.execute('UPDATE "仪表盘配置" SET "配置JSON" = ? WHERE "配置键" = ?', (compact_sorted_json({"name": "C"}), "d"))
+        record_dashboard_version(db, "d")
+        damaged = list_dashboard_versions(db, "d")[0]
+        # A stale stored signature alone cannot prove this is a usable backup.
+        db.execute('UPDATE "仪表盘版本" SET "配置快照JSON" = ? WHERE "id" = ?', ("{}", damaged["id"]))
+        plan = dashboard_restore_preview(db, "d", target["id"])
+        restore_dashboard_version(db, "d", target["id"], expected_current_signature=plan["currentSignature"])
+        restored, backup, old, original = list_dashboard_versions(db, "d")
+        assert old == damaged and original == target
+        assert restored["signature"] == target["signature"] and backup["signature"] == damaged["signature"]
+        assert backup["summary"] == "恢复前自动快照"
+        plan = dashboard_restore_preview(db, "d", backup["id"])
+        assert plan["targetName"] == "C"
+        restore_dashboard_version(db, "d", backup["id"], expected_current_signature=plan["currentSignature"])
+        assert dashboard_snapshot(db, "d")["config"] == {"name": "C"}
+        # A later save of the original content is still a different dashboard revision.
+        earlier = dashboard_restore_preview(db, "d", target["id"])["currentSignature"]
+        assert not record_dashboard_version(db, "d")["created"]
+        assert dashboard_restore_preview(db, "d", target["id"])["currentSignature"] == earlier
+        for name in ("D", "C"):
+            db.execute('UPDATE "仪表盘配置" SET "配置JSON" = ? WHERE "配置键" = ?', (compact_sorted_json({"name": name}), "d"))
+            assert record_dashboard_version(db, "d")["created"]
+        assert dashboard_restore_preview(db, "d", target["id"])["currentSignature"] != earlier
+        history = list_dashboard_versions(db, "d")
+        try:
+            restore_dashboard_version(db, "d", target["id"], expected_current_signature=earlier)
+        except ValueError as error:
+            assert "重新查看恢复预览" in str(error)
+        else:
+            raise AssertionError("保存 C→D→C 后不得使用首次 C 的预览")
+        assert dashboard_snapshot(db, "d")["config"] == {"name": "C"}
+        assert list_dashboard_versions(db, "d") == history
+
+
+def check_restore_preview(path: Path) -> None:
+    descriptor = WorkspaceStorageDescriptor("duckdb", path, "u-preview", "sandbox-preview")
+    create_empty_workspace_database(descriptor)
+    with workspace_database(descriptor, purpose="dashboard-preview", project_root=project_root) as db:
+        state = {"canvasWidthMode": "stretch", "filters": [{"sourceWidgetId": "shared0"}]}
+        db.execute(
+            'INSERT INTO "仪表盘配置" ("配置键","配置JSON","创建时间","更新时间") VALUES (?,?,?,?)',
+            ("d", compact_sorted_json(state), "t0", "t0"),
+        )
+
+        def insert_cards(prefix, title, count):
+            db.executemany(
+                'INSERT INTO "仪表盘模块" ("仪表盘键","模块键","标题","图表类型","数据源键","配置JSON",'
+                '"启用","排序","创建时间","更新时间") VALUES (?,?,?,?,?,?,?,?,?,?)',
+                [
+                    ("d", f"{prefix}{i}", f"{title}{i}", "metric", "orders", '{"layout":{"x":0}}', 1, i, "t0", "t0")
+                    for i in range(count)
+                ],
+            )
+
+        insert_cards("shared", "原卡", 21)
+        insert_cards("old", "找回", 22)
+        record_dashboard_version(db, "d")
+        target, = list_dashboard_versions(db, "d")
+        version_id = target["id"]
+        db.execute('UPDATE "仪表盘配置" SET "配置JSON" = ?', (compact_sorted_json({**state, "canvasWidthMode": "center"}),))
+        width = dashboard_restore_preview(db, "d", version_id)
+        assert width["layoutChanged"] and not width["changed"] and not width["filtersChanged"] and not width["settingsChanged"]
+        db.execute('UPDATE "仪表盘配置" SET "配置JSON" = ?', (compact_sorted_json(state),))
+        db.execute('UPDATE "仪表盘模块" SET "配置JSON" = ? WHERE "模块键" = ?', ('{"layout":{"x":2}}', "shared0"))
+        moved = dashboard_restore_preview(db, "d", version_id)
+        assert moved["layoutChanged"] and moved["changed"] == ["原卡0"]
+        db.execute('UPDATE "仪表盘配置" SET "配置JSON" = ?', (compact_sorted_json({**state, "filters": []}),))
+        db.execute('DELETE FROM "仪表盘模块" WHERE "模块键" LIKE ?', ("old%",))
+        db.execute('UPDATE "仪表盘模块" SET "标题" = ?', ("当前值",))
+        insert_cards("new", "移除", 23)
+        changes = db.total_changes
+        preview = dashboard_restore_preview(db, "d", version_id)
+        assert db.in_transaction and db.total_changes == changes
+        assert list_dashboard_versions(db, "d") == [target]
+        assert preview["dashboardKey"] == "d" and preview["versionId"] == version_id and preview["version"] == 1
+        assert (preview["currentCount"], preview["targetCount"]) == (44, 43)
+        assert (preview["currentFilterCount"], preview["targetFilterCount"]) == (0, 1) and preview["filtersChanged"]
+        assert preview["currentName"] == preview["targetName"] == "" and not preview["settingsChanged"]
+        for field, title, count in [("added", "找回", 22), ("removed", "移除", 23), ("changed", "原卡", 21)]:
+            assert preview[field] == [f"{title}{i}" for i in range(20)] and preview[field + "Count"] == count
+        db.commit()
+    with workspace_database(descriptor, read_only=True, purpose="dashboard-preview-reader", project_root=project_root) as db:
+        assert dashboard_restore_preview(db, "d", version_id) == preview
+        assert not db.in_transaction and not db.total_changes
+        with db.read_snapshot():
+            assert dashboard_restore_preview(db, "d", version_id) == preview and db.in_transaction
+
+
+def check_rolling_dashboard_filters(root):
+    from calculated_fields import upsert_expression_calculated_field
+    from dashboard_schema import _validate_rolling_source, rolling_filter_value
+    from scripts.benchmark_large_data import request_json_error, temporary_dashboard_server
+    from workspace_registry import resolve_workspace_store
+
+    assert json.loads(rolling_filter_value(1, date(2024, 3, 1))) == ["2024-02-29"] * 2
+    assert json.loads(rolling_filter_value(7, date(2026, 1, 3))) == ["2025-12-27", "2026-01-02"]
+    assert json.loads(rolling_filter_value(30, date(2026, 1, 1))) == ["2025-12-02", "2025-12-31"]
+    control = root / "main.sqlite"
+    with (
+        patch("bi_metadata.LLM_PROJECT_ROOT", root),
+        patch("llm_config_registry.environment_api_key", return_value=("", "")),
+        temporary_dashboard_server(root, control) as url,
+        patch.multiple(bi_cli, ROOT=root, DB_PATH=control),
+    ):
+        workspace, store = resolve_workspace_store(root, control, "main", expected_user_workspace_key="user-main")
+
+        def database():
+            return workspace_database(store.descriptor, project_root=project_root, purpose="rolling-dashboard")
+
+        def cli(*command):
+            args = bi_cli.build_parser().parse_args(["--db", str(store.descriptor.database_path), "--json", *command])
+            args.workspace_info = workspace
+            output = io.StringIO()
+            with redirect_stdout(output):
+                args.func(args)
+            return json.loads(output.getvalue())
+
+        with database() as db:
+            table = create_module_table_from_upload(
+                "rolling.csv", b"modified,refund_times,amount\n2026-04-30 23:59:59,3,40\n",
+                connection=db, user_workspace_key="user-main", workspace_key="main", request_key="rolling-csv",
+            )["tableKey"]
+            for name, kind in (("day", "date"), ("hidden_date", "date"), ("text_date", "text")):
+                upsert_expression_calculated_field(db, table, name=name, formula_text="[modified]", value_type=kind)
+            db.execute('UPDATE "计算字段" SET "启用"=0 WHERE "数据表键"=? AND "字段名"=?', (table, "hidden_date"))
+            db.commit()
+        widget = {"id": "sales", "title": "销售", "type": "metric", "tableKey": table, "aggregation": "count"}
+        rule = {"id": "rolling", "origin": "filter-center", "sourceTableKey": table, "field": "modified",
+                "operator": "between", "rollingDays": 7, "value": '["2026-04-24","2026-04-30"]',
+                "targetMode": "selected", "targetWidgetIds": ["sales"]}
+        fixed = {**rule, "id": "fixed", "origin": "interactive-filter", "sourceWidgetId": "sales"}
+        fixed.pop("rollingDays")
+
+        def save(filters, expected=200, card=widget):
+            status, response = request_json_error(url, "/api/dashboard-modules",
+                {"dashboardKey": "rolling", "widgets": [card], "filters": filters}, 20)
+            assert status == expected, (status, response)
+            return response
+
+        for days in (True, None, "7", 7.0, 2, 0):
+            save([{**rule, "rollingDays": days}], 400)
+        for invalid in (
+            {"operator": "equals"}, {"origin": "interactive-filter"}, {"origin": ""}, {"sourceTableKey": ""},
+            {"sourceTableKey": "应用导航"}, {"sourceTableKey": "unknown"}, {"field": "amount"},
+            {"field": "missing_date"}, {"field": "hidden_date"}, {"field": "text_date"}, {"field": "refund_times"},
+            {"value": "bad"}, {"value": '["2026-04-27","2026-04-30"]'}, {"value": '["2026-02-30","2026-03-08"]'},
+        ):
+            save([{**rule, **invalid}], 400)
+        save([], 400, {**widget, "filters": [rule]})
+        with patch("dashboard_schema._validate_rolling_source", wraps=_validate_rolling_source) as validate_source:
+            save([{**rule, "id": f"window-{days}", "rollingDays": days,
+                   "value": rolling_filter_value(days, date(2026, 5, 1))} for days in (1, 7, 30)])
+            validate_source.assert_called_once()
+        save([rule, {**rule, "id": "calc", "field": "day"}, fixed])
+        with database() as db:
+            original = dashboard_snapshot(db, "rolling")
+            version_id = list_dashboard_versions(db, "rolling")[0]["id"]
+            assert original["config"]["filters"][0]["value"] == rule["value"]
+            assert [item.get("rollingDays") for item in original["config"]["filters"]] == [7, 7, None]
+        save([])
+        with database() as db:
+            restore_dashboard_version(db, "rolling", version_id)
+            assert dashboard_snapshot(db, "rolling") == original
+            today = db.execute("SELECT CAST(timezone('Asia/Shanghai', CURRENT_TIMESTAMP) AS DATE)").fetchone()[0]
+            db.commit()
+        status = cli("list-filters", "--dashboard", "rolling")
+        dynamic, calculated, static = status["applicableFilters"]
+        assert dynamic["rollingDays"] == 7 and dynamic["value"] == calculated["value"]
+        assert json.loads(dynamic["value"]) == [str(today - timedelta(days=7)), str(today - timedelta(days=1))]
+        assert static["value"] == rule["value"] and "rollingDays" not in static
+        cli("copy-dashboard", "rolling", "--id", "other", "--name", "复本")
+        with database() as db:
+            assert dashboard_snapshot(db, "rolling") == original
+            copied = dashboard_snapshot(db, "other")
+            new_id = copied["widgets"][0]["模块键"]
+            rules = copied["config"]["filters"]
+            assert rules[0]["rollingDays"] == 7 and rules[0]["value"] == rule["value"]
+            assert all(item["targetWidgetIds"] == [new_id] for item in rules) and rules[-1]["sourceWidgetId"] == new_id
+        edit = ("set-filter", "rolling", "--dashboard", "rolling")
+        assert cli(*edit, "--disable")["filter"]["rollingDays"] == 7
+        assert cli(*edit, "--enable")["filter"]["value"] == dynamic["value"]
+        with database() as db:
+            assert dashboard_snapshot(db, "rolling") == original
+        try:
+            cli(*edit, "--field", "amount")
+        except bi_cli.CliError as error:
+            assert "--value" in str(error)
+        else:
+            raise AssertionError("不能把滚动条件隐式改到金额字段")
+        assert "rollingDays" not in cli(*edit, "--value", "2026-04-01,2026-04-07")["filter"]
+
+
 with tempfile.TemporaryDirectory(prefix="abcd-product-hardening-", dir=temporary_root) as temporary:
+    check_rolling_dashboard_filters(Path(temporary) / "rolling")
+    check_version_recovery(Path(temporary) / "version-recovery.duckdb")
+    check_damaged_latest_snapshot(Path(temporary) / "damaged-latest.duckdb")
+    check_restore_preview(Path(temporary) / "dashboard-preview.duckdb")
     path = Path(temporary) / "test.duckdb"
     duckdb.connect(str(path)).close()
     descriptor = WorkspaceStorageDescriptor("duckdb", path, "u1", "w1")
@@ -155,6 +549,19 @@ with tempfile.TemporaryDirectory(prefix="abcd-product-hardening-", dir=temporary
             ("w1",),
         ).fetchone()[0] == "原始标题"
         assert len(list_dashboard_versions(connection, "d1")) >= 3
+
+        # Recorded absence (pre-source columns) must not inherit a later domain package.
+        connection.commit()
+        for table in ("仪表盘配置", "仪表盘模块"):
+            ensure_domain_enhancement_source_column(connection, table)
+        connection.commit()
+        for table in ("仪表盘配置", "仪表盘模块"):
+            connection.execute(f'UPDATE "{table}" SET "领域增强来源JSON" = ?', ('{"packKey":"later"}',))
+        old = dashboard_restore_preview(connection, "d1", version_one_id)
+        assert old["hasRecoveryMetadata"] and old["sourceChanged"] and old["changed"] == ["原始标题"]
+        restore_dashboard_version(connection, "d1", version_one_id, expected_current_signature=old["currentSignature"])
+        for table in ("仪表盘配置", "仪表盘模块"):
+            assert connection.execute(f'SELECT "领域增强来源JSON" FROM "{table}"').fetchone()[0] == "{}"
 
         validation = {"status": "validated", "metrics": {"matchRate": 1, "rowInflationRate": 1, "refundReconciliation": []}}
         record_relationship_validation(connection, "r1", validation, trigger="import", source_job_key="job-1")
@@ -1278,6 +1685,8 @@ with tempfile.TemporaryDirectory(prefix="abcd-product-hardening-", dir=temporary
     assert copied["widgets"] > 0
     with closing(bi_cli.open_connection(cli_path)) as connection:
         record_dashboard_version(connection, disposable_dashboard, source="regression")
+        retained_history = list_dashboard_versions(connection, disposable_dashboard)
+        assert retained_history
         connection.commit()
     remove_options = ("remove-dashboard", disposable_dashboard, "--yes", "--request-key", "cli-dashboard-delete")
     deleted = run_parsed_cli(*remove_options)
@@ -1291,7 +1700,13 @@ with tempfile.TemporaryDirectory(prefix="abcd-product-hardening-", dir=temporary
             'SELECT 1 FROM "仪表盘模块" WHERE "仪表盘键" = ?', (disposable_dashboard,),
         ).fetchone() is None
         assert connection.execute('SELECT 1 FROM "仪表盘模块" WHERE "模块键" = ?', (widget_key,)).fetchone()
-        assert list_dashboard_versions(connection, disposable_dashboard)
+        # Deletion retains the original signed rows but detaches them from active history.
+        rows = connection.execute(
+            'SELECT "id", "版本号", "配置签名" FROM "仪表盘版本" WHERE "仪表盘键" = ? ORDER BY "版本号" DESC',
+            (disposable_dashboard,),
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [(v["id"], v["version"], v["signature"]) for v in retained_history]
+        assert list_dashboard_versions(connection, disposable_dashboard) == []
 
     audited_cli_commands = {
         "command_rename_source",

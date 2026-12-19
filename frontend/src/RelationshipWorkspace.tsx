@@ -1,5 +1,9 @@
 import { isWorkspaceTableModule } from './workspaceNavigation';
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { DependentViews } from './DependentViews';
+import { useStudio } from './InterfaceMode';
+import { dashboardDataRevision } from './dashboardMetricValue';
+import { PreviewComparison } from './studio/PreviewComparison';
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Button from './Button';
 import Tag from '@douyinfe/semi-ui/lib/es/tag';
@@ -7,21 +11,24 @@ import Toast from '@douyinfe/semi-ui/lib/es/toast';
 import { IconArrowLeft, IconBranch, IconEyeOpened, IconPlus, IconRefresh, IconSaveStroked } from '@douyinfe/semi-icons';
 import { formatCompactNumber } from './dashboardModel';
 import { AppDialogFrame } from './AppDialogFrame';
-import { buildWorkspaceRelationshipGraphs, getRelationshipValidationState, type RelationshipEdgeUsageItem, type RelationshipGraphEdge } from './metadataImpact';
+import { buildWorkspaceRelationshipGraphs, getRelationshipValidationState, querySignature, type RelationshipEdgeUsageItem, type RelationshipGraphEdge } from './metadataImpact';
 import { RelationshipAnalysisPanel, RelationshipPreviewPanel } from './RelationshipAnalysisPanels';
-import { RelationshipDraftEditor } from './RelationshipDraftEditor';
-import { RelationshipGraphView, RelationshipNavigator, relationshipDisplayStatus, type RelationshipEdgeFilter } from './RelationshipGraphView';
+import { RelationshipGraphView, RelationshipNavigator, filterRelationshipEdges, type RelationshipEdgeFilter } from './RelationshipGraphView';
+import { resolveCanvasReference } from './relationshipCanvasModel';
 import { TalentRelationshipSection } from './TalentRelationshipSection';
-import { relationshipJoinTypeDescription, relationshipQualityClass, relationshipQualityLabel } from './relationshipModel';
+import { enrichmentSubject, relationshipJoinTypeDescription, relationshipQualityClass } from './relationshipModel';
 import { recommendRelationships } from './relationshipApi';
-import type { DashboardDataPayload, DashboardWidget, DataRelationshipConfig, RelationshipRecommendation } from './types';
+import type { DashboardDataPayload, DashboardWidget, DataRelationshipConfig, RelationshipSaveDraft, RelationshipRecommendation } from './types';
 import { isActiveOperationStatus } from './operationStatus';
 import { useOperationRequest } from './useOperationRequest';
-import { useRelationshipWorkbenchController, type RelationshipSaveDraft } from './useRelationshipWorkbenchController';
+import { useRelationshipWorkbenchController } from './useRelationshipWorkbenchController';
 import { getPayloadRequestScope, getPayloadRequestScopeKey, isCurrentWorkspaceRequestScope, type WorkspaceRequestScope } from './workspaceClient';
 import { WorkspaceContextStrip } from './WorkspaceContextStrip';
+const RelationshipDraftEditor = lazy(() => import('./RelationshipDraftEditor').then((m) => ({ default: m.RelationshipDraftEditor })));
+const FieldEquivalence = lazy(() => import('./FieldEquivalence'));
 export function RelationshipWorkspace({
   payload,
+  focusRelation, onFocused,
   readOnly = false,
   onSave,
   onDelete,
@@ -32,8 +39,9 @@ export function RelationshipWorkspace({
   relationshipNavigatorHost,
 }: {
   payload: DashboardDataPayload;
+  focusRelation?: string; onFocused?: (key: string) => void;
   readOnly?: boolean;
-  onSave: (relationship: RelationshipSaveDraft) => Promise<boolean>;
+  onSave: (relationship: RelationshipSaveDraft, onConflict?: (message: string) => void) => Promise<boolean>;
   onDelete: (relationship: DataRelationshipConfig) => void | Promise<void>;
   onImport: () => void;
   onAddAnalysisWidget: (widget: DashboardWidget) => void;
@@ -51,8 +59,12 @@ export function RelationshipWorkspace({
     [payload.config.referenceSources],
   );
   const [showRelationshipTrial, setShowRelationshipTrial] = useState(false);
+  const [saveConflict, setSaveConflict] = useState('');
+  const [viewImpact, setViewImpact] = useState<RelationshipSaveDraft>();
   const [showRelationshipCreateDialog, setShowRelationshipCreateDialog] = useState(false);
   const [relationshipCreateSaving, setRelationshipCreateSaving] = useState(false);
+  const [equivalence, setEquivalence] = useState(false);
+  const [drawing, setDrawing] = useState(false);
   const [selectedRelationshipEdgeKey, setSelectedRelationshipEdgeKey] = useState('');
   const [relationshipEdgeSearch, setRelationshipEdgeSearch] = useState('');
   const [relationshipEdgeFilter, setRelationshipEdgeFilter] = useState<RelationshipEdgeFilter>('priority');
@@ -62,6 +74,7 @@ export function RelationshipWorkspace({
   const [talentEditingRelationKey, setTalentEditingRelationKey] = useState<string | null>(null);
   const [talentDraftConnection, setTalentDraftConnection] = useState<{ tableKey: string; sourceField: string } | null>(null);
   const [recommendationsGenerated, setRecommendationsGenerated] = useState(false);
+  const studio = useStudio();
   const workspaceScopeKey = getPayloadRequestScopeKey(payload);
   const talentRelationships = (payload.config.relationships ?? []).filter((relationship) => (
     relationship.leftTableKey === '达人映射' || relationship.rightTableKey === '达人映射'
@@ -87,6 +100,8 @@ export function RelationshipWorkspace({
   const canBuildTalentRelationship = tableModules.length >= 1 && payload.config.preferences?.talentPluginEnabled !== false;
   const showTalentRelationshipAssets = canBuildTalentRelationship || talentRelationships.length > 0;
   useEffect(() => {
+    setEquivalence(false); setDrawing(false);
+    setViewImpact(undefined);
     setShowRelationshipTrial(false);
     setShowRelationshipCreateDialog(false);
     setShowTalentRelationshipBuilder(false);
@@ -99,13 +114,15 @@ export function RelationshipWorkspace({
     recommendationRequest.abandon();
   }, [workspaceScopeKey, recommendationRequest.abandon]);
   function openRelationshipEditor() {
+    setSaveConflict('');
+    setDrawing(false); setEquivalence(false);
     setShowRelationshipTrial(false);
     setShowTalentRelationshipBuilder(false);
     setTalentDraftConnection(null);
     setShowRelationshipCreateDialog(true);
   }
   const [
-    { editingKey, name, leftTableKey, rightTableKey, fieldMappings, relationFilters, preAggregationEnabled, preAggregationMeasures, joinType, enabled, touched: relationshipDraftTouched },
+    { pendingPair, selectedMapping, editingKey, name, leftTableKey, rightTableKey, fieldMappings, relationFilters, preAggregationEnabled, preAggregationMeasures, joinType, enabled, touched: relationshipDraftTouched },
     { dimensionSide: analysisDimensionSide, dimensionField: analysisDimensionField, measureSide: analysisMeasureSide, measureField: analysisMeasureField, aggregation: analysisAggregation },
     preview,
     analysisResult,
@@ -158,9 +175,15 @@ export function RelationshipWorkspace({
     addAnalysisToDashboard,
   ] = useRelationshipWorkbenchController({
     payload: analyticalPayload, workspaceScopeKey,
-    relationshipGraphEdges,
-    readUsage,
-    onSave,
+    relationshipGraphEdges, readUsage,
+    onSave: async value => {
+      const saved = payload.config.relationships.find(r => r.relationKey === value.relationKey);
+      if (saved?.dependentViews?.length && (saved.enabled !== value.enabled || querySignature(saved) !== querySignature(value))) {
+        setViewImpact({ ...value, confirmedViews: saved.dependentViews });
+        return false;
+      }
+      return onSave(value, setSaveConflict);
+    },
     onAddAnalysisWidget,
     openEditor: openRelationshipEditor,
   });
@@ -200,53 +223,42 @@ export function RelationshipWorkspace({
     setShowTalentRelationshipBuilder(true);
   }
   function openCanvasDraftConnection(connection: { leftTableKey: string; leftField: string; rightTableKey: string; rightField: string }) {
-    const leftReference = referenceSources.find((source) => source.tableKey === connection.leftTableKey);
-    const rightReference = referenceSources.find((source) => source.tableKey === connection.rightTableKey);
-    const referenceSource = leftReference ?? rightReference;
-    if (!referenceSource) {
-      createRelationshipDraftFromCanvas(connection);
-      return;
-    }
-    const referenceField = leftReference ? connection.leftField : connection.rightField;
-    if (
-      (leftReference && rightReference)
-      || referenceSource.tableKey !== '达人映射'
-      || !referenceSource.relationshipKeyFields.includes(referenceField)
-    ) {
-      Toast.warning('达人映射仅允许通过达人ID建立关系');
-      return;
-    }
+    const target = resolveCanvasReference(connection, referenceSources, referenceGraphEdges);
+    if (!target) { createRelationshipDraftFromCanvas(connection, !drawing); return; }
+    if ('existing' in target) { openCanvasRelationshipEdge(target.existing); return; }
+    if ('error' in target) { Toast.warning(target.error); return; }
     setShowRelationshipTrial(false);
     setShowRelationshipCreateDialog(false);
     setTalentEditingRelationKey(null);
-    setTalentDraftConnection({
-      tableKey: leftReference ? connection.rightTableKey : connection.leftTableKey,
-      sourceField: leftReference ? connection.rightField : connection.leftField,
-    });
+    setTalentDraftConnection(target);
     setShowTalentRelationshipBuilder(true);
   }
-  const visibleRelationshipEdges = useMemo(() => navigableRelationshipEdges.filter((edge) => {
-    const systemReference = referenceEdgeKeys.has(edge.key);
-    const status = relationshipDisplayStatus(edge, systemReference);
-    if (relationshipEdgeFilter === 'saved' && (!edge.saved || systemReference)) return false;
-    if (relationshipEdgeFilter === 'pending' && status !== 'pending') return false;
-    if (relationshipEdgeFilter === 'used' && !edge.usedWidgets.length) return false;
-    if (relationshipEdgeFilter === 'priority' && !systemReference && !edge.saved && !edge.usedWidgets.length && relationshipQualityClass(edge) !== 'strong') return false;
-    if (!deferredRelationshipEdgeSearch) return true;
-    return [relationshipTableName(edge.leftTableKey), relationshipTableName(edge.rightTableKey), ...edge.fieldMappings.flatMap((mapping) => [mapping.leftField, mapping.rightField]), systemReference ? '系统引用' : relationshipQualityLabel(edge), ...edge.reasons]
-      .join(' ').toLocaleLowerCase('zh-CN').includes(deferredRelationshipEdgeSearch);
-  }), [deferredRelationshipEdgeSearch, navigableRelationshipEdges, referenceEdgeKeys, relationshipEdgeFilter, relationshipTableName]);
+  const visibleRelationshipEdges = useMemo(() => filterRelationshipEdges(
+    navigableRelationshipEdges, relationshipEdgeFilter, referenceEdgeKeys, relationshipTableName, deferredRelationshipEdgeSearch,
+  ), [navigableRelationshipEdges, relationshipEdgeFilter, referenceEdgeKeys, relationshipTableName, deferredRelationshipEdgeSearch]);
   const activeRelationshipEdge = visibleRelationshipEdges.find((edge) => edge.key === selectedRelationshipEdgeKey) ?? visibleRelationshipEdges[0];
   const activeRelationshipEdgeKey = activeRelationshipEdge?.key ?? '';
   useEffect(() => {
     if (activeRelationshipEdgeKey !== selectedRelationshipEdgeKey) setSelectedRelationshipEdgeKey(activeRelationshipEdgeKey);
   }, [activeRelationshipEdgeKey, selectedRelationshipEdgeKey]);
+  useEffect(() => {
+    if (!focusRelation) return;
+    const edge = navigableRelationshipEdges.find(item => item.relationship?.relationKey === focusRelation);
+    if (edge) {
+      setRelationshipEdgeFilter('all');
+      setSelectedRelationshipEdgeKey(edge.key);
+    }
+    onFocused?.('');
+  }, [focusRelation, navigableRelationshipEdges, onFocused]);
   function selectRelationshipEdge(edgeKey: string) {
     setSelectedRelationshipEdgeKey(edgeKey);
     setShowRelationshipTrial(false);
   }
   const relationshipNavigator = relationshipNavigatorHost ? createPortal(
-    <RelationshipNavigator
+    <><div className="relationship-page-tabs" role="group" aria-label="关联建模栏目">
+      <button type="button" aria-pressed={!equivalence} onClick={() => setEquivalence(false)}>关系列表</button>
+      <button type="button" aria-pressed={equivalence} onClick={() => setEquivalence(true)}>字段等价</button>
+    </div>{!equivalence && <RelationshipNavigator
       edges={visibleRelationshipEdges}
       totalCount={navigableRelationshipEdges.length}
       referenceEdgeKeys={referenceEdgeKeys}
@@ -257,7 +269,7 @@ export function RelationshipWorkspace({
       onSearchChange={setRelationshipEdgeSearch}
       onFilterChange={setRelationshipEdgeFilter}
       onSelectEdge={selectRelationshipEdge}
-    />,
+    />}</>,
     relationshipNavigatorHost,
   ) : null;
   const relationshipImpactItems = hasActiveRelationshipDraft ? [
@@ -268,21 +280,21 @@ export function RelationshipWorkspace({
       : matchingSavedRelationship
         ? '会更新同一条已保存关系，不新增重复关系。'
         : '会新增一条模型关系，后续看板和跨表分析可复用。',
-    '只保存元数据，不改写任何原始明细表。',
     originalEditingUsageItems.length
       ? `原关系正在被 ${originalEditingUsageNames.length} 个看板 / ${originalEditingUsageItems.length} 个组件使用。`
       : draftUsageItems.length
         ? `当前已有组件使用同一关系：${draftUsageItems.slice(0, 3).map((item) => `${item.dashboardName}.${item.title}`).join('、')}${draftUsageItems.length > 3 ? ' 等' : ''}`
         : '当前还没有看板组件使用这条关联。',
     relationshipSaveBlocked
-      ? '这条关联已被组件复用，不能直接修改左右表、字段、过滤、预聚合或连接方式；请选择迁移组件，或另存为新关联。'
+      ? '已有组件使用此规则。修改匹配或取值时，可迁移组件或另存规则。'
       : originalEditingUsageItems.length
-        ? '字段映射保持不变时，可安全更新名称或启用状态；已使用组件会继续沿用这条关联。'
+        ? '可更新名称或启用状态，已有组件将继续使用此规则。'
         : joinType === 'inner'
           ? '内连接查询会过滤未匹配行，保存前建议确认是否符合分析口径。'
           : relationshipJoinTypeDescription(joinType, tableName(leftTableKey), tableName(rightTableKey)),
   ] : ['先从上方候选线载入关系，或手动选择左右数据源和字段。'];
   function openRelationshipCreateDialog() {
+    setSaveConflict(''); setEquivalence(false); setDrawing(false);
     resetDraft();
     setShowRelationshipTrial(false);
     setShowTalentRelationshipBuilder(false);
@@ -310,9 +322,10 @@ export function RelationshipWorkspace({
   const relationshipEditor = (
     <RelationshipDraftEditor
       editingKey={editingKey} enabled={enabled} onEnabledChange={setEnabled}
-      name={name} onNameChange={setName} namePlaceholder={`${tableName(leftTableKey)} -> ${tableName(rightTableKey)}`}
-      tableModules={tableModules} leftTableKey={leftTableKey} rightTableKey={rightTableKey}
-      onLeftTableChange={setLeftTableKey} onRightTableChange={setRightTableKey}
+      name={name} onNameChange={setName} namePlaceholder={leftTableKey ? enrichmentSubject(tableName(leftTableKey), preAggregationEnabled ? preAggregationMeasures : []) : '选择目标表'}
+      pendingMatch={pendingPair && `${tableName(pendingPair.leftTableKey)}.${pendingPair.leftField} ↔ ${tableName(pendingPair.rightTableKey)}.${pendingPair.rightField}`} selectedMapping={selectedMapping}
+      tableModules={pendingPair ? tableModules.filter((item) => [pendingPair.leftTableKey, pendingPair.rightTableKey].includes(item.tableKey)) : tableModules} leftTableKey={leftTableKey} rightTableKey={rightTableKey}
+      onLeftTableChange={setLeftTableKey} onRightTableChange={setRightTableKey} onMatch={createRelationshipDraftFromCanvas}
       fieldMappings={fieldMappings} leftColumns={leftColumns} rightColumns={rightColumns}
       rightPreAggregationFieldCapabilities={rightPreAggregationFieldCapabilities}
       onAddFieldMapping={addFieldMapping} onUpdateFieldMapping={updateFieldMapping} onRemoveFieldMapping={removeFieldMapping}
@@ -320,7 +333,7 @@ export function RelationshipWorkspace({
       preAggregationEnabled={preAggregationEnabled} onPreAggregationEnabledChange={setPreAggregationEnabled}
       preAggregationMeasures={preAggregationMeasures} onAddPreAggregationMeasure={addPreAggregationMeasure}
       onUpdatePreAggregationMeasure={updatePreAggregationMeasure} onRemovePreAggregationMeasure={removePreAggregationMeasure}
-      joinType={joinType} onJoinTypeChange={setJoinType} impactTone={relationshipImpactTone} saveBlocked={relationshipSaveBlocked}
+      joinType={joinType} onJoinTypeChange={setJoinType} impactTone={relationshipImpactTone} saveBlocked={relationshipSaveBlocked && !saveConflict}
       editingUsageItems={originalEditingUsageItems} editingUsageDashboardCount={originalEditingUsageNames.length}
       migrationItems={relationshipMigrationItems} migrationReady={previewValidationPassed && relationshipMigrationCompatible}
       impactItems={relationshipImpactItems} onOpenUsage={onOpenRelationshipUsage}
@@ -372,6 +385,7 @@ export function RelationshipWorkspace({
     setShowTalentRelationshipBuilder(false);
     setShowRelationshipTrial(true);
   }
+  if (equivalence) return <>{relationshipNavigator}<Suspense fallback={<p>正在载入字段等价…</p>}><FieldEquivalence key={workspaceScopeKey} host={relationshipNavigatorHost} payload={analyticalPayload} readOnly={readOnly} onMatch={(pair) => createRelationshipDraftFromCanvas(pair, !drawing)} /></Suspense></>;
   if (!showRelationshipGraph && !canBuildTalentRelationship && !showTalentRelationshipAssets) {
     return (
       <>
@@ -452,16 +466,16 @@ export function RelationshipWorkspace({
           readOnly={readOnly}
         />
       )}
+      {drawing && <Button onClick={openRelationshipEditor}>返回当前草案</Button>}
       {!showRelationshipTrial && showRelationshipGraph && <RelationshipGraphView
         key={workspaceScopeKey}
+        drawing={drawing}
         payload={analyticalPayload}
         tableModules={tableModules}
         tableName={relationshipTableName}
-        edges={relationshipGraphEdges}
         visibleEdges={visibleRelationshipEdges}
         selectedEdge={activeRelationshipEdge}
         referenceSources={referenceSources}
-        referenceEdges={referenceGraphEdges}
         referenceEdgeKeys={referenceEdgeKeys}
         onSelectEdge={selectRelationshipEdge}
         onLoadEdge={openCanvasRelationshipEdge}
@@ -523,8 +537,10 @@ export function RelationshipWorkspace({
                   ? '关系结构未变，将保留现有验证'
                   : '保存草案不改写原始数据'}
             </span>
+            <Button disabled={previewLoading || relationshipCreateSaving || !!pendingPair} onClick={() => { setDrawing(true); setShowRelationshipCreateDialog(false); }}>回画布继续连线</Button>
             <Button disabled={previewLoading || relationshipCreateSaving} onClick={closeRelationshipCreateDialog}>取消</Button>
-            <Button
+            {saveConflict ? <Button theme="solid" disabled={!hasActiveRelationshipDraft || previewLoading || relationshipCreateSaving}
+              onClick={() => void saveRelationshipEditorAsNew()}>另存为新关系</Button> : <Button
               icon={<IconSaveStroked aria-hidden="true" />}
               loading={relationshipCreateSaving}
               disabled={!hasActiveRelationshipDraft || previewLoading || relationshipSaveBlocked}
@@ -536,15 +552,19 @@ export function RelationshipWorkspace({
                 : relationshipValidationWillBePreserved
                   ? '更新并保留验证'
                   : editingKey ? '更新为草案' : '保存草案'}
-            </Button>
+            </Button>}
             <Button theme="solid" icon={<IconEyeOpened aria-hidden="true" />} loading={previewLoading} disabled={!hasActiveRelationshipDraft || relationshipCreateSaving} onClick={() => void runPreview()}>{preview ? '重新预览' : '预览并验证'}</Button>
           </>}
         >
+          {saveConflict && <div className="app-modal-warning" role="alert">
+            <strong>本次修改未写入。</strong>{saveConflict} 另存会创建独立关系，原看板组件保持不变。
+          </div>}
           <div className="relationship-create-steps" aria-label="关联编辑步骤">
             {['基本信息', '字段映射', '预览保存'].map((step, index) => <div key={step} className={(preview ? 2 : hasActiveRelationshipDraft ? 1 : 0) >= index ? 'active' : ''}><em>{index + 1}</em><span>{step}</span></div>)}
           </div>
-          {relationshipEditor}
+          <Suspense fallback={<p>正在载入编辑器…</p>}>{relationshipEditor}</Suspense>
           <div className="relationship-create-note"><IconBranch aria-hidden="true" /><span>{preview ? `匹配率 ${Math.round(preview.metrics.matchRate * 100)}% · 未匹配 ${formatCompactNumber(preview.metrics.unmatchedLeftRows)} 行 · 行数膨胀 ${preview.metrics.rowInflationRate.toFixed(2)}×` : '先预览匹配率、未匹配行与行数膨胀；通过后才能关系试算。'}</span></div>
+          {studio && <PreviewComparison key={JSON.stringify([leftTableKey, rightTableKey, dashboardDataRevision(payload)])} preview={preview} />}
           <RelationshipPreviewPanel
             preview={preview}
             leftTableName={tableName(leftTableKey)}
@@ -553,6 +573,19 @@ export function RelationshipWorkspace({
           />
         </AppDialogFrame>
       )}
+      {viewImpact && <AppDialogFrame title={viewImpact.name} ariaLabel="确认关系变更影响"
+        eyebrow={viewImpact.enabled ? '修改关系' : '停用关系'} onClose={() => setViewImpact(undefined)}
+        busy={relationshipCreateSaving} actions={<>
+          <Button disabled={relationshipCreateSaving} onClick={() => setViewImpact(undefined)}>返回编辑</Button>
+          <Button theme="solid" type="warning" loading={relationshipCreateSaving}
+            onClick={() => void runRelationshipSave(async () => {
+              const saved = await onSave(viewImpact, setSaveConflict);
+              setViewImpact(undefined);
+              return saved;
+            })}>{viewImpact.migrateWidgets ? '确认变更并迁移组件' : viewImpact.enabled ? '确认修改关系' : '确认停用关系'}</Button>
+        </>}>
+        <DependentViews views={viewImpact.confirmedViews} />
+      </AppDialogFrame>}
       </section>
     </>
   );

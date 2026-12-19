@@ -50,7 +50,7 @@ for (const functionName of ['saveUserPreferences', 'saveGlobalLlmConfig', 'saveT
 }
 requirePattern(
   requestHookText,
-  /function useLatestRequest\(\)[\s\S]*?leaseRef[\s\S]*?const cancel = useCallback[\s\S]*?const begin = useCallback[\s\S]*?const isCurrent = useCallback[\s\S]*?const finish = useCallback[\s\S]*?useEffect\(\(\) => cancel/,
+  /function useLatestRequest\([^)]*\)[\s\S]*?leaseRef[\s\S]*?const cancel = useCallback[\s\S]*?const begin = useCallback[\s\S]*?const isCurrent = useCallback[\s\S]*?const finish = useCallback[\s\S]*?useEffect\(\(\) => cancel/,
   'latest-request-hook-incomplete',
   'Shared request lifecycle should cancel stale work, guard responses, finish current requests, and clean up on unmount.',
 );

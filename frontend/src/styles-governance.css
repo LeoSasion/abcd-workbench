@@ -1,5 +1,18 @@
+.dashboard-restore-impact {
+display: grid;
+gap: 8px;
+font-size: 14px;
+max-height: min(40vh, 340px);
+overflow: auto;
+overflow-wrap: anywhere;
+margin-bottom: 12px;
+}
+.dashboard-restore-impact p { margin: 0; }
+.dashboard-restore-impact .restore-removed { color: var(--bi-danger); }
 .dashboard-version-panel,
-.dashboard-version-list {
+.dashboard-version-list,
+.relationship-history-panel,
+.relationship-history-panel > article {
 display: grid;
 gap: 10px;
 }
@@ -21,9 +34,7 @@ padding: 10px 0;
 }
 .dashboard-version-list article > div,
 .dashboard-version-list article > span,
-.dashboard-version-list article > time {
-min-width: 0;
-}
+.dashboard-version-list article > time { min-width: 0; overflow-wrap: anywhere; }
 .dashboard-version-list article > div {
 align-items: center;
 display: flex;
@@ -38,11 +49,6 @@ grid-column: 1;
 .dashboard-version-list article > .semi-button {
 grid-column: 2;
 grid-row: 1 / span 3;
-}
-.relationship-history-panel,
-.relationship-history-panel > article {
-display: grid;
-gap: 10px;
 }
 .relationship-history-head,
 .relationship-history-item > div:first-child {

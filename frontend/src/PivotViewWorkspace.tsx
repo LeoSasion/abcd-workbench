@@ -1,4 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useViewDraftReceipt, type SaveViewConfig } from './useViewDraftReceipt';
+import { useStudio } from './InterfaceMode';
+import { useEffect, useMemo, useState } from 'react';
 import Button from './Button';
 import Input from '@douyinfe/semi-ui/lib/es/input';
 import Select from '@douyinfe/semi-ui/lib/es/select';
@@ -26,13 +28,13 @@ import { findTableModule, formatCompactNumber } from './dashboardModel';
 import { QueryOperationFeedback } from './OperationFeedback';
 import {
   buildPivotCellFilters,
-  createPivotValueFormatter,
   getPivotFieldOptions,
   getPivotFieldPresentation,
   getPivotValueLabel,
   isPivotTimeField,
   normalizePivotDefinition,
   pivotAggregationNeedsNumericField,
+  pivotFieldIssue,
   PIVOT_AGGREGATION_OPTIONS,
   PIVOT_MAX_ROW_FIELDS,
   PIVOT_MAX_VALUES,
@@ -51,9 +53,12 @@ import type {
   TableQueryGroupField,
   TableViewConfig,
 } from './types';
+import { dashboardDataRevision } from './dashboardMetricValue';
+import { pivotExport } from './pivotExport';
 import { usePivotTableData } from './usePivotTableData';
-import { useViewDraftReceipt, type SaveViewConfig } from './useViewDraftReceipt';
-import { getViewColumns, getViewFilters } from './viewModel';
+import { RepairSearchColumns, ViewSearchConditions } from './ViewSearchConditions';
+import type { ViewDrafts } from './viewDrafts';
+import { getViewColumns, getViewFilters, getViewSearch, getViewSearchScope, searchFieldIssue, type SearchScope } from './viewModel';
 import { renderTabList } from './renderTabList';
 import { getVirtualViewport } from './viewportFloor';
 import { WorkspaceContextStrip } from './WorkspaceContextStrip';
@@ -62,16 +67,31 @@ import { ViewDraftFilterEditor } from './ViewDraftFilterEditor';
 type PivotConfigTab = 'rows' | 'columns' | 'values' | 'filters' | 'display';
 
 export type PivotViewWorkspaceProps = {
+  viewDrafts?: ViewDrafts;
+  onInspectRelation?: (key: string) => void;
   payload: DashboardDataPayload;
   view: TableViewConfig;
   readOnly?: boolean;
   onRename: (view: TableViewConfig) => void;
   onDuplicate: (view: TableViewConfig) => void;
-  onAddToDashboard: (view: TableViewConfig) => void;
+  onAddToDashboard: (view: TableViewConfig, widgetType: 'table' | 'pivot', columnCount: number) => void;
   onSaveConfig: SaveViewConfig;
   onDelete: (view: TableViewConfig) => void;
   onSaveDrilldownView: (module: NavigationModule, config: Record<string, unknown>, name: string) => void;
 };
+
+export function viewActionsMenu(
+  view: TableViewConfig,
+  onRename: PivotViewWorkspaceProps['onRename'],
+  onDuplicate: PivotViewWorkspaceProps['onDuplicate'],
+  onDelete: PivotViewWorkspaceProps['onDelete'],
+) {
+  return <DisclosureMenu className="topbar-more-menu workspace-more-menu" label="打开视图更多操作" title="视图更多操作" summary={<><IconMoreStroked /><span>更多</span></>}>
+    <button type="button" onClick={() => onRename(view)}><IconEdit /><span>重命名</span></button>
+    <button type="button" onClick={() => onDuplicate(view)}><IconCopyStroked /><span>复制视图</span></button>
+    <button type="button" className="danger" onClick={() => onDelete(view)}><IconDeleteStroked /><span>删除视图</span></button>
+  </DisclosureMenu>;
+}
 
 function moveItem<T>(items: T[], from: number, to: number): T[] {
   if (to < 0 || to >= items.length || from === to) return items;
@@ -81,13 +101,9 @@ function moveItem<T>(items: T[], from: number, to: number): T[] {
   return next;
 }
 
-function getSavedPivotConfig(view: TableViewConfig, payload: DashboardDataPayload, fields: string[]) {
-  return { pivot: normalizePivotDefinition(view, payload), filters: getViewFilters(view, fields) };
-}
-
 export function PivotViewWorkspace({
   payload,
-  view,
+  view, viewDrafts,
   readOnly = false,
   onRename,
   onDuplicate,
@@ -103,25 +119,38 @@ export function PivotViewWorkspace({
     [payload, view.tableKey],
   );
   const sampleRows = payload.tableData[view.tableKey] ?? [];
-  const savedConfig = useMemo(() => getSavedPivotConfig(view, payload, allFields), [payload, view, allFields]);
-  const { pivot: savedDefinition, filters: savedFilters } = savedConfig;
-  const savedSignature = useMemo(() => JSON.stringify(savedConfig), [savedConfig]);
-  const [draftDefinition, setDraftDefinition] = useState<PivotViewDefinition>(savedDefinition);
-  const [draftFilters, setDraftFilters] = useState<DashboardFilterRule[]>(savedFilters);
+  const studio = useStudio();
+  const savedDefinition = useMemo(() => normalizePivotDefinition(view, payload), [payload, view]);
+  const savedFilters = useMemo(() => getViewFilters(view, allFields, true), [allFields, view]);
+  const savedSearch = useMemo(() => ({ search: getViewSearch(view), ...getViewSearchScope(view) }), [view]);
+  const savedSignature = useMemo(
+    () => JSON.stringify({ pivot: savedDefinition, filters: savedFilters, ...savedSearch }),
+    [savedDefinition, savedFilters, savedSearch],
+  );
+  const [initial] = useState(() => viewDrafts?.initial(view) ?? view);
+  const [draftDefinition, setDraftDefinition] = useState<PivotViewDefinition>(() => normalizePivotDefinition(initial, payload));
+  const [draftFilters, setDraftFilters] = useState<DashboardFilterRule[]>(() => getViewFilters(initial, allFields, true));
   const [configTab, setConfigTab] = useState<PivotConfigTab>('rows');
   const [configOpen, setConfigOpen] = useState(() => !readOnly && (typeof window === 'undefined' || getVirtualViewport().virtualWidth >= 1280));
   const [drilldown, setDrilldown] = useState<DashboardDrilldownState | null>(null);
-  const viewFilters = useMemo(
-    () => draftFilters.filter((filter) => filter.field && allFields.includes(filter.field)),
-    [allFields, draftFilters],
-  );
-  const query = usePivotTableData(payload, view.tableKey, draftDefinition, viewFilters);
+  const viewFilters = draftFilters;
+  const [searchScope, setScope] = useState<SearchScope & { search?: string }>(() => ({
+    search: getViewSearch(initial), ...getViewSearchScope(initial),
+  }));
+  const issue = searchFieldIssue(allFields, searchScope.searchColumns)
+    ?? pivotFieldIssue(draftDefinition, viewFilters, allFields, dimensionFields, measureFields);
+  const dataRevision = useMemo(() => dashboardDataRevision(payload), [payload]);
+  const query = usePivotTableData(payload, issue ? '' : view.tableKey, draftDefinition, viewFilters, searchScope.search ?? '', dataRevision, searchScope);
   const draftSignature = useMemo(
-    () => JSON.stringify({ pivot: draftDefinition, filters: viewFilters }),
-    [draftDefinition, viewFilters],
+    () => JSON.stringify({ pivot: draftDefinition, filters: viewFilters, ...searchScope }),
+    [draftDefinition, viewFilters, searchScope],
   );
-  const { savingConfig, save } = useViewDraftReceipt({
-    view,
+  const draftConfig = useMemo(() => ({
+    ...view.config, analysisType: 'pivot', columns: getViewColumns(view, allFields), filters: viewFilters, sort: {},
+    ...searchScope, rowHeight: view.config.rowHeight ?? 'standard', pivot: draftDefinition,
+  }), [view, allFields, viewFilters, draftDefinition, searchScope]);
+  const { savingConfig, save, hasDraftChanges } = useViewDraftReceipt({
+    view, viewDrafts, draftConfig,
     onSaveConfig,
     savedSignature,
     sourceSignature: view.viewKey,
@@ -133,7 +162,7 @@ export function PivotViewWorkspace({
       setDrilldown(null);
     },
   });
-  const hasDraftChanges = savedSignature !== draftSignature;
+  useEffect(() => { setDrilldown(null); }, [draftSignature]);
   const activeFilterCount = viewFilters.filter((filter) => filter.enabled).length;
   const totalRows = query.result?.totalRows ?? payload.summary.tableCounts[view.tableKey] ?? 0;
   const filteredRows = query.result?.filteredRows ?? 0;
@@ -226,26 +255,18 @@ export function PivotViewWorkspace({
   }
 
   function resetDraftConfig() {
+    setScope(savedSearch);
     setDraftDefinition(savedDefinition);
     setDraftFilters(savedFilters);
   }
 
   function saveDraftConfig() {
+    if (!query.result || issue) return;
     if (!draftDefinition.rows.length || !draftDefinition.values.length) {
       Toast.warning('至少配置一个行维度和一个值');
       return;
     }
-    const config = {
-      ...view.config,
-      analysisType: 'pivot',
-      columns: getViewColumns(view, allFields),
-      filters: viewFilters,
-      sort: {},
-      search: '',
-      rowHeight: view.config.rowHeight ?? 'standard',
-      pivot: draftDefinition,
-    };
-    return save(config, JSON.stringify(getSavedPivotConfig({ ...view, config }, payload, allFields)));
+    return save();
   }
 
   function exportPivotResult() {
@@ -253,37 +274,15 @@ export function PivotViewWorkspace({
       Toast.warning('当前没有可导出的透视结果');
       return;
     }
-    const rowHeaders = draftDefinition.rows.map((group) => fieldLabels[group.field] ?? group.field);
-    const valueHeaders = query.matrix.columns.flatMap((column) => draftDefinition.values.map((value) => (
-      query.matrix.hasColumnDimension ? `${column.label} · ${value.label}` : value.label
-    )));
-    const totalHeaders = query.matrix.hasColumnDimension && draftDefinition.showRowTotals
-      ? draftDefinition.values.map((value) => `总计 · ${value.label}`)
-      : [];
-    const headers = [...rowHeaders, ...valueHeaders, ...totalHeaders];
-    const formatters = draftDefinition.values.map(createPivotValueFormatter);
-    const rows: Array<Record<string, unknown>> = query.matrix.rows.map((row) => {
-      const record: Record<string, unknown> = {};
-      rowHeaders.forEach((header, index) => { record[header] = row.labels[index] ?? ''; });
-      query.matrix.columns.forEach((column) => {
-        draftDefinition.values.forEach((value, valueIndex) => {
-          const header = query.matrix.hasColumnDimension ? `${column.label} · ${value.label}` : value.label;
-          record[header] = formatters[valueIndex](row.cells[column.key]?.[valueIndex] ?? null);
-        });
-      });
-      if (query.matrix.hasColumnDimension && draftDefinition.showRowTotals) {
-        draftDefinition.values.forEach((value, valueIndex) => {
-          record[`总计 · ${value.label}`] = formatters[valueIndex](row.totals[valueIndex] ?? null);
-        });
-      }
-      return record;
-    });
+    const { headers, rows, limited } = pivotExport(draftDefinition, query.matrix, fieldLabels);
     downloadCsv(`${view.name}_透视结果_${new Date().toISOString().slice(0, 10)}`, headers, rows);
-    Toast.success(`已导出 ${rows.length} 行透视结果${query.matrix.truncatedRows || query.matrix.truncatedColumns ? '，当前结果已按展示上限截断' : ''}`);
+    Toast.success(`已导出 ${rows.length} 行透视结果${limited ? '，分组达到展示上限，合计沿用完整查询口径' : ''}`);
   }
 
-  function openCellDrilldown(row: Parameters<NonNullable<React.ComponentProps<typeof PivotTable>['onCellClick']>>[0], column: Parameters<NonNullable<React.ComponentProps<typeof PivotTable>['onCellClick']>>[1]) {
+  function openCellDrilldown(row?: Parameters<NonNullable<React.ComponentProps<typeof PivotTable>['onCellClick']>>[0], column?: Parameters<NonNullable<React.ComponentProps<typeof PivotTable>['onCellClick']>>[1]) {
     setDrilldown({
+      sourceSearch: searchScope.search,
+      sourceSearchScope: searchScope,
       widget: {
         id: `pivot-view-${view.viewKey}`,
         type: 'pivot',
@@ -294,14 +293,17 @@ export function PivotViewWorkspace({
         aggregation: 'count',
         drillDown: true,
       },
-      pointFilters: buildPivotCellFilters(draftDefinition, row.rawValues, column.rawValue),
+      pointFilters: buildPivotCellFilters({
+        ...draftDefinition, rows: row ? draftDefinition.rows : [], columns: column ? draftDefinition.columns : [],
+      }, row?.rawValues ?? [], column?.rawValue),
       openedAt: Date.now(),
     });
   }
 
   const usedDimensionFields = [...draftDefinition.rows.map((group) => group.field), ...draftDefinition.columns.map((group) => group.field)];
+  const saveButton = <Button icon={<IconSaveStroked />} theme="solid" loading={savingConfig} disabled={!hasDraftChanges || !query.result} onClick={saveDraftConfig}>保存配置</Button>;
   return (
-    <section className="source-workspace view-workspace pivot-view-workspace">
+    <section className="source-workspace view-workspace pivot-view-workspace" {...(savingConfig ? { inert: '', 'aria-busy': true } : {})}>
       <div className="workspace-toolbar">
         <div className="toolbar-title">
           <span>透视视图</span>
@@ -319,18 +321,14 @@ export function PivotViewWorkspace({
           </Button>}
           {!readOnly && <Button
             icon={<IconPlus />}
-            onClick={() => onAddToDashboard(view)}
-            disabled={hasDraftChanges}
+            onClick={() => onAddToDashboard(view, 'pivot', allFields.length)}
+            disabled={hasDraftChanges || !query.result}
             title={hasDraftChanges ? '请先保存当前透视配置，再加入仪表盘' : '把当前透视视图加入仪表盘'}
           >
             加入仪表盘
           </Button>}
-          {!readOnly && <Button icon={<IconSaveStroked />} theme="solid" loading={savingConfig} disabled={!hasDraftChanges} onClick={saveDraftConfig}>保存配置</Button>}
-          {!readOnly && <DisclosureMenu className="topbar-more-menu workspace-more-menu" label="打开视图更多操作" title="视图更多操作" summary={<><IconMoreStroked /><span>更多</span></>}>
-            <button type="button" onClick={() => onRename(view)}><IconEdit /><span>重命名</span></button>
-            <button type="button" onClick={() => onDuplicate(view)}><IconCopyStroked /><span>复制视图</span></button>
-            <button type="button" className="danger" onClick={() => onDelete(view)}><IconDeleteStroked /><span>删除视图</span></button>
-          </DisclosureMenu>}
+          {!readOnly && saveButton}
+          {!readOnly && viewActionsMenu(view, onRename, onDuplicate, onDelete)}
         </div>
       </div>
       <WorkspaceContextStrip
@@ -338,7 +336,7 @@ export function PivotViewWorkspace({
         ariaLabel="透视视图摘要"
         summary={[
           { label: '源表', value: formatCompactNumber(totalRows) },
-          { label: '匹配', value: formatCompactNumber(filteredRows) },
+          { label: '匹配', value: query.result ? formatCompactNumber(filteredRows) : '—' },
           { label: '行/列', value: `${draftDefinition.rows.length}/${draftDefinition.columns.length}` },
           { label: '值', value: draftDefinition.values.length },
           { label: '筛选', value: activeFilterCount },
@@ -348,15 +346,19 @@ export function PivotViewWorkspace({
         <Tag className="bi-info-tag">透视表</Tag>
         {view.tagName && <Tag className="bi-info-tag" color="green">{view.tagName}</Tag>}
         <AssetOriginBadge createdBy={view.createdBy} />
+        {hasDraftChanges && viewDrafts && <span className="workspace-context-description">草稿仅保留在当前标签页</span>}
       </WorkspaceContextStrip>
       <div className={`view-workbench pivot-workbench ${configOpen ? 'config-open' : 'config-closed'}`}>
         <div className="view-data-pane pivot-data-pane">
           <div className="table-preview-toolbar view-preview-toolbar">
             <div className="view-preview-title">
               <strong>透视结果</strong>
-              <span>{formatCompactNumber(filteredRows)} 条匹配记录 · {query.matrix.rows.length} 个行组合</span>
+              <span>{query.result ? formatCompactNumber(filteredRows) + ' 条匹配记录 · ' + query.matrix.rows.length + ' 个行组合'
+                  : issue ? '等待修复' : query.loading ? '正在核对分组与合计' : '未取得结果'}</span>
             </div>
             <div className="table-preview-actions">
+              {studio && !readOnly && draftDefinition.rows.length === 1 && draftDefinition.columns.length === 1 &&
+                <Button size="small" onClick={() => updateDefinition({ rows: draftDefinition.columns, columns: draftDefinition.rows })}>行列互换</Button>}
               <button
                 type="button"
                 className="table-action-button primary"
@@ -369,13 +371,29 @@ export function PivotViewWorkspace({
               </button>
             </div>
           </div>
+          <ViewSearchConditions scope={searchScope} onChange={setScope} />
+          {issue && <div className="view-field-issue" role="alert">
+            <span>{issue.message} 已暂停计算。</span>
+            {issue.tab === 'search' ? <RepairSearchColumns columns={allFields} scope={searchScope} onChange={setScope} />
+              : !readOnly && <Button size="small" onClick={() => { setConfigTab(issue.tab); setConfigOpen(true); }}>检查配置</Button>}
+          </div>}
           <QueryOperationFeedback query={query} />
-          <PivotTable
+          {!issue && !query.error && <PivotTable
             definition={draftDefinition}
             matrix={query.matrix}
             loading={query.loading}
             dimensionLabels={fieldLabels}
-            onCellClick={openCellDrilldown}
+            onCellClick={query.hasPreviousResult ? undefined : openCellDrilldown}
+            onTotalClick={studio && !query.hasPreviousResult ? openCellDrilldown : undefined}
+          />}
+          <DashboardDrilldownPanel inline={studio} key={drilldown?.openedAt}
+            dataRevision={dataRevision}
+            drilldown={drilldown}
+            payload={payload}
+            filters={[]}
+            onClose={() => setDrilldown(null)}
+            onSaveDrilldownView={onSaveDrilldownView}
+            readOnly={readOnly}
           />
         </div>
         {!readOnly && <aside id="pivot-config-inspector" className="view-config-panel pivot-config-panel" aria-label="透视配置">
@@ -499,25 +517,17 @@ export function PivotViewWorkspace({
               <section id="pivot-config-panel-display" className="view-config-section" role="tabpanel" aria-labelledby="pivot-config-tab-display">
                 <div className="view-config-section-head"><strong>显示</strong><span>排序与总计</span></div>
                 <label className="view-config-field"><span>按首个值排序</span><Select value={draftDefinition.sortDirection} className="ui-control-full-width" optionList={[{ label: '从高到低', value: 'desc' }, { label: '从低到高', value: 'asc' }]} onChange={(direction) => updateDefinition({ sortDirection: direction as 'asc' | 'desc' })} /></label>
-                <div className="pivot-switch-row"><span><strong>行总计</strong><em>列维度存在时，在右侧显示每行总计</em></span><Switch checked={draftDefinition.showRowTotals} disabled={!draftDefinition.columns.length} onChange={(checked) => updateDefinition({ showRowTotals: checked })} /></div>
-                <div className="pivot-switch-row"><span><strong>列总计</strong><em>在矩阵底部显示整体总计</em></span><Switch checked={draftDefinition.showColumnTotals} onChange={(checked) => updateDefinition({ showColumnTotals: checked })} /></div>
+                <div className="pivot-switch-row"><span><strong>行总计</strong><em>列维度存在时，在右侧显示每行总计</em></span><Switch aria-label="显示行总计" checked={draftDefinition.showRowTotals} disabled={!draftDefinition.columns.length} onChange={(checked) => updateDefinition({ showRowTotals: checked })} /></div>
+                <div className="pivot-switch-row"><span><strong>列总计</strong><em>在矩阵底部显示整体总计</em></span><Switch aria-label="显示列总计" checked={draftDefinition.showColumnTotals} onChange={(checked) => updateDefinition({ showColumnTotals: checked })} /></div>
               </section>
             )}
           </div>
           <div className="view-config-footer">
             <Button onClick={resetDraftConfig} disabled={!hasDraftChanges}>还原</Button>
-            <Button icon={<IconSaveStroked />} theme="solid" loading={savingConfig} disabled={!hasDraftChanges} onClick={saveDraftConfig}>保存配置</Button>
+            {saveButton}
           </div>
         </aside>}
       </div>
-      <DashboardDrilldownPanel
-        drilldown={drilldown}
-        payload={payload}
-        filters={[]}
-        onClose={() => setDrilldown(null)}
-        onSaveDrilldownView={onSaveDrilldownView}
-        readOnly={readOnly}
-      />
     </section>
   );
 }

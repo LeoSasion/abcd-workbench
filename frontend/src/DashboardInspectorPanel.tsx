@@ -34,6 +34,7 @@ import type { WidgetPreset, WidgetRecommendation } from './dashboardRecommendati
 import { renderTabList } from './renderTabList';
 import type {
   DashboardDataPayload,
+  DashboardFilterRule,
   DashboardWidget,
   NavigationModule,
   TableViewConfig,
@@ -83,6 +84,7 @@ export function InspectorPanel({
   payload,
   tableModules,
   tableModuleSignature,
+  filters,
   widgets,
   selectedWidget,
   selectedSourceSummary,
@@ -105,6 +107,7 @@ export function InspectorPanel({
   payload: DashboardDataPayload;
   tableModules: NavigationModule[];
   tableModuleSignature: string;
+  filters: DashboardFilterRule[];
   widgets: DashboardWidget[];
   selectedWidget?: DashboardWidget;
   selectedSourceSummary: DashboardWidgetSourceSummary;
@@ -113,7 +116,7 @@ export function InspectorPanel({
   initialRecommendationTableKey: string;
   addWidget: (type: DashboardWidget['type'], preset?: WidgetPreset) => void;
   addWidgetsFromRecommendations: (recommendations: WidgetRecommendation[]) => number;
-  onCreateBusinessDashboard: () => void;
+  onCreateBusinessDashboard: (tableKey: string) => void;
   onAutoArrangeLayout: () => void;
   businessDashboardBusy: boolean;
   updateWidget: (widget: DashboardWidget) => void;
@@ -247,13 +250,13 @@ export function InspectorPanel({
                 theme="solid"
                 loading={businessDashboardBusy}
                 disabled={!tableModules.some(({ tableKey }) => getRecommendationColumns(payload, tableKey)?.length)}
-                onClick={onCreateBusinessDashboard}
+                onClick={() => onCreateBusinessDashboard(effectiveRecommendationTableKey)}
               >
                 生成经营看板
               </Button>
             </div>
             <div className="analysis-template-hint">
-              根据当前工作区的数据源生成经营分析看板。下一步可选择新建看板或覆盖当前看板。
+              选择综合分析、销售趋势、商品排行或渠道对比模板。预览字段后可新建或覆盖看板。
             </div>
             <div className="recommendation-source">
               <span>推荐范围</span>
@@ -409,6 +412,7 @@ export function InspectorPanel({
           <Suspense fallback={<div className="inspector-body loading-feedback"><div className="inspector-empty">正在加载组件属性...</div></div>}>
             <LazyDashboardWidgetPropertiesPanel
               payload={payload}
+              filters={filters}
               selectedWidget={selectedWidget}
               updateWidget={updateWidget}
               saveDashboard={saveDashboard}
@@ -475,7 +479,7 @@ export function InspectorPanel({
                 </div>
               </div>
               <div className="inspector-section">
-                <span className="inspector-label">标识字段</span>
+                <span className="inspector-label">编号字段</span>
                 <div className="field-chip-list">
                   {activeIdentifierColumns.slice(0, 24).map((column) => <span key={column}>{column}</span>)}
                   {!activeIdentifierColumns.length && <span>未识别到 ID / 编号字段</span>}

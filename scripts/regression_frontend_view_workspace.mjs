@@ -17,6 +17,10 @@ function loadModel(request, directory = path.join(projectRoot, 'frontend/src'), 
   if (request.startsWith('@douyinfe/semi-ui/')) return { __esModule: true, default: () => null };
   if (!request.startsWith('.')) return require(request);
   const base = path.resolve(directory, request);
+  if (base.endsWith('.css')) {
+    assert.ok(fs.existsSync(base), `Missing stylesheet: ${base}`);
+    return {};
+  }
   if (base.endsWith('.json')) return JSON.parse(fs.readFileSync(base, 'utf8'));
   const file = fs.existsSync(`${base}.ts`) ? `${base}.ts` : `${base}.tsx`;
   if (!imports && moduleCache.has(file)) return moduleCache.get(file).exports;
@@ -74,6 +78,7 @@ function assertViewDraftFilterInteractions() {
   const [toggle, field, operator, value, remove] = row();
   assert.equal(toggle.props.className, 'filter-toggle');
   assert.equal(toggle.props.children.props.checked, true);
+  assert.equal(toggle.props.children.props['aria-label'], '启用筛选条件 category');
   assert.equal(field.props.placementPreference, 'down');
   assert.equal(field.props.rows, sampleRows);
   assert.equal(operator.props.className, 'ui-control-full-width');
@@ -90,6 +95,7 @@ function assertViewDraftFilterInteractions() {
   field.props.onChange('calculatedDate');
   assert.deepEqual(draftFilters[0], { ...retainedRule, enabled: false, field: 'calculatedDate', operator: 'between', value: '["",""]' });
   assert.equal(row()[3].props.fieldIsDateLike, true);
+  assert.equal(row()[0].props.children.props['aria-label'], '启用筛选条件 calculatedDate');
   row()[2].props.onChange('in');
   assert.equal(draftFilters[0].value, '');
   row()[3].props.onChange('["2025-01-01"]');
@@ -138,6 +144,118 @@ function assertViewConfigTabs(tree, prefix, label, keys) {
   assert.equal(selectedPanel.props['aria-labelledby'], `${prefix}-tab-${keys[0]}`);
 }
 
+// Keep the shell and its draft store alive while the revision-keyed editor unmounts.
+async function assertRevisionedSave(runtime, fixture, renderEditor, input) {
+  const { ViewDrafts } = loadModel('./viewDrafts');
+  const { ApiResponseError } = loadModel('./apiErrors');
+  const owner = createHookFixture();
+  const { react } = owner;
+  const scope = { userWorkspaceKey: 'synthetic-parent', workspaceKey: 'synthetic-workspace' };
+  const workspaceClient = { ...loadModel('./workspaceClient'), isCurrentWorkspaceRequestScope: pair =>
+    pair.userWorkspaceKey === scope.userWorkspaceKey && pair.workspaceKey === scope.workspaceKey };
+  const imports = {
+    react, './workspaceClient': workspaceClient,
+    '@douyinfe/semi-ui/lib/es/toast': { __esModule: true, default: { error() {}, success() {} } },
+  };
+  const writes = [];
+  const { useSourceViewActions } = loadModel('./useSourceViewActions', undefined, {
+    ...imports,
+    './useMetadataActionChannel': loadModel('./useMetadataActionChannel', undefined, {
+      ...imports, './useLatestRequest': loadModel('./useLatestRequest', undefined, imports),
+    }),
+    './sourceApi': { updateTableView: (origin, { config }, options) => new Promise((resolve, reject) => {
+      writes.push({ origin, config, options, resolve, reject });
+    }) },
+  });
+  const button = (tree, label) => find(tree, ({ props }) => props.children === label && props.onClick).props;
+  for (const mode of ['clear', 'restore', 'switch', 'fail', 'fail-away', 'unchanged', 'canceled', 'unknown', 'uncommitted']) {
+    owner.reset();
+    runtime.reset();
+    const viewDrafts = new ViewDrafts(JSON.stringify(scope), () => {});
+    let payload = structuredClone(fixture);
+    payload.workspace = { userWorkspaceKey: scope.userWorkspaceKey, key: scope.workspaceKey };
+    const view = () => payload.config.tableViews[0];
+    Object.assign(view(), { id: 42, viewRevision: 'original' });
+    payload.config.navigation = [{ moduleKey: view().moduleKey, tableKey: view().tableKey, type: 'table' }];
+    const actions = () => owner.render(() => useSourceViewActions({
+      payload, viewDrafts, setPayload: next => { payload = next; },
+    }));
+    const render = () => {
+      const onSaveConfig = actions()[2][6];
+      return runtime.render(() => renderEditor({ payload, view: view(), viewDrafts, onSaveConfig }));
+    };
+    const readInput = () => input(render);
+    const original = readInput().value;
+    readInput().onChange('北京');
+    const writing = button(render(), '保存配置').onClick();
+    const request = writes.shift();
+    assert.equal(request.origin.viewRevision, 'original');
+    assert.deepEqual(request.options.requestScope, scope);
+    assert.equal(render().props.inert, '', 'The mounted editor is locked while saving');
+    // Switching via the asset panel remounts the editor without canceling its shell-owned write.
+    runtime.reset();
+    assert.equal(render().props.inert, undefined);
+    assert.equal(readInput().value, '北京');
+    if (mode === 'restore' || mode === 'canceled') button(render(), '还原').onClick();
+    else if (mode !== 'unchanged') readInput().onChange(original);
+    render();
+    if (mode === 'switch' || mode === 'fail-away') {
+      runtime.reset();
+      if (mode === 'switch') assert.equal(readInput().value, original);
+    }
+    if (mode.startsWith('fail')) {
+      request.reject(new ApiResponseError('rejected', 'BAD_REQUEST', null, 400, false));
+      await writing;
+      assert.equal(viewDrafts.size, 0, 'A failed write leaves no draft for a reverted editor, even while away');
+      continue;
+    }
+    const next = structuredClone(payload);
+    Object.assign(next.config.tableViews[0], { config: structuredClone(request.config), viewRevision: 'saved' });
+    const uncertain = ['canceled', 'unknown', 'uncommitted'].includes(mode);
+    if (mode === 'canceled') {
+      actions()[1][0]();
+      assert.equal(request.options.signal.aborted, true);
+      request.resolve(next);
+    } else if (uncertain) request.reject(new Error('connection lost'));
+    else request.resolve(next);
+    await writing;
+    if (uncertain) {
+      assert.equal(view().viewRevision, 'original');
+      runtime.reset();
+      assert.equal(readInput().value, original);
+      assert.equal(viewDrafts.size, 1, 'Remounting stale data cannot clear a reset after a lost receipt');
+      if (mode === 'uncommitted') {
+        payload = structuredClone(payload);
+        render();
+        assert.equal(viewDrafts.size, 0, 'A fresh unchanged projection reconciles a reset');
+        continue;
+      }
+      payload = next;
+    }
+    assert.equal(view().viewRevision, 'saved');
+    runtime.reset();
+    assert.equal(readInput().value, mode === 'unchanged' ? '北京' : original, mode + ' after the revision remount');
+    assert.equal(button(render(), '保存配置').disabled, mode === 'unchanged');
+    if (mode === 'unchanged') {
+      assert.equal(viewDrafts.size, 0);
+      continue;
+    }
+    const expectedRevision = uncertain ? 'original' : 'saved';
+    assert.equal(viewDrafts.read(view()).origin.viewRevision, expectedRevision);
+    payload = structuredClone(payload);
+    view().viewRevision = 'external';
+    runtime.reset();
+    assert.equal(readInput().value, original);
+    const retry = button(render(), '保存配置').onClick();
+    const conflict = writes.shift();
+    assert.equal(conflict.origin.viewRevision, expectedRevision, 'External refresh cannot authorize overwriting a newer version');
+    conflict.reject(new ApiResponseError('changed', 'VIEW_EDIT_CONFLICT', null, 409, false));
+    await retry;
+    assert.equal(actions()[0][0]?.mode, 'recover');
+    assert.equal(writes.length, 0, 'No copy is created without confirmation');
+  }
+}
+
 async function assertDetailViewDraftRefresh() {
   const runtime = createHookFixture();
   const { react } = runtime;
@@ -156,23 +274,23 @@ async function assertDetailViewDraftRefresh() {
     tableData: { 'fixture-table': [{ category: 'A', quantity: 3 }] },
     summary: { tableCounts: { 'fixture-table': 1 } },
   };
-  const PivotViewWorkspace = () => null;
+  const { PivotViewWorkspace } = loadModel('./PivotViewWorkspace');
   const modules = {
     react,
-    './useViewDraftReceipt': loadModel('./useViewDraftReceipt', undefined, { react }),
+    './InterfaceMode': { useStudio: () => false },
+    './useViewDraftReceipt': loadModel('./useViewDraftReceipt', undefined, { react: { ...react, useLayoutEffect: react.useEffect } }),
     './useTableQueryResult': {
       DEFAULT_TABLE_QUERY_PAGE_SIZE: 50,
       TABLE_QUERY_EXPORT_LIMIT: 10_000,
       usePaginatedTableQuery(_payload, request) {
         queryRequest = { ...request, offset: 0, limit: 50 };
-        return { query: { loading: false, status: 'idle', result: {
+        return { query: { loading: false, status: 'succeeded', result: {
           rows: payload.tableData['fixture-table'], totalRows: 1, filteredRows: 1,
         } }, pageIndex: 0, pageSize: 50, setPageIndex() {}, setPageSize() {} };
       },
     },
     './useOperationRequest': { useOperationRequest: () => ({ status: 'idle' }) },
     './OperationFeedback': { ExportOperationFeedback: () => null, QueryOperationFeedback: () => null },
-    './PivotViewWorkspace': { PivotViewWorkspace },
   };
   const { ViewWorkspace } = loadModel('./ViewWorkspace', undefined, modules);
   const pivotView = { ...payload.config.tableViews[0], config: { analysisType: 'pivot' } };
@@ -210,6 +328,13 @@ async function assertDetailViewDraftRefresh() {
     });
   }
   const search = (tree) => find(tree, ({ props }) => props.placeholder === '搜索当前视图').props;
+  const empty = structuredClone(payload);
+  empty.config.tableViews[0].config.search = '';
+  await assertRevisionedSave(runtime, empty, props => {
+    const wrapped = ViewWorkspace(props);
+    return wrapped.type(wrapped.props);
+  }, render => search(render()));
+  runtime.reset();
   const filterTab = (tree) => find(tree, ({ props }) => props.id === 'view-config-tab-filters').props;
   const filterEditor = (tree) => find(tree, ({ type }) => type === ViewDraftFilterEditor).props;
   const quantityCheckbox = (tree) => find(tree,
@@ -264,7 +389,7 @@ async function assertDetailViewDraftRefresh() {
     view: 'fixture-view',
     config: {
       columns: ['category', 'quantity'], filters: [draftFilter],
-      sort: { field: 'quantity', direction: 'asc' }, search: 'unsaved edit', rowHeight: 'standard',
+      sort: { field: 'quantity', direction: 'asc' }, search: 'unsaved edit', searchTerms: undefined, searchColumns: undefined, rowHeight: 'standard',
     },
   }]);
 
@@ -372,8 +497,9 @@ async function assertPivotViewDraftReceipt() {
     react,
     './DashboardDrilldownPanel': { DashboardDrilldownPanel: () => null },
     './OperationFeedback': { QueryOperationFeedback: () => null },
-    './useViewDraftReceipt': loadModel('./useViewDraftReceipt', undefined, { react }),
-    './usePivotTableData': { usePivotTableData: () => ({ matrix: { rows: [], columns: [] } }) },
+    './InterfaceMode': { useStudio: () => false },
+    './useViewDraftReceipt': loadModel('./useViewDraftReceipt', undefined, { react: { ...react, useLayoutEffect: react.useEffect } }),
+    './usePivotTableData': { usePivotTableData: () => ({ result: {}, matrix: { rows: [], columns: [] } }) },
   });
   const view = {
     viewKey: 'saved-pivot', name: 'Saved pivot', tableKey: 'fixture-table', moduleKey: 'fixture-module',
@@ -395,6 +521,10 @@ async function assertPivotViewDraftReceipt() {
   const input = (tree) => find(tree, ({ type, props }) => type === 'label'
     && props.children?.[0]?.props.children === '名称').props.children[1].props;
   const saveButton = (tree) => find(tree, ({ props }) => props.children === '保存配置' && props.onClick).props;
+  await assertRevisionedSave(runtime, makePayload(), PivotViewWorkspace, render => {
+    valuesTab(render()).onClick();
+    return input(render());
+  });
   for (const mode of ['same', 'newer', 'rewrite', 'external', 'error']) {
     runtime.reset();
     let payload = makePayload();
@@ -472,7 +602,7 @@ const identifierCapabilities = relationshipPreAggregationFieldCapabilities({
   config: { tableFields: [], fieldSemantics: [] }, tableColumns: { a: identifierFields },
   tableData: { a: [Object.fromEntries(identifierFields.map(field => [field, 123]))] },
 }, 'a');
-for (const field of identifierFields) assert.equal(identifierCapabilities[field].typeLabel, '标识字段', field);
+for (const field of identifierFields) assert.equal(identifierCapabilities[field].typeLabel, '编号字段', field);
 const OriginalNumberFormat = Intl.NumberFormat;
 let numberFormatConstructions = 0;
 try {
@@ -520,9 +650,9 @@ for (const aggregation of ['count', 'count-distinct']) {
   for (const valueFormat of ['auto', 'compact']) {
     const expected = new Intl.NumberFormat('zh-CN', {
       ...(valueFormat === 'compact' ? { notation: 'compact' } : {}),
-      maximumFractionDigits: 0,
+      maximumFractionDigits: 3,
     }).format(value);
-    assert.equal(createPivotValueFormatter({ ...definition, valueFormat, decimalPlaces: 3 })(value), expected);
+    assert.equal(createPivotValueFormatter({ ...definition, valueFormat, decimalPlaces: 3 })(value), expected, 'Explicit precision is retained for compact counts.');
   }
   for (const valueFormat of ['currency', 'percent']) {
     const expected = new Intl.NumberFormat('zh-CN', {
@@ -553,6 +683,25 @@ assert.deepEqual(assembledMatrix.rows[1].cells['["中"]'], [1000, null]);
 assert.deepEqual(assembledMatrix.rows[1].totals, [10, 20]);
 assert.deepEqual(assembledMatrix.columnTotals['["中"]'], [30, 40]);
 assert.deepEqual(assembledMatrix.grandTotals, [50, 60]);
+{
+  // Independently limited totals can drop a visible key even at identical
+  // filtered row counts. A returned group with only null measures is valid.
+  const definition = { ...matrixDefinition, showColumnTotals: true, showRowTotals: true };
+  const groups = (key, first) => matrixResult('value', Array.from({ length: 1000 }, (_, i) => ({
+    [key]: String(i + first).padStart(4, '0'), value0: 120, value1: 20,
+  })));
+  const main = matrixResult('main', [{ __pivot_row_0: '0000', __pivot_column_0: '0000', main0: 100 }]);
+  const row = matrixResult('row', [{ __pivot_row_0: '0000', row0: null, row1: null }]);
+  const col = matrixResult('col', [{ __pivot_column_0: '0000', col0: null, col1: null }]);
+  for (const [r, c] of [[row, groups('__pivot_column_0', 1)], [groups('__pivot_row_0', 1), col]]) {
+    const incomplete = buildPivotMatrix(definition, main, r, c, grandMatrixResult);
+    assert.equal(incomplete.missingTotals, true);
+    assert.equal(incomplete.rows.length, 0, 'incomplete totals must not enable CSV export');
+  }
+  assert.equal(buildPivotMatrix(definition, main, row, col, grandMatrixResult).rows.length, 1);
+  assert.equal(buildPivotMatrix(definition, main, row, groups('__pivot_column_0', 0), grandMatrixResult).rows.length, 1);
+  assert.equal(buildPivotMatrix({ ...definition, showColumnTotals: false }, main, row, null, null).rows.length, 1);
+}
 mainMatrixResult.measures = [{ outputName: 'updated0' }, { outputName: 'updated1' }];
 mainMatrixResult.rows[0].updated0 = 99;
 mainMatrixResult.rows = mainMatrixResult.rows.slice(0, 1);
@@ -563,6 +712,76 @@ const blankGroupMatrix = buildPivotMatrix({ ...matrixDefinition, columns: [] }, 
 assert.equal(blankGroupMatrix.rows.length, 1, 'null and undefined dimensions share the existing blank group');
 assert.equal(blankGroupMatrix.rows[0].key, '[null]');
 assert.deepEqual(blankGroupMatrix.rows[0].totals, [3, 4]);
+{
+  const { emptyPreview, sourcePreviewRequest, sourcePreviewView } = loadModel('./studio/sourcePreview');
+  const { getViewSort, getViewFilters, getViewSearch, detailViewIssue } = loadModel('./viewModel');
+  const { getViewSearchScope, intersectSearch } = loadModel('./viewModel');
+  const { buildPivotQueryBundle } = loadModel('./pivotModel');
+  const scope = getViewSearchScope({ config: { searchTerms: ['June 12'], searchColumns: ['month', 'category'] } });
+  assert.deepEqual(intersectSearch(scope, ' mall ', 'sku 44'), { search: 'sku 44', searchTerms: ['June 12', 'mall'] });
+  assert.deepEqual(intersectSearch(scope, ' June 12', '  '), { search: 'June 12', searchTerms: undefined });
+  const bundle = buildPivotQueryBundle('a', { ...matrixDefinition, showColumnTotals: true }, [], 'mall', scope);
+  for (const query of Object.values(bundle)) {
+    assert.equal(query.search, 'mall');
+    assert.deepEqual(query.searchTerms, ['June 12']);
+    assert.deepEqual(query.searchColumns, ['month', 'category']);
+  }
+  const columns = ['id2', 'amount'];
+  assert.equal(sourcePreviewRequest('a', columns, emptyPreview), null, 'opening a source must not fetch details');
+  for (const tab of ['fields', 'impact', 'records']) {
+    assert.equal(sourcePreviewRequest('a', columns, { ...emptyPreview, tab, selected: 'amount' }), null);
+  }
+  const state = { ...emptyPreview, tab: 'rows', gap: 'id2', sort: { field: 'amount', direction: 'desc' },
+    search: 'June', input: 'July', page: 2 };
+  const request = sourcePreviewRequest('a', columns, state);
+  assert.equal(request.offset, 60);
+  assert.equal(sourcePreviewRequest('a', ['amount'], state), null, 'missing filter must not expand an old source preview');
+  assert.equal(sourcePreviewRequest('a', ['id2'], state), null, 'missing source sort must be reset explicitly');
+  const view = sourcePreviewView(request, { filteredRows: 63 });
+  assert.match(view.summary, /63/);
+  assert.deepEqual(getViewSort(view, columns), request.sort);
+  assert.deepEqual(getViewFilters(view, columns), request.filters);
+  assert.equal(getViewSearch(view), 'June');
+  assert.ok(!('offset' in view.config) && !('limit' in view.config));
+  const rules = getViewFilters(view, ['amount'], true);
+  assert.equal(detailViewIssue(['amount'], columns, rules, '').tab, 'filters');
+  rules[0].enabled = false;
+  assert.equal(detailViewIssue(['amount'], columns, rules, '').tab, 'fields');
+  assert.equal(detailViewIssue(['amount'], ['amount'], rules, 'id2').tab, 'sort');
+  assert.equal(detailViewIssue(['amount'], ['amount'], rules, ''), null);
+  assert.equal(detailViewIssue(columns, ['amount'], [], '', ['amount', 'retired']).tab, 'search');
+  assert.equal(detailViewIssue(columns, ['amount'], [], '', ['amount']), null);
+  const oldRules = getViewFilters({ config: { filters: [
+    { field: 'amount', operator: 'between', value: [0, 15] },
+    { field: 'amount', operator: 'in', value: ['a,b', 't'] },
+  ] } }, columns);
+  assert.notEqual(oldRules[0].id, oldRules[1].id);
+  assert.equal(oldRules[0].value, '[0,15]');
+  assert.equal(oldRules[1].value, '["a,b","t"]');
+  assert.equal(getViewFilters({ config: { filters: { amount: { operator: 'in', value: ['a,b'] } } } }, columns)[0].value, '["a,b"]');
+}
+{
+  const { pivotExport } = loadModel('./pivotExport');
+  const item = { field: 'a', label: '同名', valueFormat: 'plain', aggregation: 'avg', decimalPlaces: 0 };
+  const d = { rows: [{ field: 'shop' }], showRowTotals: true, showColumnTotals: true,
+    values: [item, { ...item, field: 'b', aggregation: 'count-distinct' }] };
+  const matrix = { hasColumnDimension: true, columns: [{ key: 'q', label: 'Q' }],
+    rows: [{ labels: ['x'], cells: { q: [13, 0] }, totals: [21, 6] }],
+    grandTotals: [12, 8], columnTotals: { q: [17, 5] }, queryLimitReached: true };
+  const csv = pivotExport(d, matrix, {});
+  assert.ok(csv.limited);
+  assert.deepEqual(csv.headers, ['shop', 'Q · 同名', 'Q · 同名 (2)', '总计 · 同名', '总计 · 同名 (2)']);
+  assert.deepEqual(csv.headers.map(key => csv.rows[0][key]), ['x', '13', '0', '21', '6']);
+  assert.deepEqual(csv.headers.map(key => csv.rows[1][key]), ['总计', '17', '5', '12', '8']);
+  assert.equal(pivotExport({ ...d, showColumnTotals: false }, matrix, {}).rows.length, 1);
+  for (const aggregation of ['count', 'count-distinct']) {
+    const count = { ...item, aggregation, decimalPlaces: 2 };
+    assert.equal(createPivotValueFormatter(count)(13), '13.00');
+    const counts = pivotExport({ ...d, values: [count] }, matrix, {});
+    assert.equal(counts.rows[0]['Q · 同名'], '13.00');
+    assert.equal(counts.rows[1]['总计 · 同名'], '12.00');
+  }
+}
 const firstSemantic = { tableKey: 'a', field: 'amount', role: 'measure' };
 const metadataPayload = {
   config: {
@@ -595,6 +814,92 @@ for (const [aggregation, numeric, label] of [
 ]) {
   assert.equal(pivotAggregationNeedsNumericField(aggregation), numeric);
   assert.equal(getPivotValueLabel(aggregation, '销售金额'), label);
+}
+{
+  const { pivotFieldIssue } = loadModel('./pivotModel');
+  const pivot = { rows: [{ field: 'category' }], values: [{ field: 'removed', aggregation: 'sum', label: '旧金额' }] };
+  const definition = normalizePivotDefinition({ tableKey: 'a', config: { pivot } }, metadataPayload);
+  assert.equal(definition.values[0].field, 'removed', 'an unrelated measure must never replace the configured amount');
+  const issue = (d, f = []) => pivotFieldIssue(d, f, ['category', 'amount'], ['category'], ['amount']);
+  assert.equal(issue(definition).tab, 'values');
+  assert.equal(issue(definition, [{ field: 'removed', enabled: true }]).tab, 'filters');
+  definition.values[0].field = 'amount';
+  assert.equal(issue(definition), null);
+  assert.equal(issue({ ...definition, rows: [{ field: 'lost' }] }).tab, 'rows');
+}
+{
+  const { ViewDrafts } = loadModel('./viewDrafts');
+  let signals = 0;
+  const tab = new ViewDrafts('user1/sandbox/a', () => signals++);
+  const other = new ViewDrafts('user2/sandbox/a', () => {});
+  const base = { id: 22, viewKey: 'summary', moduleKey: 'module', tableKey: 'sales', viewRevision: 'first', config: {} };
+  const draft = { search: 'first input' };
+  const later = { search: 'next input' };
+  const renamed = { ...base, viewRevision: 'rename' };
+  tab.remember(base, draft);
+  assert.equal(tab.size, 1);
+  assert.equal(other.read(base), undefined);
+  assert.equal(tab.read({ ...base, id: 23 }), undefined);
+  assert.equal(tab.read({ ...base, tableKey: 'replacement' }), undefined);
+  assert.equal(tab.read({ ...base, config: { analysisType: 'pivot' } }), undefined);
+  assert.equal(tab.initial(renamed).config.search, draft.search);
+  assert.equal(tab.read(renamed).origin.viewRevision, 'first', 'refresh must not advance the editing version');
+  tab.accepted(base, renamed);
+  tab.remember(renamed, later);
+  assert.equal(signals, 1, 'typing does not re-render the shell');
+  assert.equal(tab.read(renamed).origin.viewRevision, 'rename');
+  tab.accepted(base, undefined, later);
+  assert.equal(tab.size, 1, 'a late receipt from another revision cannot discard newer edits');
+  tab.accepted(renamed, { ...base, viewRevision: 'saved' }, draft);
+  assert.equal(tab.read(renamed).config.search, later.search);
+  tab.accepted(tab.read(renamed).origin, undefined, { ...later });
+  assert.equal(tab.size, 0, 'confirmed copy clears its own draft');
+  tab.remember(base, later);
+  tab.prune([{ ...base, id: 23 }]);
+  assert.equal(tab.size, 0);
+}
+{
+  const { workflowChecks } = loadModel('./studio/workflowChecks');
+  const card = (moduleKey, dashboardKey, chartType, viewKey, config = {}) => ({
+    moduleKey, dashboardKey, sourceKey: 'a', chartType, title: moduleKey, sort: 0,
+    config: { schemaVersion: 1, viewKey, aggregation: 'sum', measure: 'amount', ...config },
+  });
+  const detail = { tableKey: 'a', name: '明细', viewKey: 'detail', config: { columns: ['amount', 'old'] } };
+  const pivot = { tableKey: 'a', name: '透视', viewKey: 'pivot', config: { analysisType: 'pivot',
+    pivot: { rows: [{ field: 'category' }], values: [{ field: 'lost', aggregation: 'sum' }] } } };
+  const payload = { ...metadataPayload, config: { ...metadataPayload.config,
+    navigation: [{ tableKey: 'a', name: '来源', type: 'table' }],
+    relationships: [{ relationKey: 'draft', name: '草稿', enabled: true }, { relationKey: 'off', enabled: false }],
+    dashboards: [{ key: 'one', name: '甲' }, { key: 'two', name: '乙' }, { key: 'default', name: '空' }],
+    tableViews: [pivot, detail], dashboardModules: [
+      card('summary', 'one', 'metric', 'detail'),
+      card('detail1', 'one', 'table', 'detail'), card('detail2', 'two', 'table', 'detail'),
+      card('invalid', 'one', 'metric', '', { measure: 'lost' }),
+      card('matrix', 'two', 'pivot', 'pivot'),
+    ],
+  } };
+  const { dashboardExportSource } = loadModel('./pivotViewSource');
+  const widget = { type: 'pivot', dataMode: 'view', viewKey: 'pivot', tableKey: 'a' };
+  const source = () => dashboardExportSource(payload, widget);
+  assert.equal(source().exportTableKey, undefined, 'broken pivot must not export unvalidated table detail');
+  assert.match(source().exportUnavailableReason, /lost/);
+  assert.equal(dashboardExportSource(payload, { ...widget, viewKey: 'detail' }).exportTableKey, undefined);
+  const before = JSON.stringify(payload);
+  const items = workflowChecks(payload);
+  assert.deepEqual(items.map(v => v.group), ['视图', '视图', '组件', '关系']);
+  assert.equal(items[0].key, 'detail', 'most affected view first');
+  assert.deepEqual(items[0].affected.map(a => [a.board, a.widget]), [['one', 'detail1'], ['two', 'detail2']]);
+  assert.equal(items[1].affected[0].widget, 'matrix');
+  assert.equal(items[2].widget, 'invalid');
+  assert.equal(items[3].key, 'draft');
+  assert.equal(JSON.stringify(payload), before, 'workflow inspection cannot mutate saved configurations');
+  detail.config.columns.pop();
+  pivot.config.pivot.values[0].field = 'amount';
+  assert.deepEqual(workflowChecks(payload).map(v => v.group), ['组件', '关系']);
+  assert.equal(source().exportTableKey, 'a');
+  pivot.config.searchColumns = ['gone'];
+  assert.equal(source().exportTableKey, undefined);
+  assert.ok(workflowChecks(payload).some(c => c.key === 'pivot' && c.reason.includes('gone')));
 }
 const pivotDefault = createDefaultPivotConfig(metadataPayload, 'a');
 assert.deepEqual(pivotDefault.pivot, normalizePivotDefinition({ tableKey: 'a', config: {} }, metadataPayload));
@@ -639,8 +944,11 @@ let fallbackCalls = 0;
 const fallback = () => { fallbackCalls++; return true; };
 for (const [profile, semantic, label] of [
   [{ analysis: { label: '日期范围' } }, undefined, '日期范围'],
-  [undefined, { role: 'time' }, '时间字段'], [undefined, { role: 'identifier' }, '标识字段'],
-  [{ valueType: 'number' }, undefined, '数值字段'],
+  [{ analysis: { label: '标识字段', kind: 'identifier' } }, undefined, '编号字段'],
+  [{ analysisKind: 'time' }, undefined, '时间字段'],
+  [undefined, { role: 'time' }, '时间字段'], [undefined, { role: 'identifier' }, '编号字段'],
+  [undefined, { role: 'measure' }, '数值字段'], [undefined, { role: 'dimension' }, '分类字段'],
+  [undefined, { role: 'status' }, '分类字段'], [{ valueType: 'number' }, undefined, '数值字段'],
   [{ groupable: true }, undefined, '分类字段'], [{ groupable: false }, undefined, '文本字段'],
 ]) assert.equal(fieldProfileTypeLabel(profile, semantic, fallback), label);
 assert.equal(fallbackCalls, 0, 'known field types and cached profiles need no sample analysis');
@@ -678,7 +986,7 @@ for (const mode of ['measure', 'dimension', 'filter']) {
   assert.equal(sampleReads, 80 * 60 * 2, 'picker should scan numeric types and previews once each, never once per label');
 }
 const kinds = [
-  ['', [], '字段'], ['订单号', [], '标识'], ['日期', [], '时间'], ['missing', [], '文本'],
+  ['', [], '字段'], ['订单号', [], '编号'], ['日期', [], '时间'], ['missing', [], '文本'],
   ['附加', [{ name: '附加', valueType: 'boolean' }], '布尔'],
   ['附加', [{ name: '附加', valueType: 'date' }], '时间'],
   ['附加', [{ name: '附加', valueType: 'text' }], '文本'],
@@ -690,6 +998,30 @@ for (const [field, configs, expected] of kinds) {
   assert.equal(getFieldKindLabel(field, numericRows, numericFields, configs, new Set(numericColumns)), expected);
 }
 const app = read('frontend/src/App.tsx');
+{
+  // An empty sandbox can have saved views before its first dashboard. Run the
+  // actual entry points without setters so any attempt to create a draft fails.
+  const source = ts.createSourceFile('App.tsx', app, ts.ScriptTarget.Latest, true);
+  const component = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'App');
+  const handlers = component.body.statements.filter(node => ts.isFunctionDeclaration(node)
+    && ['canAddToDashboard', 'addViewToDashboard', 'addAnalysisWidget'].includes(node.name.text));
+  const code = ts.transpileModule(handlers.map(node => node.getText(source)).join('\n'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const actions = new Function('activeDashboardKey', 'loadedPayload', 'Toast',
+    code + '\nreturn {canAddToDashboard, addViewToDashboard, addAnalysisWidget};');
+  const warnings = [];
+  const toast = { warning: text => warnings.push(text) };
+  for (const [key, dashboards] of [['', []], ['removed', [{ key: 'other' }]]]) {
+    const entry = actions(key, { config: { dashboards } }, toast);
+    entry.addViewToDashboard({}, 'table', 2);
+    entry.addViewToDashboard({}, 'pivot', 2);
+    entry.addAnalysisWidget({});
+  }
+  assert.equal(warnings.length, 6);
+  assert.ok(warnings.every(text => text.includes('仪表盘')));
+  assert.equal(actions('active', { config: { dashboards: [{ key: 'active' }] } }, toast).canAddToDashboard(), true);
+}
 const assetPanel = read('frontend/src/AssetPanel.tsx');
 const assetOriginBadge = read('frontend/src/AssetOriginBadge.tsx');
 const appPanelBody = read('frontend/src/AppPanelBody.tsx');
@@ -718,7 +1050,14 @@ const pivotStyles = read('frontend/src/styles-pivot.css');
 const sourceWorkspace = read('frontend/src/SourceWorkspace.tsx');
 const sourceStyles = read('frontend/src/styles-data-workspaces.css');
 const workspaceStyles = read('frontend/src/styles-workspaces.css');
-const viewDialogs = read('frontend/src/ViewSourceDialogs.tsx');
+const viewDialogs = read('frontend/src/ViewFormDialog.tsx');
+const { reviewPresets } = loadModel('./viewReviewPresets');
+assert.deepEqual(reviewPresets(['订单号', '备注']), []);
+assert.deepEqual(reviewPresets(['订单状态', '退款金额', '结算金额']), []);
+assert.deepEqual(reviewPresets(['订单号', '商品名称', '结算时间', '结算金额', '备注']), [
+  { name: '订单核对', columns: ['订单号', '商品名称'] },
+  { name: '结算核对', columns: ['结算时间', '订单号', '结算金额'] },
+]);
 const dashboardCard = read('frontend/src/DashboardWidgetCard.tsx');
 const dashboardPivotCard = read('frontend/src/DashboardPivotWidgetCard.tsx');
 
@@ -731,7 +1070,8 @@ const checks = [
   ['Plain and pivot view workspaces use the same filter editor with their original preferred fields',
     viewWorkspace.includes('<ViewDraftFilterEditor') && viewWorkspace.includes("getDefaultField={() => inferDimensionColumns(columns)[0] ?? columns[0] ?? ''}")
       && pivotWorkspace.includes('<ViewDraftFilterEditor') && pivotWorkspace.includes("getDefaultField={() => dimensionFields[0] ?? allFields[0] ?? ''}")],
-  ['App uses shared view column parsing', app.includes("import { getViewColumns } from './viewModel';")],
+  ['ViewWorkspace uses shared column parsing before supplying the dashboard projection', viewWorkspace.includes('getViewColumns(initial, columns, true)') && app.includes('onAddToDashboard={addViewToDashboard}')],
+  ['Dashboard accepts the verified detail projection including relationship columns', viewWorkspace.includes("onAddToDashboard(view, 'table', visibleColumns.length)") && app.includes('Math.min(20, columnCount)')],
   ['App panel composes the extracted dashboard filter panel', appPanelBody.includes('<LazyDashboardFilterPanel')],
   ['Dashboard filter panel uses shared filter field controls', dashboardFilterPanel.includes('<DashboardFilterRuleEditor') && dashboardFilterRuleEditor.includes("import { FilterFieldPicker } from './FieldPicker';") && dashboardFilterRuleEditor.includes("import { FilterValueEditor } from './FilterValueEditor';")],
   ['Source preview and export use bounded server-side table queries', dashboardFilterPanel.includes('useTableQueryResult') && dashboardFilterPanel.includes('exportDetailCsv(exportRequest, payload,') && detailExport.includes('TABLE_QUERY_EXPORT_LIMIT') && dashboardFilterPanel.includes('只用于本次预览与导出')],
@@ -762,12 +1102,12 @@ const checks = [
   ['Compact desktop uses an overlay inspector', viewStyles.includes('@container bi-viewport (max-width: 1279px)') && viewStyles.includes('.view-workbench.config-open .view-config-panel') && viewStyles.includes('position: absolute;')],
   ['View preview toolbar overrides legacy narrow flex growth', viewStyles.includes('flex-direction: row;') && viewStyles.includes('.view-workspace .view-preview-toolbar > .view-preview-title { min-width: 0; display: flex; flex: 0 1 auto;')],
   ['Mobile preview actions keep content height', viewStyles.includes('.view-workspace .table-preview-actions { width: 100%; flex: 0 0 auto; justify-content: stretch; }')],
-  ['Pivot queries stay server-side and use bounded aggregate requests', pivotQueryHook.includes('useTableQueryResult(payload, requests.main)') && pivotModel.includes("mode: 'aggregate'") && pivotModel.includes('PIVOT_QUERY_LIMIT = 1000')],
+  ['Pivot queries stay server-side and use bounded aggregate requests', pivotQueryHook.includes('useTableQueryResult(payload, requests.main, revision)') && pivotModel.includes("mode: 'aggregate'") && pivotModel.includes('PIVOT_QUERY_LIMIT = 1000')],
   ['Pivot totals use independent server queries', pivotModel.includes('rowTotals: hasColumns ? buildPivotAggregateRequest') && pivotModel.includes('columnTotals: hasColumns && definition.showColumnTotals') && pivotModel.includes('grandTotal: needsGrandTotal')],
   ['Pivot matrix supports multiple values and cell drilldown', pivotTable.includes('definition.values.map') && pivotWorkspace.includes('buildPivotCellFilters') && pivotWorkspace.includes('<DashboardDrilldownPanel')],
   ['Pivot view creation is available from both view and source flows', viewDialogs.includes('analysisType') && viewDialogs.includes('透视视图') && sourceWorkspace.includes('新建透视视图') && sourceViewActions.includes('createDefaultPivotConfig')],
   ['New view creation explicitly selects and validates its primary data source', viewDialogs.includes("import Select from '@douyinfe/semi-ui/lib/es/select';") && viewDialogs.includes('sourceModules: NavigationModule[];') && viewDialogs.includes("'analysisType' | 'module'") && viewDialogs.includes('<span>主数据源</span>') && viewDialogs.includes('aria-label="主数据源"') && viewDialogs.includes('placeholder="请选择主数据源"') && viewDialogs.includes('zIndex={1301}') && viewDialogs.includes('onSelect={(_value, option) => {') && viewDialogs.includes('String(option.value)') && !viewDialogs.includes('                filter') && app.includes('sourceModules: tableModules') && sourceViewActions.includes("Toast.warning('请选择有效的主数据源')")],
-  ['Saved pivot views render as dedicated dashboard widgets', app.includes("const widgetType: DashboardWidget['type'] = isPivot ? 'pivot' : 'table'") && dashboardCard.includes("widget.type === 'pivot'") && dashboardPivotCard.includes('<PivotTable')],
+  ['Saved pivot views render as dedicated dashboard widgets', pivotWorkspace.includes("onAddToDashboard(view, 'pivot', allFields.length)") && app.includes("createDashboardWidget(widgetType, {") && dashboardCard.includes("widget.type === 'pivot'") && dashboardPivotCard.includes('<PivotTable')],
   ['Pivot styles provide internal matrix scrolling and sticky headers', main.includes("import './styles-pivot.css';") && pivotStyles.includes('.pivot-table-scroll') && pivotStyles.includes('overflow: auto;') && pivotStyles.includes('position: sticky;')],
 ];
 

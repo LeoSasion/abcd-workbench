@@ -39,8 +39,8 @@ function statusFromError(error: unknown): OperationStatus {
   return 'failed';
 }
 
-export function useOperationRequest(kind: string) {
-  const latest = useLatestRequest();
+export function useOperationRequest(kind: string, { localCancelOnly = false } = {}) {
+  const latest = useLatestRequest(localCancelOnly);
   const [activeLease, setActiveLease] = useState<LatestRequestLease | null>(null);
   const startedAt = useRef(0);
   const [state, setState] = useState<OperationRequestState>(INITIAL_STATE);
@@ -144,7 +144,7 @@ export function useOperationRequest(kind: string) {
     setState((current) => ({ ...current, status: 'canceling', error: '' }));
     let receipt: OperationReceipt | null;
     try {
-      receipt = lease.operationKey && lease.userWorkspaceKey && lease.workspaceKey
+      receipt = !localCancelOnly && lease.operationKey && lease.userWorkspaceKey && lease.workspaceKey
         ? await cancelOperationAndWait(lease.operationKey, {
           userWorkspaceKey: lease.userWorkspaceKey,
           workspaceKey: lease.workspaceKey,
@@ -182,7 +182,7 @@ export function useOperationRequest(kind: string) {
     }
     if (ended) lease.controller.abort();
     return receipt;
-  }, [activeLease, latest.finish, latest.isCurrent]);
+  }, [activeLease, latest.finish, latest.isCurrent, localCancelOnly]);
 
   const reset = useCallback(() => {
     abandon();

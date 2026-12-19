@@ -120,7 +120,7 @@ const body = {
   removeAttribute(key) { delete this.attributes[key]; },
 };
 const document = { documentElement: root, body };
-const window = { localStorage: { getItem: () => null } };
+const window = { history: { state: null }, localStorage: { getItem: () => null } };
 const script = renderInitialTheme(template).match(/<script id="bi-scoped-theme-bootstrap">([\s\S]*?)<\/script>/);
 assert(script, 'The packaged index must install its first-paint mapper.');
 runInNewContext(script[1], { document, window });

@@ -70,7 +70,7 @@ export function FieldPicker({
       return [
         { title: '附加数值字段', note: '由源字段逐行计算并加入明细，不属于导入文件字段', fields: calculatedMeasureFields },
         { title: '推荐指标', note: '金额、数量、利润等适合聚合', fields: measureColumns },
-        { title: '标识字段', note: '通常只适合计数，不建议求和', fields: identifierFields },
+        { title: '编号字段', note: '通常只适合计数，不建议求和', fields: identifierFields },
       ];
     }
     if (mode === 'filter') {
@@ -79,7 +79,7 @@ export function FieldPicker({
         { title: '日期 / 时间', note: '适合按起止范围筛选', fields: dateFields },
         { title: '数值字段', note: '适合按金额、数量、比例区间筛选', fields: numericColumns.filter((column) => !identifierSet.has(column)) },
         { title: '常用文本', note: '适合包含、等于、属于多个值', fields: textFields.filter((column) => !dateFields.includes(column)) },
-        { title: '标识字段', note: '适合筛选业务编号、对象编码或人员ID', fields: identifierFields },
+        { title: '编号字段', note: '适合筛选业务编号、对象编码或人员ID', fields: identifierFields },
       ];
     }
     return [
@@ -87,7 +87,7 @@ export function FieldPicker({
       { title: '日期 / 时间', note: '适合趋势、范围筛选和时间切片', fields: dateFields },
       { title: '推荐维度', note: '适合状态、类型、对象等分类字段', fields: dimensionColumns.filter((column) => !dateFields.includes(column)) },
       { title: '文本字段', note: '适合切片、明细筛选和构成分析', fields: textFields.filter((column) => !dimensionSet.has(column) && !dateFields.includes(column)) },
-      { title: '标识字段', note: '适合关联或计数，谨慎作为图表维度', fields: identifierFields },
+      { title: '编号字段', note: '适合关联或计数，谨慎作为图表维度', fields: identifierFields },
       { title: '数值字段', note: '也可作为区间筛选字段', fields: numericColumns.filter((column) => !identifierSet.has(column)) },
     ];
   }, [allCalculatedFieldNames, calculatedDimensionFields, calculatedMeasureFields, dimensionColumns, measureColumns, mode, nonCalculatedColumns, numericColumns, numericSet]);

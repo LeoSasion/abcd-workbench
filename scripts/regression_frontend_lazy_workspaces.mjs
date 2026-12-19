@@ -20,6 +20,7 @@ const navigationText = fs.readFileSync(navigationPath, 'utf8');
 const workspaceSwitcherText = fs.readFileSync(workspaceSwitcherPath, 'utf8');
 
 const workspaces = [
+  { module: 'WorkflowWorkspace', component: 'LazyWorkflowWorkspace', label: '工作流' },
   { module: 'SourceWorkspace', component: 'LazySourceWorkspace', label: '数据源' },
   { module: 'ViewWorkspace', component: 'LazyViewWorkspace', label: '视图' },
   { module: 'RelationshipWorkspace', component: 'LazyRelationshipWorkspace', label: '关联' },
@@ -118,6 +119,10 @@ async function assertConnectorImportTab() {
     '@douyinfe/semi-ui/lib/es/toast': {},
     '@douyinfe/semi-icons': {},
     './dashboardModel': {},
+    './metadataImpact': { getSourceAssets: () => null },
+    './ImportUpdateChoices': {},
+    './ImportReservation': {},
+    './InterfaceMode': { useStudio: () => false },
     './importJobModel': {},
     './importOptions': compile('importOptions.ts'),
     './OperationFeedback': {},

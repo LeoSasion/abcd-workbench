@@ -1,9 +1,9 @@
 import { isWorkspaceTableModule } from './workspaceNavigation';
-import type { DashboardDataPayload, DashboardFilterRule, DashboardWidget, DashboardWidgetLayout, DashboardWidgetRelationshipQuery, DataRelationshipConfig, DataRelationshipQueryResult, NavigationModule, TableQueryTimeGrain } from './types';
+import type { DashboardDataPayload, DashboardFilterRule, DashboardWidget, DashboardWidgetLayout, DashboardWidgetRelationshipQuery, DataRelationshipConfig, DataRelationshipQueryField, DataRelationshipQueryResult, NavigationModule, TableQueryTimeGrain } from './types';
 import { capabilityBoolean, capabilityDefault, capabilityNumber, getChartCapability } from './chartCapabilities';
 import { appendDashboardLayoutItems } from './dashboardLayout';
 import { normalizeFilterOperator } from './filterOperators';
-import { getMetricColumns } from './tableFieldModel';
+import { getDetailColumns, getMetricColumns } from './tableFieldModel';
 const WIDGET_TYPE_MAP: Record<string, DashboardWidget['type']> = {
   metric: 'metric',
   bar: 'bar',
@@ -48,9 +48,11 @@ export type DashboardWidgetSourceSummary = {
   label: string;
   tableKeys: string[];
   exportTableKey?: string;
+  metricKey?: string;
   exportName?: string;
   exportActionLabel: string;
   exportUnavailableReason?: string;
+  repairViewKey?: string;
 };
 export function getEffectiveWidgetSortBy(
   widget: Pick<DashboardWidget, 'type' | 'rankingMode' | 'sortBy'>,
@@ -177,7 +179,7 @@ export function calculateMetricValue(rows: Array<Record<string, unknown>>, widge
   const value = rows.reduce((total, row) => { count++; return combine(total, toNumber(row[measure])); }, combine());
   return count ? aggregation === 'avg' ? value / count : value : 0;
 }
-export function getAggregationLabel(value: DashboardWidget['aggregation'] | undefined): string {
+export function getAggregationLabel(value: DashboardWidget['aggregation'] | DashboardWidgetRelationshipQuery['aggregation']): string {
   return RELATIONSHIP_AGGREGATION_LABELS[value ?? ''] ?? '汇总';
 }
 export function formatPlainNumber(value: number, decimalPlaces: number): string {
@@ -185,7 +187,7 @@ export function formatPlainNumber(value: number, decimalPlaces: number): string 
 }
 export function formatWidgetValue(value: number, widget: DashboardWidget): string {
   const aggregation = widget.aggregation ?? (widget.measure ? 'sum' : 'count');
-  const isCount = aggregation === 'count' || aggregation === 'count-distinct';
+  const isCount = !widget.metricKey && !widget.metricFormulaText?.trim() && (aggregation === 'count' || aggregation === 'count-distinct');
   const decimalPlaces = isCount
     ? 0
     : clampInteger(widget.decimalPlaces, 2, 0, 4);
@@ -269,7 +271,7 @@ export function inferDimensionColumns(columns: string[]): string[] {
 }
 export function isDateLikeColumn(column: string): boolean {
   const normalized = column.trim().toLowerCase();
-  return ['日期', '时间', '月份', 'date', 'time', 'created', 'updated'].some((keyword) => normalized.includes(keyword));
+  return ['日期', '时间', '月份', 'date', 'time', 'created', 'updated', 'modified'].some((keyword) => normalized.includes(keyword));
 }
 function formatDateGroupValue(value: unknown, timeGrain?: TableQueryTimeGrain): string {
   const text = String(value ?? '').trim();
@@ -288,7 +290,7 @@ export function aggregateRows(
   dimension: string,
   measure: string | undefined,
   aggregation: DashboardWidget['aggregation'] = 'sum',
-  options: { sortBy?: DashboardWidget['sortBy']; sortDirection?: DashboardWidget['sortDirection']; topN?: number; timeGrain?: TableQueryTimeGrain } = {},
+  options: { sortBy?: DashboardWidget['sortBy']; sortDirection?: DashboardWidget['sortDirection']; topN?: number; timeGrain?: TableQueryTimeGrain; blank?: string } = {},
 ): Array<{ name: string; value: number }> {
   const groups = new Map<string, { count: number; distinct?: Set<unknown>; value: number }>();
   const combine = numericReducer(aggregation);
@@ -296,7 +298,7 @@ export function aggregateRows(
   for (const row of rows) {
     const rawName = row[dimension];
     const groupedName = options.timeGrain ? formatDateGroupValue(rawName, options.timeGrain) : String(rawName ?? '');
-    const name = rawName === null || rawName === undefined || rawName === '' || !groupedName ? '未填写' : groupedName;
+    const name = groupedName.trim() ? groupedName : options.blank ?? '未填写';
     const current = groups.get(name) ?? { count: 0, value: initial, distinct: aggregation === 'count-distinct' ? new Set<unknown>() : undefined };
     current.count += 1;
     if (aggregation === 'count') current.value = current.count;
@@ -467,11 +469,14 @@ function restoreFilterRules(value: unknown, columns: string[] = []): DashboardFi
     .filter((filter): filter is Record<string, unknown> => Boolean(filter) && typeof filter === 'object')
     .map((filter) => {
       const field = asString(filter.field);
+      const operator = normalizeFilterOperator(filter.operator, 'contains');
       return {
         id: asString(filter.id) || `filter-${Date.now()}-${Math.random().toString(16).slice(2)}`,
         field,
-        operator: normalizeFilterOperator(filter.operator, 'contains'),
-        value: asString(filter.value),
+        operator,
+        value: Array.isArray(filter.value) ? JSON.stringify(filter.value) : String(filter.value ?? ''),
+        rollingDays: operator === 'between' && (filter.rollingDays === 1 || filter.rollingDays === 7 || filter.rollingDays === 30)
+          ? filter.rollingDays as 1 | 7 | 30 : undefined,
         enabled: filter.enabled !== false,
         sourceTableKey: asString(filter.sourceTableKey) || undefined,
         sourceWidgetId: asString(filter.sourceWidgetId) || undefined,
@@ -486,9 +491,7 @@ function restoreFilterRules(value: unknown, columns: string[] = []): DashboardFi
 }
 
 function dashboardTableHasFilterField(payload: DashboardDataPayload, tableKey: string, field: string): boolean {
-  if ((payload.tableColumns[tableKey] ?? []).includes(field)) return true;
-  if ((payload.calculatedFields?.[tableKey] ?? []).includes(field)) return true;
-  return (payload.config.calculatedFields ?? []).some((item) => item.tableKey === tableKey && item.name === field);
+  return getMetricColumns(payload, tableKey).includes(field);
 }
 
 function widgetFilterTableKeys(payload: DashboardDataPayload, widget: DashboardWidget): string[] {
@@ -499,7 +502,7 @@ function widgetFilterTableKeys(payload: DashboardDataPayload, widget: DashboardW
   const viewTableKey = widget.viewKey
     ? payload.config.tableViews.find((view) => view.viewKey === widget.viewKey)?.tableKey
     : '';
-  const tableKey = viewTableKey || widget.tableKey || '';
+  const tableKey = widget.tableKey || viewTableKey || '';
   return tableKey ? [tableKey] : [];
 }
 
@@ -555,23 +558,14 @@ export function getDefaultLayoutForType(type: DashboardWidget['type'], widgetId:
   if (type === 'text') return { i: widgetId, x: (index * 4) % 12, y: fallbackY, w: 4, h: 4, minW: 3, minH: 3 };
   return { i: widgetId, x: (index * 6) % 12, y: fallbackY, w: 6, h: 7, minW: 4, minH: 5 };
 }
-export function restoreDashboardState(payload: DashboardDataPayload, dashboardKey = ''): {
+export function restoreDashboardState(payload: DashboardDataPayload, dashboardKey = '', includeStarters = true): {
   widgets: DashboardWidget[];
   layout: DashboardWidgetLayout[];
   filters: DashboardFilterRule[];
   canvasWidthMode: 'stretch' | 'center';
 } {
-  const tableModules = payload.config.navigation.filter(isWorkspaceTableModule);
-  const fallbackTable = tableModules[0];
   const dashboardPage = payload.config.dashboards?.find((item) => item.key === dashboardKey);
-  const dashboardState = dashboardPage
-    ? {
-        schemaVersion: 1,
-        name: dashboardPage.name,
-        sort: dashboardPage.sort,
-        filters: dashboardPage.filters,
-      }
-    : payload.config.dashboardState ?? {};
+  const dashboardState = dashboardPage ?? payload.config.dashboardState ?? {};
   const restoredFilters = restoreFilterRules(dashboardState.filters);
   const canvasWidthMode = asString(dashboardState.canvasWidthMode) === 'center' ? 'center' : 'stretch';
   const savedModules = payload.config.dashboardModules
@@ -579,7 +573,7 @@ export function restoreDashboardState(payload: DashboardDataPayload, dashboardKe
     .filter((module) => Number(module.config?.schemaVersion) === 1)
     .sort((left, right) => left.sort - right.sort);
   if (!savedModules.length) {
-    if (!dashboardPage || dashboardKey !== 'default') {
+    if (!includeStarters || !dashboardPage || dashboardKey !== 'default') {
       return {
         widgets: [],
         layout: [],
@@ -608,11 +602,12 @@ export function restoreDashboardState(payload: DashboardDataPayload, dashboardKe
     const config = module.config ?? {};
     const configuredViewKey = asString(config.viewKey);
     const savedView = configuredViewKey
-      ? payload.config.tableViews.find((view) => view.viewKey === configuredViewKey)
+      ? payload.config.tableViews.find((view) => view.viewKey === configuredViewKey && (!module.sourceKey || view.tableKey === module.sourceKey))
       : undefined;
     const isTextWidget = type === 'text';
-    const tableKey = isTextWidget ? undefined : savedView?.tableKey
-      ?? (module.sourceKey && payload.tableColumns[module.sourceKey] ? module.sourceKey : fallbackTable?.tableKey);
+    const metricKey = isTextWidget || asString(config.metricFormulaText).trim() ? undefined : asString(config.metricKey).trim() || undefined;
+    // Keep broken bindings visible. Rebinding a missing source to the first table changes the result.
+    const tableKey = isTextWidget ? undefined : module.sourceKey || savedView?.tableKey;
     const rows = tableKey ? payload.tableData[tableKey] ?? [] : [];
     const columns = tableKey ? payload.tableColumns[tableKey] ?? [] : [];
     const numericColumns = inferMeasureColumns(rows, columns);
@@ -620,21 +615,14 @@ export function restoreDashboardState(payload: DashboardDataPayload, dashboardKe
     const configuredAggregation = type === 'histogram'
       ? 'count'
       : (asString(config.aggregation) as DashboardWidget['aggregation']) || (numericColumns[0] ? 'sum' : 'count');
-    const configuredMeasure = asString(config.measure) || (configuredAggregation === 'count' ? '' : numericColumns[0]);
-    const shouldReplaceIdentifierMeasure = Boolean(
-      configuredMeasure
-      && isIdentifierColumn(configuredMeasure)
-      && configuredAggregation !== 'count'
-      && configuredAggregation !== 'count-distinct'
-      && numericColumns[0],
-    );
-    const measure = shouldReplaceIdentifierMeasure ? numericColumns[0] : configuredMeasure;
+    // Identifier heuristics guide recommendations. A saved measure is an explicit choice.
+    const measure = asString(config.measure) || (configuredAggregation === 'count' ? '' : numericColumns[0]);
     const dimension = isTextWidget || type === 'metric' || type === 'histogram'
       ? undefined
       : asString(config.dimension) || asString(config.groupBy) || dimensionColumns[0] || columns[0];
     const configuredSecondaryDimension = asString(config.secondaryDimension);
     const secondaryDimension = ['stacked-bar', 'heatmap', 'treemap'].includes(type)
-      ? configuredSecondaryDimension && configuredSecondaryDimension !== dimension && columns.includes(configuredSecondaryDimension)
+      ? configuredSecondaryDimension && configuredSecondaryDimension !== dimension
         ? configuredSecondaryDimension
         : type === 'treemap'
           ? undefined
@@ -642,7 +630,7 @@ export function restoreDashboardState(payload: DashboardDataPayload, dashboardKe
       : undefined;
     const configuredSecondaryMeasure = asString(config.secondaryMeasure);
     const secondaryMeasure = type === 'scatter'
-      ? configuredSecondaryMeasure && configuredSecondaryMeasure !== measure && numericColumns.includes(configuredSecondaryMeasure)
+      ? configuredSecondaryMeasure && configuredSecondaryMeasure !== measure
         ? configuredSecondaryMeasure
         : numericColumns.find((field) => field !== measure)
       : undefined;
@@ -652,9 +640,7 @@ export function restoreDashboardState(payload: DashboardDataPayload, dashboardKe
     const relationship = !isTextWidget && config.relationship && typeof config.relationship === 'object'
       ? config.relationship as DashboardWidget['relationship']
       : undefined;
-    let title = shouldReplaceIdentifierMeasure && module.title.includes(configuredMeasure)
-      ? module.title.replace(configuredMeasure, measure)
-      : module.title;
+    let title = module.title;
     if (dataMode === 'relationship' && isMachineRelationshipTitle(title)) {
       title = buildRelationshipWidgetTitle(payload, relationship, title);
     }
@@ -665,7 +651,7 @@ export function restoreDashboardState(payload: DashboardDataPayload, dashboardKe
       subtitle: asString(config.subtitle) || (isTextWidget ? '经营分析说明' : savedView?.name || findTableModule(payload, tableKey)?.name),
       textContent: asString(config.textContent),
       tableKey,
-      viewKey: isTextWidget ? undefined : savedView?.viewKey,
+      viewKey: isTextWidget ? undefined : configuredViewKey || undefined,
       dataMode,
       relationship,
       dimension,
@@ -681,6 +667,8 @@ export function restoreDashboardState(payload: DashboardDataPayload, dashboardKe
       histogramBins: type === 'histogram'
         ? Math.max(2, Math.min(capabilityNumber(capability, 'maxBins', 50), asNumber(config.histogramBins, capabilityDefault(capability, 'bins', 12))))
         : undefined,
+      metricKey,
+      metricName: metricKey ? asString(config.metricName) : undefined,
       metricFormulaText: isTextWidget ? undefined : asString(config.metricFormulaText),
       metricFormulaName: isTextWidget ? undefined : asString(config.metricFormulaName),
       metricFormulaDraftPrompt: isTextWidget ? undefined : asString(config.metricFormulaDraftPrompt),
@@ -696,9 +684,8 @@ export function restoreDashboardState(payload: DashboardDataPayload, dashboardKe
         : capabilityDefault(capability, 'display', 'list'),
       slicerMultiSelect: asBoolean(config.slicerMultiSelect, false),
       slicerSearchable: asBoolean(config.slicerSearchable, true),
-      filters: isTextWidget ? [] : restoreFilterRules(
-        config.filters, dataMode === 'relationship' || !columns.length ? columns : getMetricColumns(payload, tableKey, columns),
-      ),
+      // Preserve saved conditions for validation and repair, including calculated fields.
+      filters: isTextWidget ? [] : restoreFilterRules(config.filters, dataMode === 'relationship' ? columns : []),
       showLegend: asBoolean(config.showLegend, capabilityDefault(capability, 'showLegend', true)),
       showAxis: asBoolean(config.showAxis, capabilityDefault(capability, 'showAxis', true)),
       showDataLabel: asBoolean(config.showDataLabel, false),
@@ -750,6 +737,33 @@ export function relationshipTableName(payload: DashboardDataPayload, relationshi
 export function relationshipFieldLabel(payload: DashboardDataPayload, relationship: DashboardWidgetRelationshipQuery, side: 'left' | 'right', field: string): string {
   return field ? `${relationshipTableName(payload, relationship, side)}.${field}` : relationshipTableName(payload, relationship, side);
 }
+function missingFilterFields(filters: unknown, columns: string[], includeDisabled = false): string[] {
+  const missing = new Set<string>();
+  if (Array.isArray(filters)) {
+    for (const item of filters) {
+      const field = asString(item?.field).trim();
+      if (field && (includeDisabled || item.enabled !== false) && !columns.includes(field)) missing.add(field);
+    }
+  } else if (filters && typeof filters === 'object') {
+    // Older saved views also store filters as a map from column to condition.
+    for (const [field, rule] of Object.entries(filters)) {
+      const active = rule && typeof rule === 'object' ? rule.enabled !== false : Boolean(String(rule ?? '').trim());
+      if (active && !columns.includes(field)) missing.add(field);
+    }
+  }
+  return [...missing];
+}
+
+export function getWidgetFilterEditor(widget: DashboardWidget | undefined, columns: string[], choices: string[]) {
+  // Retain broken filters in the inspector without turning their fields into valid choices.
+  const filters = widget?.filters ?? [];
+  return {
+    filters,
+    missing: missingFilterFields(filters, columns, true),
+    editable: Boolean(widget && widget.type !== 'text' && widget.dataMode !== 'relationship' && (choices.length || filters.length)),
+  };
+}
+
 export function getDashboardWidgetSourceSummary(payload: DashboardDataPayload, widget?: DashboardWidget): DashboardWidgetSourceSummary {
   if (!widget) return { kind: 'none', label: '未选择组件', tableKeys: [], exportActionLabel: '请选择数据组件后导出', exportUnavailableReason: '请先选择一个数据组件' };
   if (widget.type === 'text') return { kind: 'text', label: '不读取数据源', tableKeys: [], exportActionLabel: '文本组件没有数据可导出', exportUnavailableReason: '请改选读取数据的组件' };
@@ -772,14 +786,56 @@ export function getDashboardWidgetSourceSummary(payload: DashboardDataPayload, w
   const tableExists = Boolean(tableKey && payload.tableColumns[tableKey]);
   const tableName = dashboardTableName(payload, tableKey);
   if (!tableExists) return { kind: 'invalid', label: tableKey ? `已失效数据源“${tableName}”` : '未绑定数据源', tableKeys: tableKey ? [tableKey] : [], exportActionLabel: '当前数据源无法导出', exportUnavailableReason: '请先为组件替换有效数据源' };
+  const metricKey = widget.metricFormulaText?.trim() || ['slicer', 'scatter', 'histogram', 'pivot'].includes(widget.type)
+    ? undefined : widget.metricKey;
+  if (metricKey && !payload.config.metricDefinitions?.some((metric) => metric.metricKey === metricKey && metric.tableKey === tableKey && metric.enabled !== false)) {
+    return { kind: 'invalid', label: '已保存指标不可用', tableKeys: [tableKey], exportActionLabel: '当前指标无法导出', exportUnavailableReason: '请重新选择属于当前数据源的可用指标' };
+  }
+  const detail = widget.type === 'table' && widget.viewKey;
+  const columns = detail ? getDetailColumns(payload, tableKey) : getMetricColumns(payload, tableKey);
+  const invalidField = (label: string, field: string, guidance: string, repairViewKey?: string): DashboardWidgetSourceSummary => ({
+    kind: 'invalid', label: `${label}“${field}”已失效`, tableKeys: [tableKey],
+    exportActionLabel: '字段失效，无法导出', exportUnavailableReason: guidance, repairViewKey,
+  });
+  const [missingFilter] = missingFilterFields(widget.filters, columns);
+  if (missingFilter) return invalidField('组件筛选字段', missingFilter, '请在属性中替换、停用或删除此筛选条件');
+  if (widget.dimension && !['table', 'metric', 'histogram', 'pivot'].includes(widget.type) && !columns.includes(widget.dimension)) {
+    return invalidField('维度', widget.dimension, '请在属性中重新选择维度');
+  }
+  if (widget.measure && !['table', 'slicer', 'pivot'].includes(widget.type) && !metricKey && !widget.metricFormulaText?.trim()
+    && (widget.aggregation !== 'count' || widget.type === 'histogram') && !columns.includes(widget.measure)) {
+    return invalidField('指标字段', widget.measure, '请在属性中重新选择指标字段');
+  }
+  if (['stacked-bar', 'heatmap', 'treemap'].includes(widget.type) && widget.secondaryDimension && !columns.includes(widget.secondaryDimension)) {
+    return invalidField('第二维度', widget.secondaryDimension, '请在属性中重新选择第二维度');
+  }
+  if (widget.type === 'scatter' && widget.secondaryMeasure && !columns.includes(widget.secondaryMeasure)) {
+    return invalidField('散点图 Y 轴指标', widget.secondaryMeasure, '请在属性中重新选择 Y 轴指标');
+  }
   if (widget.viewKey) {
     const view = payload.config.tableViews.find((item) => item.viewKey === widget.viewKey && item.tableKey === tableKey);
     if (!view) return { kind: 'invalid', label: `已失效视图“${widget.viewKey}” · 源表“${tableName}”`, tableKeys: [tableKey], exportActionLabel: '当前视图无法导出', exportUnavailableReason: '请先为组件替换有效视图' };
-    return { kind: 'view', label: `视图“${view.name}” · 源表“${tableName}”`, tableKeys: [tableKey], exportTableKey: tableKey, exportName: view.name, exportActionLabel: `导出“${view.name}”筛选明细` };
+    const search = view.config?.searchColumns;
+    const missingScope = Array.isArray(search) && search.find(field => !columns.includes(field));
+    if (missingScope) return invalidField('视图搜索字段', missingScope, '请在原视图中核对搜索范围', view.viewKey);
+    if (detail) {
+      const display = view.config?.columns;
+      const missing = Array.isArray(display) && display.find(field => !columns.includes(field));
+      if (missing) return invalidField('明细显示字段', missing, '请检查来源关系或在原视图中重新选择字段', view.viewKey);
+      const sort = view.config?.sort as { field?: string; key?: string } | undefined;
+      const field = sort?.field || sort?.key;
+      if (field && !columns.includes(field)) return invalidField('明细排序字段', field, '请在原视图中重新选择排序字段', view.viewKey);
+    }
+    const [missingViewFilter] = missingFilterFields(view.config?.filters, columns);
+    if (missingViewFilter && !detail && payload.detailFieldSources?.[tableKey]?.[missingViewFilter]) {
+      return invalidField('汇总筛选字段', missingViewFilter, '此补入字段仅用于明细，请选择明细表或使用跨表组件');
+    }
+    if (missingViewFilter) return invalidField('视图筛选字段', missingViewFilter, `请修复视图“${view.name}”的筛选条件或替换数据源`, view.viewKey);
+    return { kind: 'view', metricKey, label: `视图“${view.name}” · 源表“${tableName}”`, tableKeys: [tableKey], exportTableKey: tableKey, exportName: view.name, exportActionLabel: `导出“${view.name}”筛选明细` };
   }
-  return { kind: 'table', label: `数据表“${tableName}”`, tableKeys: [tableKey], exportTableKey: tableKey, exportName: tableName, exportActionLabel: `导出“${tableName}”筛选明细` };
+  return { kind: 'table', metricKey, label: `数据表“${tableName}”`, tableKeys: [tableKey], exportTableKey: tableKey, exportName: tableName, exportActionLabel: `导出“${tableName}”筛选明细` };
 }
-function relationshipSourceColumns(payload: DashboardDataPayload, tableKey: string): string[] {
+export function relationshipSourceColumns(payload: DashboardDataPayload, tableKey: string): string[] {
   const ordinaryColumns = payload.tableColumns[tableKey];
   if (ordinaryColumns) return ordinaryColumns;
   return payload.config.referenceSources?.find((source) => source.tableKey === tableKey && source.exists)?.columns ?? [];
@@ -799,6 +855,31 @@ function relationshipDefinitionChanged(
     || JSON.stringify(relationship.relationFilters ?? []) !== JSON.stringify(savedRelationship.relationFilters ?? [])
     || JSON.stringify(relationship.preAggregation ?? null) !== JSON.stringify(savedRelationship.preAggregation ?? null);
 }
+export function relationSide({ tableColumns }: DashboardDataPayload, relation: Pick<DataRelationshipConfig, 'leftTableKey' | 'rightTableKey' | 'preAggregation'>,
+  { field, sourceTableKey, side }: Pick<DashboardFilterRule, 'field' | 'sourceTableKey' | 'side'>, link = false) {
+  const has = (key: string) => (!sourceTableKey || sourceTableKey === key) && tableColumns[key]?.includes(field);
+  if (side !== 'right' && has(relation.leftTableKey)) return 'left';
+  if (side === 'left' || !has(relation.rightTableKey)) return;
+  // 联动只发送原值，别名不能接收同名原列的筛选。
+  const pre = relation.preAggregation;
+  if (!pre?.enabled || pre.groupFields.includes(field)) return 'right';
+  const output = pre.measures.find(m => m.outputField === field);
+  if (output ? output.field === field && (!link || output.aggregation === 'none')
+    : !link && pre.measures.filter(m => m.field === field).length === 1) return 'right';
+}
+
+export function relationshipOutputs(pre: DataRelationshipConfig['preAggregation']) {
+  const measures = pre?.measures ?? [];
+  const outputs = measures.map(m => m.outputField);
+  const rightGroupFields = new Set([...(pre?.groupFields ?? []), ...outputs]);
+  const rightMeasureFields = new Set(outputs);
+  // 旧组件可用无歧义的原字段名指定指标，分组仍用输出名。
+  for (const {field} of measures) {
+    if (!rightGroupFields.has(field) && measures.filter(m => m.field === field).length === 1) rightMeasureFields.add(field);
+  }
+  return { rightGroupFields, rightMeasureFields };
+}
+
 export function getDashboardWidgetConfigurationIssue(
   payload: DashboardDataPayload,
   widget: DashboardWidget,
@@ -843,28 +924,21 @@ export function getDashboardWidgetConfigurationIssue(
   const aggregation = String(relationship.aggregation ?? '').trim();
   const groupedWidget = widget.type !== 'metric' && widget.type !== 'table';
   if (!RELATIONSHIP_AGGREGATIONS.has(aggregation)) problems.push('聚合方式未配置或已失效');
+  if (aggregation === 'match-rate' && relationship.joinType !== 'left') problems.push('匹配率只能使用左连接');
   if (groupedWidget && !relationship.groupFields?.length) problems.push('图表缺少分组字段');
   if ((!aggregation || RELATIONSHIP_MEASURE_AGGREGATIONS.has(aggregation)) && !relationship.measure?.field) {
     problems.push('指标字段未配置');
   }
 
-  const preAggregation = relationship.preAggregation?.enabled ? relationship.preAggregation : null;
-  const rightGroupFields = new Set(preAggregation?.groupFields ?? []);
-  const rightMeasureFields = new Set(
-    (preAggregation?.measures ?? []).flatMap((measure) => [measure.field, measure.outputField]),
-  );
-  const rightAnalysisFields = new Set([...rightGroupFields, ...rightMeasureFields]);
-  const validateAnalysisField = (
-    field: { side: 'left' | 'right'; field: string },
-    label: string,
-    rightAllowedFields = rightAnalysisFields,
-  ) => {
-    const columns = field.side === 'left' ? leftColumns : rightColumns;
-    if (!columns.has(field.field)) {
-      problems.push(`${label}“${field.field}”不存在`);
-    } else if (field.side === 'right' && preAggregation && !rightAllowedFields.has(field.field)) {
-      problems.push(`${label}“${field.field}”不在右表预聚合输出中`);
-    }
+  const pre = relationship.preAggregation?.enabled ? relationship.preAggregation : null;
+  const measures = pre?.measures ?? [];
+  for (const { field } of measures) {
+    if (!rightColumns.has(field)) problems.push(`右表预聚合字段“${field}”不存在`);
+  }
+  const { rightGroupFields, rightMeasureFields } = relationshipOutputs(pre);
+  const validateAnalysisField = ({side, field}: DataRelationshipQueryField, label: string, allowed = rightGroupFields) => {
+    const columns = side === 'left' ? leftColumns : pre ? allowed : rightColumns;
+    if (!columns.has(field)) problems.push(`${label}“${field}”${side === 'right' && pre ? '不在右表预聚合输出中' : '不存在'}`);
   };
   relationship.groupFields?.forEach((field) => validateAnalysisField(field, '分组字段'));
   if (relationship.measure?.field) validateAnalysisField(relationship.measure, '指标字段', rightMeasureFields);
@@ -881,7 +955,7 @@ export function getDashboardWidgetConfigurationIssue(
     code: 'relationship-widget-invalid',
     title: '关联分析绑定已失效',
     description: `${relationContext}当前组件不能执行：${uniqueProblems.join('；')}。`,
-    guidance: '请在“关联建模”中基于当前关系重新选择维度、指标和聚合方式，生成新组件替换后，再删除当前旧组件。',
+    guidance: '请在组件属性中选择“修复分析口径”。关联模型或来源有变化时，先到关联建模核对。',
   };
 }
 export function isMachineRelationshipTitle(title: string): boolean {
@@ -928,6 +1002,7 @@ export function createRelationshipAnalysisWidget(payload: DashboardDataPayload, 
     groupFields: result.groups.map((item) => ({ side: item.side, field: item.field })),
     measure: result.measure ? { side: result.measure.side, field: result.measure.field } : null,
     aggregation: result.aggregation,
+    minimumGroupCount: result.minimumGroupCount,
   };
   const type = options.type ?? (result.groups.length ? 'bar' : 'metric');
   return {

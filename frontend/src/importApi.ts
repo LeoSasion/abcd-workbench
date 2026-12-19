@@ -54,18 +54,7 @@ export type ImportSchemaChangePreview = {
     calculatedFields: Array<{ fieldKey: string; name: string }>;
     metrics: Array<{ metricKey: string; name: string }>;
   };
-  cleanupActions?: {
-    fieldConfigs: string;
-    semantics: string;
-    fieldProfiles: string;
-    importPolicies: string;
-    relationships: string;
-    views: string;
-    widgets: string;
-    dashboardConfigs: string;
-    calculatedFields: string;
-    metrics: string;
-  };
+  cleanupActions?: Record<keyof NonNullable<ImportSchemaChangePreview['impact']>, string>;
 };
 
 export type ImportJobPreview = ModuleImportPreview & {
@@ -133,7 +122,7 @@ export type FirstImportBatchReceipt = {
 };
 
 function normalizeStringList(value: unknown): string[] {
-  return Array.isArray(value) ? value.map((item) => String(item)) : [];
+  return Array.isArray(value) ? value.map(String) : [];
 }
 
 function normalizeRecord(value: unknown): Record<string, unknown> {
@@ -208,22 +197,17 @@ function normalizeImportPreview(value: unknown): ImportJobPreview | undefined {
     fieldCount: preview.fieldCount,
     rowCount: typeof preview.rowCount === 'number' ? preview.rowCount : null,
     rowCountExact: preview.rowCountExact === true,
-    headers: preview.headers.map((header) => String(header)),
+    headers: preview.headers.map(String),
     matches: Array.isArray(preview.matches) ? preview.matches : [],
     schemaChange: normalizeSchemaChange(preview.schemaChange),
   } as ImportJobPreview;
 }
 
 export function normalizeImportJobEnvelope(envelope: ImportJobEnvelope): ImportJobEnvelope {
-  const preview = normalizeImportPreview(envelope.preview);
-  const jobPreview = normalizeImportPreview(envelope.job?.preview);
   return {
     ...envelope,
-    job: {
-      ...envelope.job,
-      preview: jobPreview,
-    },
-    preview,
+    job: { ...envelope.job, preview: normalizeImportPreview(envelope.job?.preview) },
+    preview: normalizeImportPreview(envelope.preview),
   };
 }
 
@@ -233,9 +217,10 @@ export function importJobIsTerminal(status: PersistentImportJobStatus): boolean 
 
 export async function uploadImportFile(
   file: File,
-  options: ScopedRequestOptions = {},
+  options: ScopedRequestOptions & { headers?: Record<string, string> } = {},
 ): Promise<{ upload: ImportUploadReceipt }> {
   const headers = new Headers({
+    ...options.headers,
     'Content-Type': 'application/octet-stream',
     'X-BI-Filename': encodeURIComponent(file.name),
   });
@@ -281,13 +266,20 @@ export async function completeFirstImportBatch(
 export async function cancelFirstImportBatch(
   batchKey: string,
   options: ScopedRequestOptions = {},
+  expectedRevision?: string,
 ): Promise<{ batch: FirstImportBatchReceipt }> {
   return postJson(
     `/api/import-batches/${encodeURIComponent(batchKey)}/cancel`,
-    {},
+    { expectedRevision },
     options,
     '批量首次导入预留释放失败',
   );
+}
+
+export async function readReservation(options: ScopedRequestOptions = {}) {
+  return parseJsonResponse<{ batch: null | {
+    batchKey: string; revision: string; activeJobs: number; succeededFiles: number; createdAt: string;
+  } }>(await request('/api/import-batches', { signal: options.signal }, undefined, { scope: options.requestScope }), '读取导入预留失败');
 }
 
 export async function fetchImportJob(

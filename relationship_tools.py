@@ -1,18 +1,21 @@
 import calendar
 import json
+import math
 import re
 import sqlite3
 from collections.abc import Callable, Iterator, Set
 from typing import Any
 
+from formula_engine import numeric_sql
 from deterministic_json import compact_sorted_json
 from stored_json import decode_json_array_or_empty, decode_json_object_or_empty, decode_json_or_default
-from sqlite_helpers import quote_identifier, row_to_dict, table_columns, table_count, table_exists
+from sqlite_helpers import quote_identifier, stripped_text_sql, row_to_dict, table_columns, table_count, table_exists
 from workspace_database import (
     WorkspaceDatabaseConnection,
     WorkspaceRow,
     add_database_column,
     database_table_info,
+    duckdb_identifier_key,
     engine_identity_column_sql,
     list_database_indexes,
 )
@@ -38,7 +41,7 @@ VALID_RELATION_AGGREGATIONS = {"count", "count-distinct", "match-rate", *_NUMERI
 VALID_PRE_AGGREGATIONS = {"none", "count", *_NUMERIC_AGGREGATE_SQL_FUNCTIONS}
 NUMERIC_RELATIONSHIP_FIELD_TYPES = {"number", "numeric", "currency", "percent"}
 NON_NUMERIC_RELATIONSHIP_ROLES = {
-    "time": "日期字段", "dimension": "维度字段", "identifier": "标识字段", "status": "状态字段", "text": "文本字段",
+    "time": "日期字段", "dimension": "分类字段", "identifier": "编号字段", "status": "状态字段", "text": "文本字段",
 }
 FILTER_OPERATOR_ALIASES = {
     "=": "equals",
@@ -67,6 +70,10 @@ SIDE_ALIASES = {
     "右": "right",
     "右表": "right",
 }
+
+
+def is_finite_relationship_metric(value: Any) -> bool:
+    return type(value) is int or (isinstance(value, float) and math.isfinite(value))
 
 
 def relationship_table_keys(
@@ -314,8 +321,8 @@ def relationship_scope_contract_error(
                 return "已验证关系必须包含验证时间和预览指标"
             metrics = validation["metrics"]
             inflation_rate = metrics.get("rowInflationRate")
-            if isinstance(inflation_rate, bool) or not isinstance(inflation_rate, (int, float)):
-                return "关系验证指标 rowInflationRate 必须是数值"
+            if not is_finite_relationship_metric(inflation_rate):
+                return "关系验证指标 rowInflationRate 必须是有限数值"
             reconciliation = metrics.get("refundReconciliation")
             if not isinstance(reconciliation, list):
                 return "关系验证指标 refundReconciliation 必须是数组"
@@ -326,8 +333,14 @@ def relationship_scope_contract_error(
                     return "关系验证对账字段不能为空"
                 for key in ("preAggregationDifference", "joinedDifference"):
                     value = item.get(key)
-                    if isinstance(value, bool) or not isinstance(value, (int, float)):
-                        return f"关系验证对账指标 {key} 必须是数值"
+                    if not is_finite_relationship_metric(value):
+                        return f"关系验证对账指标 {key} 必须是有限数值"
+                groups = item.get("duplicateAttributionGroups", 0)
+                if type(groups) is not int or groups < 0:
+                    return "关系验证对账指标 duplicateAttributionGroups 必须是非负整数"
+                total = item.get("duplicateAttributionTotal", 0)
+                if not is_finite_relationship_metric(total) or total < 0:
+                    return "关系验证对账指标 duplicateAttributionTotal 必须是非负有限数值"
     return ""
 
 
@@ -796,6 +809,38 @@ def non_empty_key_condition(alias: str, fields: list[str]) -> str:
     ) or "1 = 1"
 
 
+def relationship_widget_analysis(raw: dict[str, Any]) -> dict[str, Any]:
+    """Keep only the chart's analysis fields. Model normalization handles the join separately.
+
+    Missing legacy choices must stay missing, and renamed fields must stay identifiable
+    until an editor can repair them. Query execution validates current table availability.
+    """
+    def field_ref(item):
+        if not isinstance(item, dict) or not isinstance(item.get("field"), str) or not item["field"].strip():
+            raise ValueError("跨表组件分组或指标字段格式错误")
+        return {"side": "left" if side_to_alias(item.get("side", "")) == "l" else "right",
+                "field": item["field"].strip()}
+
+    fields = {}
+    if "groupFields" in raw:
+        if not isinstance(raw["groupFields"], list):
+            raise ValueError("跨表组件分组字段必须是列表")
+        fields["groupFields"] = [field_ref(item) for item in raw["groupFields"]]
+    if "measure" in raw:
+        fields["measure"] = field_ref(raw["measure"]) if raw["measure"] is not None else None
+    if "aggregation" in raw:
+        aggregation = str(raw["aggregation"]).strip()
+        if aggregation not in VALID_RELATION_AGGREGATIONS:
+            raise ValueError("不支持的跨表组件聚合方式")
+        fields["aggregation"] = aggregation
+    if "minimumGroupCount" in raw:
+        count = raw["minimumGroupCount"]
+        if type(count) is not int or not 0 <= count <= 1_000_000:
+            raise ValueError("跨表组件最小分组行数需为 0 至 1000000 的整数")
+        fields["minimumGroupCount"] = count
+    return fields
+
+
 def normalize_query_field(
     field_ref: dict[str, Any],
     left_columns: list[str],
@@ -818,9 +863,7 @@ def normalize_query_field(
 
 
 def numeric_expr(alias: str, field: str) -> str:
-    return (
-        f"CAST(REPLACE(COALESCE(CAST({qualified(alias, field)} AS TEXT), '0'), ',', '') AS DOUBLE)"
-    )
+    return numeric_sql(qualified(alias, field))
 
 
 def _numeric_aggregate_sql(aggregation: str, alias: str, field: str) -> str:
@@ -889,7 +932,8 @@ def relationship_field_calculation_capabilities(
         semantic = semantic_fields.get(field)
         semantic_role = str(semantic[1] or "").strip().lower() if semantic else ""
         if semantic_role in NON_NUMERIC_RELATIONSHIP_ROLES:
-            return NON_NUMERIC_RELATIONSHIP_ROLES[semantic_role], f"字段语义角色为 {semantic_role}，不支持数值计算"
+            label = NON_NUMERIC_RELATIONSHIP_ROLES[semantic_role]
+            return label, f"{label}不支持数值计算"
         try:
             usage = json.loads(semantic[2] or "{}") if semantic else {}
         except (TypeError, json.JSONDecodeError):
@@ -899,7 +943,7 @@ def relationship_field_calculation_capabilities(
         if is_date_like_field(field):
             return "日期字段", "字段名称表明它是日期或时间"
         if is_identifier_like_field(field):
-            return "标识字段", "编号或 ID 只用于匹配，不应参与数值计算"
+            return "编号字段", "编号或 ID 只用于匹配，不应参与数值计算"
         return None
 
     capabilities = {}
@@ -983,6 +1027,51 @@ def datetime_expr(field: str, *, alias: str | None = None) -> str:
     return f"TRY_CAST(NULLIF(TRIM(CAST({column} AS VARCHAR)), '') AS TIMESTAMP)"
 
 
+def group_value_sql(expression: str) -> str:
+    # The wire format maps NULL to "". Match the empty drilldown predicate
+    # before aggregating, retaining the original type and all nonblank text.
+    return (f"CASE WHEN TYPEOF({expression}) = 'VARCHAR' AND {stripped_text_sql(expression)} = '' "
+            f"THEN NULL ELSE {expression} END")
+
+
+def period_timestamp_sql(expression: str, *, edge: str = "") -> str:
+    # Trends accept YYYY-MM and YYYY/MM. Use the first day for grouping and
+    # drilldown only. Rolling-date validation still requires a complete date.
+    text = f"REPLACE(TRIM(CAST({expression} AS VARCHAR)), '/', '-')"
+    stamp = f"REGEXP_REPLACE({text}, '^([0-9]{{4}}-[0-9]{{1,2}})$', '\\1-01')"
+    if edge:
+        # A year or quarter belongs in a range only when fully contained.
+        # Keep it out of daily/monthly buckets instead of inventing a day.
+        raw = f"CAST({expression} AS VARCHAR)"
+        year = f"LEFT({raw}, 4)"
+        end = edge == "end"
+        suffix = " 23:59:59.999999" if end else ""
+        dates = ("03-31", "06-30", "09-30", "12-31") if end else ("01-01", "04-01", "07-01", "10-01")
+        quarter = " ".join(f"WHEN '{i}' THEN '-{day}{suffix}'" for i, day in enumerate(dates, 1))
+        stamp = (
+            f"CASE WHEN REGEXP_FULL_MATCH({raw}, '[0-9]{{4}}') THEN {year} || '-{dates[-1] if end else dates[0]}{suffix}' "
+            f"WHEN REGEXP_FULL_MATCH({raw}, '[0-9]{{4}}-Q[1-4]') THEN {year} || CASE RIGHT({raw}, 1) {quarter} END "
+            f"ELSE {stamp} END"
+        )
+    return f"TRY_CAST({stamp} AS TIMESTAMP)"
+
+
+def _numeric_bounds(values: tuple[Any, ...]) -> bool:
+    # Numeric limits override name hints (e.g. runtime), but not an explicit date type.
+    return all(v in ("", None) or isinstance(numeric_filter_parameter(v), (int, float)) for v in values)
+
+
+def is_date_filter(field: str, declared_date: bool | None, *values: Any) -> bool:
+    if declared_date is not None:
+        return declared_date
+    if is_date_like_field(field):
+        return not _numeric_bounds(values)
+    # A trend's source column can have an arbitrary name. Only infer from
+    # explicit ISO calendar bounds, never from numeric limits or row samples.
+    bounds = [str(v).strip() for v in values if v is not None and str(v).strip()]
+    return bool(bounds) and all(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", v) for v in bounds)
+
+
 def datetime_parameter_expr() -> str:
     return "TRY_CAST(? AS TIMESTAMP)"
 
@@ -994,7 +1083,7 @@ def normalize_date_boundary(value: Any, end_of_range: bool = False) -> str:
     match = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", text)
     if match:
         year, month, day = match.groups()
-        return f"{year}-{month.zfill(2)}-{day.zfill(2)} {'23:59:59' if end_of_range else '00:00:00'}"
+        return f"{year}-{month.zfill(2)}-{day.zfill(2)} {'23:59:59.999999' if end_of_range else '00:00:00'}"
     month_match = re.fullmatch(r"(\d{4})-(\d{1,2})", text)
     if month_match:
         year = int(month_match.group(1))
@@ -1002,7 +1091,7 @@ def normalize_date_boundary(value: Any, end_of_range: bool = False) -> str:
         if 1 <= month <= 12:
             if end_of_range:
                 last_day = calendar.monthrange(year, month)[1]
-                return f"{year}-{month:02d}-{last_day:02d} 23:59:59"
+                return f"{year}-{month:02d}-{last_day:02d} 23:59:59.999999"
             return f"{year}-{month:02d}-01 00:00:00"
     return text.replace("T", " ")
 
@@ -1010,24 +1099,45 @@ def normalize_date_boundary(value: Any, end_of_range: bool = False) -> str:
 def parse_filter_values(value: Any) -> list[str]:
     if isinstance(value, list):
         return [str(item) for item in value if str(item).strip()]
-    text = str(value or "").strip()
+    text = str(value if value is not None else "").strip()
     if not text:
         return []
     if text.startswith("["):
         try:
-            import json
-
             parsed = json.loads(text)
             if isinstance(parsed, list):
                 return [str(item) for item in parsed if str(item).strip()]
-        except Exception:
+        except json.JSONDecodeError:
             pass
     return [item.strip() for item in text.replace("，", ",").split(",") if item.strip()]
 
 
 def parse_range_values(value: Any) -> tuple[str, str]:
-    values = parse_filter_values(value)
-    return (values[0] if len(values) >= 1 else "", values[1] if len(values) >= 2 else "")
+    # Unlike an IN list, range endpoints are positional. ["", "10"] is <= 10.
+    values = value
+    if not isinstance(values, list):
+        text = str(value if value is not None else "").strip()
+        if text.startswith("["):
+            try:
+                values = json.loads(text)
+            except json.JSONDecodeError:
+                pass
+        if not isinstance(values, list):
+            values = text.replace("，", ",").split(",")
+    start, end = (values + [None, None])[:2]
+    return ("" if start is None else str(start).strip(), "" if end is None else str(end).strip())
+
+
+def numeric_filter_parameter(value: Any) -> Any:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    text = str(value or "").strip().replace(",", "")
+    if not text:
+        return value
+    try:
+        return float(text)
+    except ValueError:
+        return value
 
 
 def normalize_filter_operator(operator: str) -> str:
@@ -1074,10 +1184,47 @@ def normalize_relationship_filter(
     }
 
 
+def _projected_measure(pre_aggregation: dict[str, Any], field: str) -> dict[str, str] | None:
+    if field in pre_aggregation["groupFields"]:
+        return None
+    measures = pre_aggregation["measures"]
+    output = next((item for item in measures if item["outputField"] == field), None)
+    if output:
+        return output
+    candidates = [item for item in measures if item["field"] == field]
+    if len(candidates) == 1:
+        return candidates[0]
+    if candidates:
+        raise ValueError(f"右表字段“{field}”有多个预聚合结果，请使用输出字段名")
+    raise ValueError(f"右表预聚合后不存在字段：{field}")
+
+
+def right_measure_sql(alias: str, match_field: str, measure: dict[str, str]) -> str:
+    column = qualified(alias, measure["outputField"])
+    if measure["aggregation"] == "none":
+        return column
+    # Valid right keys are nonempty. Only a missing match receives the
+    # configured zero fill. A matched group of NULL values remains NULL.
+    return f"(CASE WHEN {qualified(alias, match_field)} IS NULL THEN 0 ELSE {column} END)"
+
+
+def projected_measure_is_date(measure: dict[str, str], operator: str, value: Any) -> bool | None:
+    # Only a passthrough can retain the source date type. All aggregates
+    # supported by build_right_relation_cte_definitions emit numbers.
+    if measure["aggregation"] != "none":
+        return False
+    if operator in {"between", "gt", "gte", "lt", "lte"}:
+        bounds = parse_range_values(value) if operator == "between" else (value,)
+        if _numeric_bounds(bounds):
+            return False
+    return True if is_date_like_field(measure["field"]) else None
+
+
 def build_relationship_filter_sql(
     filters: list[dict[str, Any]] | None,
     left_columns: list[str],
     right_columns: list[str],
+    pre_aggregation: dict[str, Any] | None = None,
 ) -> tuple[str, list[Any], list[dict[str, Any]]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -1086,70 +1233,65 @@ def build_relationship_filter_sql(
         normalized = normalize_relationship_filter(filter_rule, left_columns, right_columns)
         if normalized is None:
             continue
-        clause, clause_params = build_normalized_filter_clause(normalized, normalized["alias"])
-        if not clause:
-            continue
-        clauses.append(clause)
-        params.extend(clause_params)
-        applied_filters.append(
-            {
-                "side": normalized["side"],
-                "field": normalized["field"],
-                "operator": normalized["operator"],
-                "value": normalized["value"],
-            }
-        )
-    if not clauses:
-        return "", [], applied_filters
-    return " WHERE " + " AND ".join(clauses), params, applied_filters
+        clause, values = build_normalized_filter_clause(normalized, normalized["alias"], pre_aggregation)
+        if clause:
+            clauses.append(clause)
+            params.extend(values)
+            applied_filters.append({key: normalized[key] for key in ("side", "field", "operator", "value")})
+    return (" WHERE " + " AND ".join(clauses) if clauses else ""), params, applied_filters
 
 
-def build_normalized_filter_clause(normalized: dict[str, Any], alias: str) -> tuple[str, list[Any]]:
+def build_normalized_filter_clause(
+    normalized: dict[str, Any],
+    alias: str,
+    pre_aggregation: dict[str, Any] | None = None,
+) -> tuple[str, list[Any]]:
     field = normalized["field"]
     operator = normalized["operator"]
     value = normalized["value"]
     column_sql = qualified(alias, field)
+    declared_date = None
+    if pre_aggregation and alias == "r":
+        measure = _projected_measure(pre_aggregation, field)
+        if measure:
+            column_sql = right_measure_sql(alias, pre_aggregation["groupFields"][0], measure)
+            declared_date = projected_measure_is_date(measure, operator, value)
     if operator == "empty":
-        return f"({column_sql} IS NULL OR {column_sql} = '')", []
+        return f"NULLIF({stripped_text_sql(column_sql)}, '') IS NULL", []
     if operator == "notEmpty":
-        return f"({column_sql} IS NOT NULL AND {column_sql} <> '')", []
+        return f"{stripped_text_sql(column_sql)} <> ''", []
     if operator == "equals":
         return f"{column_sql} = ?", [str(value)]
     if operator == "notEquals":
         return f"{column_sql} <> ?", [str(value)]
     if operator == "contains":
-        return f"{column_sql} LIKE ?", [f"%{value}%"]
+        return f"CAST({column_sql} AS VARCHAR) LIKE ?", [f"%{value}%"]
     if operator == "in":
         values = parse_filter_values(value)
         if not values:
             return "", []
         return f"{column_sql} IN ({', '.join('?' for _ in values)})", values
+    bounds = parse_range_values(value) if operator == "between" else (value,)
+    is_date = is_date_filter(field, declared_date, *bounds)
+
+    def expression(upper: bool) -> str:
+        return period_timestamp_sql(column_sql, edge="end" if upper else "start") if is_date else numeric_sql(column_sql)
+
+    placeholder = datetime_parameter_expr() if is_date else "?"
     if operator == "between":
-        start, end = parse_range_values(value)
+        start, end = bounds
         clauses: list[str] = []
         params: list[Any] = []
-        if is_date_like_field(field):
-            start_value = normalize_date_boundary(start)
-            end_value = normalize_date_boundary(end, end_of_range=True)
-            if start_value:
-                clauses.append(f"{datetime_expr(field, alias=alias)} >= {datetime_parameter_expr()}")
-                params.append(start_value)
-            if end_value:
-                clauses.append(f"{datetime_expr(field, alias=alias)} <= {datetime_parameter_expr()}")
-                params.append(end_value)
-        else:
-            if start:
-                clauses.append(f"{numeric_expr(alias, field)} >= ?")
-                params.append(start)
-            if end:
-                clauses.append(f"{numeric_expr(alias, field)} <= ?")
-                params.append(end)
+        if start:
+            clauses.append(f"{expression(False)} >= {placeholder}")
+            params.append(normalize_date_boundary(start) if is_date else numeric_filter_parameter(start))
+        if end:
+            clauses.append(f"{expression(True)} <= {placeholder}")
+            params.append(normalize_date_boundary(end, end_of_range=True) if is_date else numeric_filter_parameter(end))
         return " AND ".join(clauses), params
     compare = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[operator]
-    if is_date_like_field(field):
-        boundary = normalize_date_boundary(value, end_of_range=operator in {"gt", "lte"})
-        return f"{datetime_expr(field, alias=alias)} {compare} {datetime_parameter_expr()}", [boundary]
-    return f"{numeric_expr(alias, field)} {compare} ?", [str(value)]
+    boundary = normalize_date_boundary(value, end_of_range=operator in {"gt", "lte"}) if is_date else numeric_filter_parameter(value)
+    return f"{expression(operator in {'lt', 'lte'})} {compare} {placeholder}", [boundary]
 
 
 def normalize_relation_filters(
@@ -1185,7 +1327,7 @@ def normalize_pre_aggregation(
     if not isinstance(raw_measures, list) or not raw_measures:
         raise ValueError("右表预聚合至少需要一个字段")
     measures: list[dict[str, str]] = []
-    output_names: set[str] = set(group_fields)
+    output_names = {duckdb_identifier_key(name) for name in group_fields}
     for raw in raw_measures:
         if not isinstance(raw, dict):
             raise ValueError("预聚合字段格式错误")
@@ -1196,9 +1338,10 @@ def normalize_pre_aggregation(
             raise ValueError(f"右表预聚合字段不存在：{field}")
         if aggregation not in VALID_PRE_AGGREGATIONS:
             raise ValueError(f"不支持的预聚合方式：{aggregation}")
-        if output_field in output_names:
+        output_key = duckdb_identifier_key(output_field)
+        if output_key in output_names:
             raise ValueError(f"预聚合输出字段重复：{output_field}")
-        output_names.add(output_field)
+        output_names.add(output_key)
         measures.append({"field": field, "aggregation": aggregation, "outputField": output_field})
     return {
         "enabled": True,
@@ -1407,6 +1550,54 @@ def duplicate_key_group_count(
     return len(rows)
 
 
+def _right_attribution_stats(
+    connection: sqlite3.Connection,
+    cte_sql: str,
+    params: list[Any],
+    left_table_key: str,
+    mappings: list[dict[str, str]],
+    fields: list[str],
+    sql_join_type: str,
+    *,
+    where_sql: str = "",
+    raw_right_columns: list[str] | None = None,
+) -> tuple[int, list[tuple[float, int, float]]]:
+    """Count filtered rows and reconcile each source value before display grouping."""
+    right_source = "right_relation"
+    if raw_right_columns is None:
+        # Pre-aggregation emits exactly one value per complete right key.
+        keys = list(dict.fromkeys(item["rightField"] for item in mappings))
+    else:
+        # Two raw payments on one order are distinct even if their amounts are equal.
+        # Only reusing the same payment across target rows is double attribution.
+        ordinal = "__source_row"
+        existing = {duckdb_identifier_key(name) for name in raw_right_columns}
+        while ordinal in existing:
+            ordinal += "_"
+        right_source = f"(SELECT *, ROW_NUMBER() OVER () AS {ordinal} FROM right_relation)"
+        keys = [ordinal]
+    group_sql = ", ".join(qualified("r", key) for key in keys)
+    values, aggregates = [], []
+    for index, field in enumerate(fields):
+        alias = f"v{index}"
+        values.append(f"MAX({qualified('r', field)}) AS {alias}")
+        value = numeric_expr("r", alias)
+        aggregates.extend([
+            f"COALESCE(SUM({value} * r.copies), 0)",
+            f"COUNT(*) FILTER (WHERE r.copies > 1 AND {value} <> 0)",
+            f"COALESCE(SUM(ABS({value}) * (r.copies - 1)), 0)",
+        ])
+    row = connection.execute(f"""{cte_sql}SELECT {', '.join(aggregates)}, COALESCE(SUM(r.copies), 0)
+        FROM (
+            SELECT COUNT(*) AS copies, {', '.join(values)}
+            FROM {quote_identifier(left_table_key)} AS l
+            {sql_join_type} {right_source} AS r ON {build_relation_condition(mappings, right_keys_non_empty=True)}
+            {where_sql} GROUP BY {group_sql}
+        ) AS r""", params).fetchone()
+    stats = [(float(row[i]), int(row[i + 1]), float(row[i + 2])) for i in range(0, len(aggregates), 3)]
+    return int(row[len(aggregates)]), stats
+
+
 def build_relationship_preview(
     connection: sqlite3.Connection,
     left_table_key: str,
@@ -1446,13 +1637,8 @@ def build_relationship_preview(
         cte_sql=cte_sql,
         cte_params=cte_params,
     )
-    validation_condition_sql = build_relation_condition(
-        mappings,
-        right_keys_non_empty=not passthrough_measures,
-    )
     relation_condition_sql = build_relation_condition(mappings, right_keys_non_empty=True)
     sql_join_type = "JOIN" if join_type == "inner" else "LEFT JOIN"
-    validation_right_source = "right_scoped" if passthrough_measures else "right_relation"
     limit = max(1, min(int(sample_limit or 20), 200))
 
     raw_right_rows = table_count(connection, right_table_key) if normalized_filters else None
@@ -1472,31 +1658,28 @@ def build_relationship_preview(
     else:
         # Without pre-aggregation, right_relation only excludes empty keys.
         pre_aggregated_right_rows = scoped_right_rows - right_empty_key_rows
-    matched_left_rows = int(
-        connection.execute(
-            f"""{cte_sql}
-            SELECT COUNT(*)
-            FROM {quote_identifier(left_table_key)} AS l
-            WHERE EXISTS (
-                SELECT 1
-                FROM {validation_right_source} AS r
-                WHERE {validation_condition_sql}
-            )
-            """, cte_params,
-        ).fetchone()[0]
-        or 0
-    )
-    joined_rows = int(
-        connection.execute(
-            f"""{cte_sql}
-            SELECT COUNT(*)
-            FROM {quote_identifier(left_table_key)} AS l
-            {sql_join_type} {validation_right_source} AS r
-              ON {validation_condition_sql}
-            """, cte_params,
-        ).fetchone()[0]
-        or 0
-    )
+    # Count key frequencies before joining. Keeping the blank check on the
+    # right input preserves unmatched left rows and permits an equality hash
+    # join even for passthrough validation (which must count raw duplicates).
+    key_fields = list(dict.fromkeys(right_mapping_fields))
+    source = "right_scoped" if passthrough_measures else "right_relation"
+    projected = ", ".join(qualified("v", name) for name in key_fields)
+    valid = non_empty_key_condition("v", key_fields)
+    count_column = "__matches"
+    while count_column.lower() in {name.lower() for name in key_fields}:
+        count_column += "_"
+    frequencies = qualified("r", count_column)
+    counts = connection.execute(
+        f"""{cte_sql}
+        SELECT COUNT({frequencies}), COALESCE(SUM({frequencies}), 0)
+        FROM {quote_identifier(left_table_key)} AS l
+        LEFT JOIN (SELECT {projected}, COUNT(*) AS {quote_identifier(count_column)}
+                   FROM {source} AS v WHERE {valid} GROUP BY {projected}) AS r
+          ON {relation_condition_sql}
+        """, cte_params,
+    ).fetchone()
+    matched_left_rows = int(counts[0])
+    joined_rows = int(counts[1]) + (0 if join_type == "inner" else left_rows - matched_left_rows)
 
     left_sample_columns = list(dict.fromkeys(left_mapping_fields))
     right_sample_columns = list(dict.fromkeys([*right_mapping_fields, *aggregated_output_fields]))
@@ -1504,10 +1687,11 @@ def build_relationship_preview(
         f"{qualified('l', column)} AS {quote_identifier('左表.' + column)}"
         for column in left_sample_columns
     ]
-    select_parts.extend(
-        f"{qualified('r', column)} AS {quote_identifier('右表.' + column)}"
-        for column in right_sample_columns
-    )
+    projected_measures = {m["outputField"]: m for m in (normalized_pre_aggregation or {}).get("measures", [])}
+    for column in right_sample_columns:
+        measure = projected_measures.get(column)
+        expression = right_measure_sql("r", key_fields[0], measure) if measure else qualified("r", column)
+        select_parts.append(f"{expression} AS {quote_identifier('右表.' + column)}")
     rows = connection.execute(
         f"""{cte_sql}
         SELECT {", ".join(select_parts)}
@@ -1540,9 +1724,14 @@ def build_relationship_preview(
             totals("rr", "FROM right_relation AS rr"),
             totals("rr", f"FROM right_relation AS rr WHERE EXISTS (SELECT 1 FROM {quote_identifier(left_table_key)} AS l "
                    f"WHERE {build_relation_condition(mappings, 'l', 'rr', right_keys_non_empty=True)})"),
-            totals("r", f"FROM {quote_identifier(left_table_key)} AS l {sql_join_type} right_relation AS r ON {relation_condition_sql}"),
         ]
-    for measure, source_total, matchable_source_total, pre_aggregated_total, matched_right_total, joined_total in zip(measures, *totals_by_scope):
+        _, attribution = _right_attribution_stats(
+            connection, cte_sql, cte_params, left_table_key, mappings,
+            [item["outputField"] for item in measures], sql_join_type,
+        )
+        totals_by_scope.append(attribution)
+    for measure, source_total, matchable_source_total, pre_aggregated_total, matched_right_total, joined in zip(measures, *totals_by_scope):
+        joined_total, duplicate_groups, duplicate_total = joined
         reconciliation.append({
             "field": measure["field"],
             "aggregation": measure["aggregation"],
@@ -1555,6 +1744,8 @@ def build_relationship_preview(
             "unmatchedRightTotal": round(pre_aggregated_total - matched_right_total, 6),
             "preAggregationDifference": round(pre_aggregated_total - matchable_source_total, 6),
             "joinedDifference": round(joined_total - matched_right_total, 6),
+            "duplicateAttributionGroups": duplicate_groups,
+            "duplicateAttributionTotal": duplicate_total,
         })
 
     return {
@@ -1607,16 +1798,43 @@ def relationship_validation_issues(metrics: dict[str, Any]) -> list[str]:
             f"“不计算（唯一匹配）”发现 {passthrough_conflicts} 组右表关联键匹配多行，"
             "请补充关联键或改用聚合"
         )
-    inflation_rate = float(metrics.get("rowInflationRate", 1) or 1)
-    if not passthrough_conflicts and inflation_rate > 1.000001:
-        issues.append(f"关联后行数膨胀率为 {inflation_rate:.3f}")
-    reconciliation_failures = [
-        item for item in metrics.get("refundReconciliation", [])
-        if abs(float(item.get("preAggregationDifference", 0) or 0)) > 0.000001
-        or abs(float(item.get("joinedDifference", 0) or 0)) > 0.000001
-    ]
+    inflation_rate = metrics.get("rowInflationRate", 1)
+    # A ratio of integer counts needs no monetary tolerance. One extra row
+    # among a million still means that a target row received multiple matches.
+    if not is_finite_relationship_metric(inflation_rate):
+        issues.append("关系验证指标 rowInflationRate 必须是有限数值")
+    elif not passthrough_conflicts and inflation_rate > 1:
+        issues.append(f"关联后行数膨胀率为 {inflation_rate}")
+    issues.extend(relationship_reconciliation_issues(metrics))
+    return issues
+
+
+def relationship_reconciliation_issues(metrics: dict[str, Any]) -> list[str]:
+    """Validate both persisted reconciliation formats, including offsetting duplicate groups."""
+    rows = metrics.get("refundReconciliation", [])
+    if not isinstance(rows, list):
+        return ["关系验证对账项格式错误"]
+    issues: list[str] = []
+    reconciliation_failures = []
+    duplicates = []
+    for item in rows:
+        if not isinstance(item, dict):
+            return ["关系验证对账项格式错误"]
+        field = str(item.get("field") or "")
+        differences = (item.get("preAggregationDifference", 0), item.get("joinedDifference", 0))
+        if item.get("ok") is False or any(
+            not is_finite_relationship_metric(value) or abs(value) > 0.000001 for value in differences
+        ):
+            reconciliation_failures.append(field)
+        groups = item.get("duplicateAttributionGroups", 0)
+        if type(groups) is not int or groups < 0:
+            return ["关系验证对账重复归因组数错误"]
+        if groups:
+            duplicates.append(f"{field}（{groups} 组键）")
     if reconciliation_failures:
-        issues.append("指标安全对账存在差额：" + "、".join(str(item.get("field") or "") for item in reconciliation_failures))
+        issues.append("指标安全对账存在差额：" + "、".join(reconciliation_failures))
+    if duplicates:
+        issues.append("右表指标重复归因：" + "、".join(duplicates) + "，请补充关联键或先汇总左表")
     return issues
 
 
@@ -1681,8 +1899,9 @@ def build_relationship_query(
     safe_limit = max(1, min(int(limit or 50), 10000))
     safe_minimum_group_count = max(0, min(int(minimum_group_count or 0), 1_000_000))
 
+    query_right_columns = right_columns + aggregated_output_fields
     normalized_groups = [
-        normalize_query_field(item, left_columns, right_columns, "分组字段")
+        normalize_query_field(item, left_columns, query_right_columns, "分组字段")
         for item in (group_fields or [])
     ]
     if normalized_pre_aggregation:
@@ -1690,33 +1909,37 @@ def build_relationship_query(
         unavailable_groups = [item["field"] for item in normalized_groups if item["side"] == "right" and item["field"] not in right_available]
         if unavailable_groups:
             raise ValueError(f"右表预聚合后不可按这些字段分组：{'、'.join(unavailable_groups)}")
-    select_parts = [
-        f"{qualified(item['alias'], item['field'])} AS {quote_identifier(item['outputName'])}"
-        for item in normalized_groups
-    ]
-    group_sql = ""
-    if normalized_groups:
-        group_sql = " GROUP BY " + ", ".join(qualified(item["alias"], item["field"]) for item in normalized_groups)
+    select_parts = []
+    group_expressions = []
+    for item in normalized_groups:
+        expression = qualified(item["alias"], item["field"])
+        if normalized_pre_aggregation and item["side"] == "right":
+            projection = _projected_measure(normalized_pre_aggregation, item["field"])
+            if projection:
+                expression = right_measure_sql("r", mappings[0]["rightField"], projection)
+        expression = group_value_sql(expression)
+        group_expressions.append(expression)
+        select_parts.append(f"{expression} AS {quote_identifier(item['outputName'])}")
+    group_sql = " GROUP BY " + ", ".join(group_expressions) if group_expressions else ""
     if safe_minimum_group_count and not normalized_groups:
         raise ValueError("最小分组样本数只能用于带分组字段的查询")
     having_sql = " HAVING COUNT(*) >= ?" if safe_minimum_group_count else ""
-    where_sql, filter_params, applied_filters = build_relationship_filter_sql(filters, left_columns, right_columns)
-    input_rows = table_count(connection, left_table_key)
-    filtered_count_sql = (
-        f"{cte_sql}SELECT COUNT(*) "
-        f"FROM {quote_identifier(left_table_key)} AS l "
-        f"{sql_join_type} right_relation AS r "
-        f"ON {condition_sql}{where_sql}"
+    where_sql, filter_params, applied_filters = build_relationship_filter_sql(
+        filters, left_columns, query_right_columns, normalized_pre_aggregation,
     )
-    filtered_rows = int(connection.execute(filtered_count_sql, (*cte_params, *filter_params)).fetchone()[0])
+    input_rows = table_count(connection, left_table_key)
 
     normalized_measure = None
     if aggregation == "match-rate":
         if join_type != "left":
-            raise ValueError("匹配率只能使用左连接，以全部左表记录为分母")
+            raise ValueError("匹配率只能使用左连接，以当前筛选范围的左表记录为分母")
+        if not normalized_pre_aggregation and matched_right_duplicate_key_group_count(
+            connection, left_table_key, mappings, cte_sql, cte_params,
+        ):
+            raise ValueError("匹配率的右表存在重复匹配，请补充关联键或先按完整键预聚合")
         match_field = mappings[0]["rightField"]
         match_expression = qualified("r", match_field)
-        metric_sql = f"CAST(SUM(CASE WHEN {match_expression} IS NOT NULL THEN 1 ELSE 0 END) AS DOUBLE) / NULLIF(COUNT(*), 0)"
+        metric_sql = f"CAST(COUNT({match_expression}) AS DOUBLE) / NULLIF(COUNT(*), 0)"
         metric_name = "匹配率"
     elif aggregation == "count":
         metric_sql = "COUNT(*)"
@@ -1724,13 +1947,10 @@ def build_relationship_query(
     else:
         if not measure:
             raise ValueError(f"{aggregation} 聚合需要指定指标字段")
-        normalized_measure = normalize_query_field(measure, left_columns, right_columns, "指标字段")
+        normalized_measure = normalize_query_field(measure, left_columns, query_right_columns, "指标字段")
         measure_spec = None
         if normalized_pre_aggregation and normalized_measure["side"] == "right":
-            measure_spec = next(
-                (item for item in normalized_pre_aggregation["measures"] if item["field"] == normalized_measure["field"] or item["outputField"] == normalized_measure["field"]),
-                None,
-            )
+            measure_spec = _projected_measure(normalized_pre_aggregation, normalized_measure["field"])
             if not measure_spec:
                 raise ValueError(f"右表指标未包含在关系预聚合中：{normalized_measure['field']}")
             normalized_measure["sqlField"] = measure_spec["outputField"]
@@ -1750,13 +1970,38 @@ def build_relationship_query(
                     f"不能执行 {aggregation}，可改用计数、去重计数或作为分组字段"
                 )
         metric_name = f"{aggregation}_{normalized_measure['outputName']}"
-        measure_alias = normalized_measure["alias"]
-        metric_field = normalized_measure.get("sqlField", normalized_measure["field"])
+        metric_column = (
+            right_measure_sql("r", mappings[0]["rightField"], measure_spec) if measure_spec
+            else qualified(normalized_measure["alias"], normalized_measure["field"])
+        )
         if aggregation == "count-distinct":
-            metric_sql = f"COUNT(DISTINCT {qualified(measure_alias, metric_field)})"
+            metric_sql = f"COUNT(DISTINCT {metric_column})"
         else:
-            metric_sql = _numeric_aggregate_sql(aggregation, measure_alias, metric_field)
+            metric_sql = f"{_NUMERIC_AGGREGATE_SQL_FUNCTIONS[aggregation]}({numeric_sql(metric_column)})"
+    if aggregation == "sum" and normalized_measure and normalized_measure["side"] == "right":
+        field = normalized_measure.get("sqlField", normalized_measure["field"])
+        filtered_rows, attribution = _right_attribution_stats(
+            connection, cte_sql, [*cte_params, *filter_params], left_table_key, mappings, [field],
+            sql_join_type, where_sql=where_sql,
+            raw_right_columns=right_columns if not normalized_pre_aggregation else None,
+        )
+        _, duplicate_groups, _ = attribution[0]
+        if duplicate_groups:
+            raise ValueError(
+                f"右表指标“{field}”重复归因，{duplicate_groups} 个来源值被多次累计；"
+                "请补充关联键、调整筛选或先汇总左表"
+            )
+    else:
+        filtered_count_sql = (
+            f"{cte_sql}SELECT COUNT(*) "
+            f"FROM {quote_identifier(left_table_key)} AS l "
+            f"{sql_join_type} right_relation AS r "
+            f"ON {condition_sql}{where_sql}"
+        )
+        filtered_rows = int(connection.execute(filtered_count_sql, (*cte_params, *filter_params)).fetchone()[0])
     select_parts.append(f"{metric_sql} AS {quote_identifier(metric_name)}")
+    if aggregation == "match-rate":
+        select_parts.extend([f'COUNT({match_expression}) AS "匹配行数"', 'COUNT(*) AS "分母行数"'])
     order_field = normalized_groups[0]["outputName"] if sort_by == "dimension" and normalized_groups else metric_name
     order_sql = f" ORDER BY {quote_identifier(order_field)} {sort_direction.upper()}"
     sql = (
@@ -1769,6 +2014,8 @@ def build_relationship_query(
     having_params = (safe_minimum_group_count,) if safe_minimum_group_count else ()
     rows = connection.execute(sql, (*cte_params, *filter_params, *having_params, safe_limit)).fetchall()
     columns = [item["outputName"] for item in normalized_groups] + [metric_name]
+    if aggregation == "match-rate":
+        columns.extend(["匹配行数", "分母行数"])
     return {
         "leftTableKey": left_table_key,
         "rightTableKey": right_table_key,
@@ -1801,6 +2048,9 @@ def build_relationship_query(
             "rightTableKey": right_table_key,
             "joinType": join_type,
             "groups": [item["outputName"] for item in normalized_groups],
+            **({"denominatorScope": "post-join-filtered-left" if applied_filters else "all-left",
+                "rightFilterAfterJoin": any(item["side"] == "right" for item in applied_filters)}
+               if aggregation == "match-rate" else {}),
             "measure": normalized_measure["outputName"] if normalized_measure else "",
             "aggregation": aggregation,
             "filters": applied_filters,

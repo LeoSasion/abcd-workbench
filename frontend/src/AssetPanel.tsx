@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import Button from './Button';
 import Input from '@douyinfe/semi-ui/lib/es/input';
 import {
@@ -25,11 +26,10 @@ import type { Area, PanelKind } from './workspaceNavigation';
 import { getViewAnalysisType } from './pivotModel';
 
 type AssetPanelProps = {
+  viewDrafts?: import('./viewDrafts').ViewDrafts;
   area: Area;
   payload: DashboardDataPayload;
   activeModule?: NavigationModule;
-  search: string;
-  setSearch: (value: string) => void;
   activeDashboardKey: string;
   dashboardModuleCounts: ReadonlyMap<string, number>;
   onSelectDashboard: (dashboardKey: string) => void;
@@ -57,8 +57,6 @@ export function AssetPanel({
   area,
   payload,
   activeModule,
-  search,
-  setSearch,
   activeDashboardKey,
   dashboardModuleCounts,
   onSelectDashboard,
@@ -69,7 +67,7 @@ export function AssetPanel({
   onSelectSource,
   onRenameSource,
   onDeleteSource,
-  activeViewKey,
+  activeViewKey, viewDrafts,
   onSelectView,
   onRenameView,
   onDuplicateView,
@@ -83,31 +81,33 @@ export function AssetPanel({
 }: AssetPanelProps) {
   const tables = payload.config.navigation.filter(isWorkspaceTableModule);
   const referenceSources = (payload.config.referenceSources ?? []).filter((source) => source.exists);
-  const dashboards = payload.config.dashboards ?? [];
-  const filteredTables = tables.filter((module) => {
-    const keyword = search.trim();
-    if (!keyword) return true;
-    return module.name.includes(keyword) || module.moduleKey.includes(keyword) || module.tableKey.includes(keyword);
-  });
-  const filteredReferenceSources = referenceSources.filter((source) => {
-    const keyword = search.trim();
-    return !keyword || source.name.includes(keyword) || source.tableKey.includes(keyword) || '系统引用表 受保护'.includes(keyword);
-  });
-  const importJobs = payload.config.importJobs ?? [];
-  const filteredJobs = importJobs.filter((job) => {
-    if (!jobIsActive(job) && !jobHasFailureStatus(job)) return false;
-    const keyword = search.trim();
-    if (!keyword) return true;
-    return [
-      job.filename,
-      job.tableName,
-      job.tableKey,
-      job.action,
-      job.status,
-      job.errorMessage,
-    ].some((value) => String(value || '').includes(keyword));
-  });
-  const hasSearch = Boolean(search.trim());
+  const [search, setSearch] = useState('');
+  const [onlyDrafts, setOnlyDrafts] = useState(false);
+  const draftCount = viewDrafts?.size ?? 0;
+  useEffect(() => { if (!draftCount) setOnlyDrafts(false); }, [draftCount]);
+  const keyword = search.trim().toLowerCase();
+  const hasSearch = Boolean(keyword);
+  const matches = (...values: unknown[]) => !keyword || values.some(v => String(v ?? '').toLowerCase().includes(keyword));
+  const activeList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!hasSearch) activeList.current?.querySelector('.asset-item.active')?.scrollIntoView({ block: 'nearest' });
+  }, [activeViewKey, activeDashboardKey, activeModule?.moduleKey, hasSearch]);
+  const matchingTitles = new Map<string, string>();
+  if (area === 'dashboards' && keyword) for (const module of payload.config.dashboardModules) {
+    const key = module.dashboardKey ?? 'default';
+    if (!matchingTitles.has(key) && matches(module.title)) matchingTitles.set(key, module.title);
+  }
+  const dashboards = area === 'dashboards' ? (payload.config.dashboards ?? [])
+    .filter(d => matches(d.name, d.key) || matchingTitles.has(d.key)) : [];
+  const filteredTables = tables.filter(m => matches(m.name, m.moduleKey, m.tableKey));
+  const filteredReferenceSources = referenceSources.filter(s => matches(s.name, s.tableKey, '系统引用表 受保护'));
+  const sources = new Map(tables.map(t => [t.tableKey, t.name]));
+  const views = area === 'views' ? payload.config.tableViews.filter(view =>
+    (!onlyDrafts || !draftCount || viewDrafts?.read(view)) && matches(view.name, view.tagName, view.viewKey, sources.get(view.tableKey),
+      getViewAnalysisType(view) === 'pivot' ? '透视表' : '明细视图', viewDrafts?.read(view) ? '未保存 草稿' : '')) : [];
+  const filteredJobs = (payload.config.importJobs ?? []).filter(job =>
+    (jobIsActive(job) || jobHasFailureStatus(job))
+    && matches(job.filename, job.tableName, job.tableKey, job.action, job.status, job.errorMessage));
   const canWrite = memberRole !== 'viewer';
   const dashboardActionsReadOnly = dashboardReadOnly || !canWrite;
   const createActionLabel = area === 'connectors'
@@ -135,33 +135,40 @@ export function AssetPanel({
           />
         )}
       </div>
-      {area !== 'connectors' && (
+      {area !== 'connectors' && area !== 'workflow' && (
         <div className="asset-search">
-          <Input placeholder={`搜索${AREA_NAV_LABELS[area]}`} value={search} onChange={setSearch} showClear />
+          <Input aria-label={`搜索${AREA_NAV_LABELS[area]}`} placeholder={`搜索${AREA_NAV_LABELS[area]}`} value={search} onChange={setSearch} showClear />
         </div>
       )}
       {area === 'dashboards' && (
-        <div className="asset-list">
-          {dashboards.map((dashboard) => (
-            <div key={dashboard.key} className={dashboard.key === activeDashboardKey ? 'asset-item active' : 'asset-item'}>
-              <button type="button" className="asset-item-main" onClick={() => onSelectDashboard(dashboard.key)}>
-                <IconHistogram />
-                <div>
-                  <strong className="asset-title-line">
-                    <span title={dashboard.name}>{dashboard.name}</span>
-                  </strong>
-                  <span>{dashboardModuleCounts.get(dashboard.key) ?? 0} 个组件</span>
-                </div>
-              </button>
-              {!dashboardActionsReadOnly && (
-                <div className="asset-item-actions">
-                  <Button size="small" theme="borderless" title="重命名仪表盘" aria-label={`重命名 ${dashboard.name}`} icon={<IconEdit />} onClick={(event) => { event.stopPropagation(); onRenameDashboard(dashboard.key); }} />
-                  <Button size="small" theme="borderless" title="复制仪表盘" aria-label={`复制 ${dashboard.name}`} icon={<IconCopyStroked />} onClick={(event) => { event.stopPropagation(); onDuplicateDashboard(dashboard.key); }} />
-                  <Button className="danger" size="small" theme="borderless" title="删除仪表盘" aria-label={`删除 ${dashboard.name}`} type="danger" icon={<IconDeleteStroked />} onClick={(event) => { event.stopPropagation(); onDeleteDashboard(dashboard.key); }} />
-                </div>
-              )}
-            </div>
-          ))}
+        <div className="asset-list" ref={activeList}>
+          {hasSearch && !dashboards.length && <div className="asset-empty" role="status">
+            <strong>没有匹配的仪表盘</strong><span>可按名称或组件标题查找。</span>
+          </div>}
+          {dashboards.map((dashboard) => {
+            const match = matchingTitles.get(dashboard.key);
+            const count = dashboardModuleCounts.get(dashboard.key) ?? 0;
+            return (
+              <div key={dashboard.key} className={dashboard.key === activeDashboardKey ? 'asset-item active' : 'asset-item'}>
+                <button type="button" className="asset-item-main" onClick={() => onSelectDashboard(dashboard.key)}>
+                  <IconHistogram />
+                  <div>
+                    <strong className="asset-title-line">
+                      <span title={dashboard.name}>{dashboard.name}</span>
+                    </strong>
+                    <span title={match}>{match && !matches(dashboard.name) ? '组件 · ' + match : count + ' 个组件'}</span>
+                  </div>
+                </button>
+                {!dashboardActionsReadOnly && (
+                  <div className="asset-item-actions">
+                    <Button size="small" theme="borderless" title="重命名仪表盘" aria-label={`重命名 ${dashboard.name}`} icon={<IconEdit />} onClick={(event) => { event.stopPropagation(); onRenameDashboard(dashboard.key); }} />
+                    <Button size="small" theme="borderless" title="复制仪表盘" aria-label={`复制 ${dashboard.name}`} icon={<IconCopyStroked />} onClick={(event) => { event.stopPropagation(); onDuplicateDashboard(dashboard.key); }} />
+                    <Button className="danger" size="small" theme="borderless" title="删除仪表盘" aria-label={`删除 ${dashboard.name}`} type="danger" icon={<IconDeleteStroked />} onClick={(event) => { event.stopPropagation(); onDeleteDashboard(dashboard.key); }} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
           {!dashboardActionsReadOnly && (
             <button type="button" className="asset-item muted" onClick={onCreateDashboard}>
               <IconPlus />
@@ -174,16 +181,16 @@ export function AssetPanel({
         </div>
       )}
       {area === 'sources' && (
-        <div className="asset-list">
+        <div className="asset-list source-assets" ref={activeList}>
           {filteredTables.map((module) => (
             <div key={module.moduleKey} className={module.moduleKey === activeModule?.moduleKey ? 'asset-item active' : 'asset-item'}>
               <button type="button" className="asset-item-main" onClick={() => onSelectSource(module)}>
-                <IconListView />
+                <IconListView aria-hidden="true" />
                 <div>
                   <strong className="asset-title-line">
                     <span title={module.name}>{module.name}</span>
                   </strong>
-                  <span>{payload.summary.tableCounts[module.tableKey] ?? 0} 行 · {payload.tableColumns[module.tableKey]?.length ?? 0} 字段</span>
+                  <span>{(payload.summary.tableCounts[module.tableKey] ?? 0).toLocaleString()} 行 · {payload.tableColumns[module.tableKey]?.length ?? 0} 字段</span>
                 </div>
               </button>
               {canWrite && <div className="asset-item-actions">
@@ -215,9 +222,13 @@ export function AssetPanel({
           </button>}
         </div>
       )}
+      {area === 'views' && draftCount > 0 && <label className="asset-draft-filter">
+        <input type="checkbox" checked={onlyDrafts} onChange={e => setOnlyDrafts(e.target.checked)} />
+        只看未保存的视图 · {draftCount}
+      </label>}
       {area === 'views' && (
-        <div className="asset-list">
-          {payload.config.tableViews.length ? payload.config.tableViews.map((view: TableViewConfig) => {
+        <div className="asset-list" ref={activeList}>
+          {views.length ? views.map((view: TableViewConfig) => {
             const isPivot = getViewAnalysisType(view) === 'pivot';
             return <div key={view.viewKey} className={view.viewKey === activeViewKey ? 'asset-item active' : 'asset-item'}>
               <button type="button" className="asset-item-main" onClick={() => onSelectView(view)}>
@@ -225,6 +236,7 @@ export function AssetPanel({
                 <div>
                   <strong className="asset-title-line">
                     <span title={view.name}>{view.name}</span>
+                    {viewDrafts?.read(view) && <small className="view-draft-mark">未保存</small>}
                   </strong>
                   <span>{isPivot ? `透视表${view.tagName ? ` · ${view.tagName}` : ''}` : view.tagName || '明细视图'}</span>
                 </div>
@@ -237,8 +249,8 @@ export function AssetPanel({
             </div>;
           }) : (
             <div className="asset-empty">
-              <strong>暂无分析视图</strong>
-              <span>保存明细视图或透视视图后会出现在这里。</span>
+              <strong>{hasSearch ? '没有匹配的视图' : '暂无分析视图'}</strong>
+              <span>{hasSearch ? '可按名称、标签或来源表查找。' : '保存明细视图或透视视图后会出现在这里。'}</span>
             </div>
           )}
         </div>

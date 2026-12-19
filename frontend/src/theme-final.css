@@ -384,7 +384,7 @@ html[data-bi-theme-mode="dark"] .bi-shell .chart-canvas.interactive:hover,
 html[data-bi-theme-mode="dark"] .bi-shell .layout-widget-shell:hover .chart-canvas,
 html[data-bi-theme-mode="dark"] .bi-shell .layout-widget-shell .widget-card:hover .chart-canvas,
 html[data-bi-theme-mode="dark"] .bi-shell .layout-widget-shell .widget-card.selected .chart-canvas,
-html[data-bi-theme-mode="dark"] .bi-shell .chart-canvas > div,
+html[data-bi-theme-mode="dark"] .bi-shell .chart-canvas > div:has(> canvas),
 html[data-bi-theme-mode="dark"] .bi-shell .chart-canvas canvas {
 background: transparent !important;
 }

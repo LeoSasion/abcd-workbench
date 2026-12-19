@@ -44,16 +44,10 @@ from workspace_paths import (
     workspaces_root,
 )
 from workspace_schema import (
-    CALCULATED_FIELD_TABLE,
     DASHBOARD_CONFIG_TABLE,
     DASHBOARD_WIDGET_TABLE,
-    IMPORT_POLICY_TABLE,
-    LOCAL_SECRET_TABLE,
-    METRIC_TABLE,
     NAV_TABLE,
-    RELATION_TABLE,
-    SEMANTIC_FIELD_TABLE,
-    TABLE_FIELD_TABLE,
+    PRODUCT_METADATA_TABLES,
     TABLE_VIEW_TABLE,
 )
 from workspace_snapshot_lifecycle import (
@@ -83,32 +77,6 @@ _USER_WORKSPACE_UPDATE_ACTIONS = frozenset({
 })
 USER_WORKSPACE_PURGE_REPLAY_PROOF_SCHEMA = "abcd-user-workspace-purge-replay-proof/v1"
 USER_WORKSPACE_PURGE_REPLAY_PROOF_PATTERN = re.compile(r"^[A-Za-z0-9_-]{43,128}$")
-PRODUCT_METADATA_TABLES = frozenset({
-    "WebAgent会话",
-    "Agent运行",
-    "Agent运行事件",
-    "业务知识",
-    "主题配色",
-    DASHBOARD_WIDGET_TABLE,
-    "仪表盘版本",
-    DASHBOARD_CONFIG_TABLE,
-    "关系验证历史",
-    "字段画像缓存",
-    SEMANTIC_FIELD_TABLE,
-    "导入任务日志",
-    NAV_TABLE,
-    METRIC_TABLE,
-    "操作审计",
-    RELATION_TABLE,
-    IMPORT_POLICY_TABLE,
-    "数据连接器",
-    LOCAL_SECRET_TABLE,
-    "用户偏好",
-    TABLE_FIELD_TABLE,
-    TABLE_VIEW_TABLE,
-    CALCULATED_FIELD_TABLE,
-    "运行事件",
-})
 
 
 class WorkspaceMutationPendingRepair(WorkspaceMutationError):
@@ -630,6 +598,19 @@ def _workspace_mutation_intent_reader(project_root: Path) -> Iterator[sqlite3.Co
         _ensure_credential_schema(connection)
         connection.commit()
         yield connection
+
+
+def count_pending_workspace_repairs(project_root: Path, *, user_workspace_key: str, workspace_key: str) -> int:
+    """Read a scoped count only, without fetching any mutation details or modifying the registry."""
+    owner = _validated_workspace_key(user_workspace_key, "用户工作区")
+    sandbox = _validated_workspace_key(workspace_key)
+    uri = credential_database_path(project_root).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=1)) as connection:
+        return int(connection.execute(
+            """SELECT COUNT(*) FROM workspace_mutation_intents
+               WHERE status = 'pending_repair' AND user_workspace_key = ? AND workspace_key = ?""",
+            (owner, sandbox),
+        ).fetchone()[0])
 
 
 def list_workspace_mutation_intents(
@@ -2404,6 +2385,9 @@ def _create_workspace_once(
                     target_engine,
                     project_root=project_root,
                 ).create_consistent_copy(source_database, target_database)
+                from trade_history_store import bind_workspace_copy
+
+                bind_workspace_copy(project_root, target_database, parent_key, source_workspace["key"], key)
             elif mode == "blank":
                 from storage_engine import create_blank_duckdb_database
 
@@ -2463,18 +2447,12 @@ def _create_workspace_once(
                 settings_registry.clear_created_context_settings(project_root, workspace_key=key if 'key' in locals() else None)
             except Exception as error:
                 repair_errors.append(f"settings rollback: {error}")
-            if target_database.exists():
-                try:
-                    target_database.unlink()
-                except Exception as error:
-                    repair_errors.append(f"database rollback: {error}")
-            current = target_database.parent
-            while current != workspaces_root(project_root) and current.exists():
-                try:
-                    current.rmdir()
-                except OSError:
-                    break
-                current = current.parent
+            try:
+                _cleanup_unregistered_workspace_artifacts(
+                    project_root, default_db_path, target_database, parent_key, key,
+                )
+            except Exception as error:
+                repair_errors.append(f"database rollback: {error}")
             if repair_errors:
                 raise WorkspaceMutationRepairRequired(
                     "工作区创建失败且补偿不完整：" + "; ".join(repair_errors),
@@ -2891,7 +2869,9 @@ def ensure_workspace_restore_target(
             )
             return workspace
 
-        _cleanup_unregistered_workspace_artifacts(project_root, expected_target)
+        _cleanup_unregistered_workspace_artifacts(
+            project_root, default_db_path, expected_target, parent_key, target_key,
+        )
         return _create_workspace_once(
             project_root,
             default_db_path,
@@ -3367,21 +3347,55 @@ def _workspace_intent_relative_path(project_root: Path, database_path: Path) -> 
         raise WorkspaceMutationRepairRequired(f"工作区数据库不在项目目录内：{database_path}") from error
 
 
-def _cleanup_unregistered_workspace_artifacts(project_root: Path, database_path: Path) -> None:
-    workspace_root = workspaces_root(project_root)
-    target = database_path.resolve()
-    if workspace_root not in target.parents:
-        raise WorkspaceMutationRepairRequired(f"拒绝清理工作区目录外的创建残留：{target}")
-    for path in (target, Path(f"{target}-wal"), Path(f"{target}-shm")):
-        if path.exists():
-            path.unlink()
-    current = target.parent
-    while current != workspace_root and workspace_root in current.parents and current.exists():
-        try:
-            current.rmdir()
-        except OSError:
-            break
-        current = current.parent
+def _cleanup_unregistered_workspace_artifacts(
+    project_root: Path,
+    default_db_path: Path,
+    database_path: Path,
+    user_workspace_key: str,
+    workspace_key: str,
+) -> None:
+    """Remove only the unpublished DuckDB candidate owned by this creation plan."""
+    owner = _validated_workspace_key(user_workspace_key, "用户工作区")
+    key = _validated_workspace_key(workspace_key)
+    target = workspaces_root(project_root) / owner / key / WORKSPACE_DATABASE_NAME
+    with workspace_registry_lifecycle(project_root):
+        _require_workspace_database_path_without_links(workspaces_root(project_root), target)
+        if database_path != target or target.resolve() != target:
+            raise WorkspaceMutationRepairRequired("创建残留路径与工作区双键不一致")
+        registry = load_workspace_registry(project_root, default_db_path)
+        for item in registry["workspaces"]:
+            if not isinstance(item, dict):
+                continue
+            registered = project_root / str(item["databasePath"])
+            if item.get("key") == key or registered.resolve().parent == target.parent:
+                raise WorkspaceMutationRepairRequired("拒绝清理已注册的工作区目录")
+        if not target.parent.exists():
+            return
+        # Validate the entire directory before the first removal. DuckDB opens
+        # create temp/ even for validation, before registry publication.
+        spill = target.parent / "temp"
+        wal = target.with_name(target.name + ".wal")
+        for entry in target.parent.iterdir():
+            if path_is_symlink_or_junction(entry):
+                raise WorkspaceMutationRepairRequired("工作区创建残留不能包含链接")
+            if entry == spill:
+                if not spill.is_dir() or any(spill.iterdir()):
+                    raise WorkspaceMutationRepairRequired("工作区临时目录不是空目录")
+            elif entry not in (target, wal) or not entry.is_file() or entry.stat().st_nlink != 1:
+                raise WorkspaceMutationRepairRequired("工作区创建目录含未确认的工件")
+        # A copy can be interrupted after creating the destination but before
+        # the first write. An empty destination cannot own a recovery log.
+        if target.is_file() and target.stat().st_size:
+            with target.open("rb") as stream:
+                if stream.read(12)[8:] != b"DUCK":
+                    raise WorkspaceMutationRepairRequired("创建残留不是可识别的 DuckDB 文件")
+        elif wal.exists():
+            raise WorkspaceMutationRepairRequired("工作区创建目录存在孤立的日志文件")
+        if spill.exists():
+            spill.rmdir()
+        wal.unlink(missing_ok=True)
+        target.unlink(missing_ok=True)
+        target.parent.rmdir()
 
 
 def _cleanup_workspace_tombstones(
@@ -3632,6 +3646,20 @@ def _reconcile_workspace_mutation_intent(
         # Startup recovery holds the sandbox lifecycle lock through settlement.
         return _reconcile_workspace_storage_switch_intent(project_root, default_db_path, intent)
 
+    if action in {"workspace.create", "workspace.user.create"}:
+        owner_field = "userWorkspaceKey" if action == "workspace.create" else "targetUserWorkspaceKey"
+        owner = _validated_workspace_key(payload.get(owner_field), "用户工作区")
+        key = _validated_workspace_key(payload.get("targetWorkspaceKey"))
+        expected = (Path("workspaces") / owner / key / WORKSPACE_DATABASE_NAME).as_posix()
+        if (
+            intent.get("userWorkspaceKey") != owner or intent.get("workspaceKey") != key
+            or payload.get("targetDatabasePath") != expected
+            or payload.get("storageEngine") != WORKSPACE_STORAGE_ENGINE
+            or sha256_compact_sorted_json(payload)
+            != intent.get("payloadDigest")
+        ):
+            raise WorkspaceMutationRepairRequired("工作区创建意图的作用域、路径或摘要不一致", intent)
+
     if action == "workspace.create":
         registry = load_workspace_registry(project_root, default_db_path)
         parent_key = _validated_workspace_key(payload.get("userWorkspaceKey"), "用户工作区")
@@ -3659,8 +3687,8 @@ def _reconcile_workspace_mutation_intent(
                 source_workspace_key=str(payload.get("sourceWorkspaceKey") or DEFAULT_WORKSPACE_KEY),
             )
             return workspace
+        _cleanup_unregistered_workspace_artifacts(project_root, default_db_path, database_path, parent_key, workspace_key)
         settings_registry.clear_created_context_settings(project_root, workspace_key=workspace_key)
-        _cleanup_unregistered_workspace_artifacts(project_root, database_path)
         return _create_workspace_once(
             project_root,
             default_db_path,
@@ -3706,13 +3734,13 @@ def _reconcile_workspace_mutation_intent(
             return [public_user_workspace(project_root, user_workspace), primary_workspace]
         if password_required and password is None:
             raise WorkspaceMutationPendingRepair("用户工作区恢复需要原请求重新提供密码", intent)
+        _cleanup_unregistered_workspace_artifacts(project_root, default_db_path, database_path, user_key, workspace_key)
         settings_registry.clear_created_context_settings(
             project_root,
             user_workspace_key=user_key,
             workspace_key=workspace_key,
         )
         _write_credential(project_root, user_key, None)
-        _cleanup_unregistered_workspace_artifacts(project_root, database_path)
         created_user, created_workspace = _create_user_workspace_once(
             project_root,
             default_db_path,

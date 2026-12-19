@@ -3,6 +3,7 @@ import type {
   DashboardDataPayload,
   DashboardFilterRule,
   DataRelationshipConfig,
+  RelationshipSaveDraft,
   DataRelationshipFieldMapping,
   DataRelationshipJoinType,
   DataRelationshipPreview,
@@ -33,20 +34,8 @@ export async function recommendRelationships(payload: { limit?: number } = {}, o
   return postJson('/api/relationship-recommendations', payload, options);
 }
 
-export async function saveRelationship(payload: {
-  relationKey?: string;
-  name: string;
-  leftTableKey: string;
-  rightTableKey: string;
-  fieldMappings: DataRelationshipFieldMapping[];
+export async function saveRelationship(payload: Omit<RelationshipSaveDraft, 'relationFilters'> & {
   relationFilters?: DataRelationshipConfig['relationFilters'];
-  preAggregation?: DataRelationshipConfig['preAggregation'];
-  validation?: DataRelationshipConfig['validation'];
-  talentSync?: DataRelationshipConfig['talentSync'];
-  joinType: DataRelationshipJoinType;
-  enabled: boolean;
-  force?: boolean;
-  migrateWidgets?: boolean;
   createdBy?: 'manual' | 'agent' | string;
   domainEnhancementSource?: DomainEnhancementSource;
 }, options: ScopedRequestOptions = {}): Promise<DashboardDataPayload & {
@@ -63,10 +52,13 @@ export async function saveRelationship(payload: {
 export async function deleteRelationship(
   relation: DataRelationshipConfig,
   options: ScopedRequestOptions = {},
-  requestPayload: { force?: boolean } = {},
+  requestPayload: Pick<RelationshipSaveDraft, 'force' | 'confirmedWidgets' | 'confirmedViews'> = {},
 ): Promise<DashboardDataPayload & { deletedRelationship?: string }> {
   return postJson(`/api/relationships/${encodeURIComponent(relation.relationKey)}`, {
     action: 'delete',
+    expectedRelationshipRevision: relation.relationshipRevision,
+    confirmedWidgets: requestPayload.confirmedWidgets,
+    confirmedViews: requestPayload.confirmedViews,
     force: requestPayload.force === true,
   }, options);
 }

@@ -539,7 +539,7 @@ requirePattern(
 );
 requirePattern(
   hookSection,
-  /if \(!queryRequest\.canPublish\(lease\)\) return;[\s\S]*?setAccepted\(\{ scopeKey, result: response\[resultKey\] \}\);[\s\S]*?queryRequest\.complete\(lease, response\.operation\)/,
+  /if \(!queryRequest\.canPublish\(lease\)\) return;[\s\S]*?setAccepted\(\{ scopeKey, result: response\[resultKey\], dataRevision, shape, requestSignature \}\);[\s\S]*?queryRequest\.complete\(lease, response\.operation\)/,
   'table-query-hook-result-missing-operation-guard',
   'useTableQueryResult should only apply current results and record the completion receipt.',
 );
@@ -654,19 +654,19 @@ requirePattern(
 );
 requirePattern(
   widgetSection,
-  /const useSampleAggregationFallback = Boolean\(tableQuery\.error\) && !hasSqlAggregateResult;[\s\S]*?const sampleAggregationFallbackMessage = useSampleAggregationFallback \? `数据查询失败，当前仅显示样本兜底结果：\$\{tableQuery\.error\}` : '';/,
+  /const useSampleAggregationFallback = Boolean\(tableQuery\.error\) && !hasSqlAggregateResult && !formulaMetric[\s\S]*?const sampleAggregationFallbackMessage = useSampleAggregationFallback \? `数据查询失败，当前仅显示样本兜底结果：\$\{tableQuery\.error\}` : '';/,
   'widget-sql-aggregation-fallback-not-explicit',
   'Dashboard widgets should only use frontend aggregation as an explicitly labelled sample fallback after backend SQL errors.',
 );
 requirePattern(
   widgetSection,
-  /: useSampleAggregationFallback && dimension\s*\?\s*aggregateRows\(/,
+  /if \(useSampleAggregationFallback && dimension\) \{\s*return aggregateRows\(rows,/,
   'widget-chart-aggregation-not-gated-by-sql-error',
   'Chart aggregation should be SQL-first; aggregateRows should only run after backend SQL errors.',
 );
 requirePattern(
   widgetSection,
-  /: useSampleAggregationFallback && dimension\s*\?\s*aggregateRows\(slicerRows,/,
+  /: useSampleAggregationFallback && dimension\s*\?\s*aggregateRows\(rows,/,
   'widget-slicer-aggregation-not-gated-by-sql-error',
   'Slicer option aggregation should be SQL-first; aggregateRows should only run after backend SQL errors.',
 );
@@ -678,7 +678,7 @@ forbidPattern(
 );
 requirePattern(
   drilldownSection,
-  /query: drilldownQuery, pageIndex: drilldownPageIndex,[\s\S]*?} = usePaginatedTableQuery\(payload, useMemo<TableQueryRequest \| null>\(\(\) => \{[\s\S]*?mode: 'detail',/,
+  /const detailRequest: TableQueryRequest \| null =[\s\S]*?mode: 'detail',[\s\S]*?query: drilldownQuery, pageIndex: drilldownPageIndex,[\s\S]*?} = usePaginatedTableQuery\(payload, detailRequest,[\s\S]*?dataRevision\)/,
   'drilldown-detail-query-missing-sql-pagination',
   'Dashboard drilldown should use the shared backend detail pagination owner.',
 );
@@ -703,10 +703,659 @@ if (/previewQuery|previewRows|fallbackPreview/.test(sourceSection)) {
   );
 }
 
+// Render the real card, header and model against a synthetic query hook without a browser or service.
+function testDashboardMetricResults() {
+  const require = createRequire(path.join(projectRoot, 'frontend/package.json'));
+  const ts = require('typescript');
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const modules = new Map();
+  const requests = [], exports = [], buttons = {};
+  let query, openDetail, clickPoint, pointFilters, selection, panelFilters;
+  const options = new Map();
+  function load(name) {
+    if (name === 'react/jsx-runtime') {
+      const jsx = require(name);
+      return { ...jsx, jsxs(type, props, key) {
+        if (props.role === 'option') options.set(props.title, props);
+        return jsx.jsxs(type, props, key);
+      } };
+    }
+    if (name === 'react') return { ...React, useState: initial => React.useState(panelFilters && Array.isArray(initial)
+      ? panelFilters : initial === null && openDetail ? openDetail : initial) };
+    if (name === './useTableQueryResult') return {
+      useWorkspaceQueryResult: () => query,
+      DEFAULT_TABLE_QUERY_PAGE_SIZE: 50, TABLE_QUERY_EXPORT_LIMIT: 10000,
+      getTableQueryPageCount: (rows, size) => Math.max(1, Math.ceil(rows / size)),
+      usePaginatedTableQuery(payload, request, resetOn, revision) {
+        return { query: load('./useTableQueryResult').useTableQueryResult(payload, request && { ...request, offset: 0, limit: 50 }, revision),
+          pageIndex: 0, pageSize: 50 };
+      },
+      useTableQueryResult(payload, request, revision) {
+        if (!request) return {};
+        requests.push({ request, revision });
+        return query;
+      },
+    };
+    if (name === './useOperationRequest') return { useOperationRequest: () => ({
+      begin: () => ({ controller: new AbortController() }), canPublish: () => false, isCurrent: () => false,
+    }) };
+    if (name === './sourceApi') return { queryTable: async (request) => exports.push(request) };
+    if (name === './fileDownload') return {};
+    if (name.endsWith('/toast')) return { __esModule: true, default: { warning() {}, info() {}, success() {} } };
+    if (name === './Button') return { __esModule: true, default: (props) => { buttons[props.children] = props; return props.children; } };
+    if (name.endsWith('/sideSheet')) return { __esModule: true, default: ({ children, footer }) => React.createElement('div', {}, children, footer) };
+    if (name === './useNearViewport') return { useNearViewport: () => ({ ready: true }) };
+    if (name === './charting') return { Chart: ({ option, onPointClick }) => {
+      clickPoint = onPointClick;
+      return JSON.stringify(option);
+    }, buildChartOption: (_, rows) => rows };
+    if (name === '@douyinfe/semi-icons') return new Proxy({}, { get: () => () => null });
+    if (name.startsWith('@douyinfe/semi-ui/')) return { __esModule: true, default: ({ title, children }) => title ?? children };
+    if (name.endsWith('.css') || name === './DashboardPivotWidgetCard') return {};
+    if (!name.startsWith('.')) return require(name);
+    if (modules.has(name)) return modules.get(name);
+    const source = path.join(projectRoot, 'frontend/src', name);
+    const file = fs.existsSync(source + '.ts') ? source + '.ts' : source + '.tsx';
+    const module = { exports: {} };
+    modules.set(name, module.exports);
+    const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText;
+    new Function('require', 'module', 'exports', js)(load, module, module.exports);
+    return module.exports;
+  }
+  const { WidgetCard } = load('./DashboardWidgetCard');
+  const { DashboardFilterPanel } = load('./DashboardFilterPanel');
+  const { dashboardDataRevision } = load('./dashboardMetricValue');
+  const scope = { userWorkspaceKey: 'owner', key: 'main' };
+  const revision = (count, jobKey, workspace = scope, status = 'success') => dashboardDataRevision({
+    config: { importJobs: [{ jobKey, status }] }, summary: { tableCounts: { sales: count } }, workspace,
+  });
+  assert.match(dashboardSection, /<WidgetCard\s+key=\{dataRevision\}/);
+  assert.notEqual(revision(2, 'first'), revision(3, 'first'), 'append invalidates a mounted widget');
+  assert.notEqual(revision(2, 'first'), revision(2, 'replace'), 'same-sized import also refreshes results');
+  assert.notEqual(revision(2, 'first'), revision(2, 'first', { ...scope, userWorkspaceKey: 'other' }));
+  assert.notEqual(revision(2, 'first'), revision(2, 'first', { ...scope, key: 'other' }));
+  assert.equal(revision(2, 'a', scope, 'failed'), revision(2, 'b', scope, 'failed'));
+  const payload = {
+    workspace: { userWorkspaceKey: 'user-main', key: 'main' },
+    summary: { tableCounts: { sales: 1 } },
+    config: {
+      tableFields: [], navigation: [{ type: 'table', tableKey: 'sales', name: '销售' }],
+      tableViews: [{ viewKey: 'view', tableKey: 'sales', config: { search: 'A' } }],
+      metricDefinitions: [{ metricKey: 'saved', metricType: 'formula', tableKey: 'sales', name: '退款率' }],
+    },
+    tableColumns: { sales: ['store', 'amount'] }, tableData: { sales: [{ store: 'sample', amount: '123' }] },
+    chartCapabilities: { capabilities: [{ type: 'metric' }, { type: 'bar' }] },
+  };
+  const card = {
+    id: 'card', type: 'metric', tableKey: 'sales', title: '金额', measure: 'amount', aggregation: 'sum',
+    analysisDefinition: { metrics: [{ unit: 'currency' }], conditions: [] },
+    analysisReceipt: { status: 'executed', reconciliation: { status: 'passed' } },
+  };
+  const render = (changes = {}, filters = []) => renderToStaticMarkup(React.createElement(WidgetCard, {
+    widget: { ...card, ...changes }, payload, filters, editMode: false,
+    onCrossFilter: (_, field, value, points) => { pointFilters = points; },
+    onSetFieldFilter: (_, field, operator, value) => { selection = [field, operator, value]; },
+  }));
+  const result = (value, filteredRows = 2) => ({
+    status: 'succeeded', result: { mode: 'aggregate', metricName: 'value', rows: [{ value }], filteredRows },
+  });
+  const crossTable = () => renderToStaticMarkup(React.createElement(WidgetCard, {
+    widget: { id: 'linked', title: '跨表', type: 'bar', dataMode: 'relationship',
+      relationship: { leftTableKey: 'sales', rightTableKey: 'shops', joinType: 'left',
+        fieldMappings: [{ leftField: 'store', rightField: 'code' }],
+        groupFields: [{ side: 'left', field: 'store' }], aggregation: 'count' } },
+    payload: { ...payload, tableColumns: { ...payload.tableColumns, shops: ['code'] },
+      config: { ...payload.config, relationships: [], navigation: [...payload.config.navigation, { type: 'table', tableKey: 'shops', name: '店铺' }] } },
+    filters: [], editMode: false,
+  }));
+  const lastCrossTableResult = { groups: [{ outputName: 'store' }], metricName: 'count', rows: [{ store: 'A', count: 2 }] };
+  query = { status: 'succeeded', result: lastCrossTableResult };
+  assert.match(crossTable(), /双击联动/);
+  assert.equal(typeof clickPoint, 'function');
+  for (const status of ['succeeded', 'running', 'failed', 'canceled']) {
+    query = { status, result: lastCrossTableResult, hasPreviousResult: true };
+    const html = crossTable();
+    assert.match(html, /上次结果/);
+    assert.doesNotMatch(html, /双击联动/);
+    assert.equal(clickPoint, undefined, 'Previous relationship rows must not change current filters');
+  }
+  const formula = { measure: undefined, aggregation: 'count', metricFormulaText: 'SAFE_DIVIDE(SUM([amount]),0)', valueFormat: 'percent' };
+  const saved = { measure: undefined, aggregation: 'count', metricKey: 'saved', valueFormat: 'percent' };
+  query = result(0.0012);
+  for (const metric of [formula, saved]) assert.match(render(metric), /<strong>0\.12%<\/strong>/);
+  query = result(0);
+  assert.match(render(), /<strong>0\.00<\/strong>/);
+  assert.match(render(formula), /<strong>0\.00%<\/strong>/);
+  assert.match(render(), /保存时已对账/);
+  const filter = { id: 'store-scope', sourceTableKey: 'sales', field: 'store', value: 'A', operator: 'equals' };
+  assert.match(render({}, [filter]), /当前筛选待核验/);
+  assert.match(render({ viewKey: 'view' }), /当前筛选待核验/);
+  assert.match(render({}, [{ ...filter, sourceTableKey: 'other' }]), /保存时已对账/);
+  assert.match(render({ analysisReceipt: { status: 'stale' } }), /口径已变更/);
+  for (const empty of [null, undefined, '', '  ', false, 'invalid', Infinity]) {
+    query = result(empty);
+    assert.match(render(formula), /指标值为空或无效/);
+    assert.doesNotMatch(render(saved), /<strong>|已对账/);
+  }
+  query = result(0, 0);
+  assert.match(render(formula), /当前范围无数据/);
+  for (const aggregation of ['count', 'count-distinct']) assert.match(render({ aggregation }), /<strong>0<\/strong>/);
+  const failure = { status: 'failed', error: 'synthetic failure' };
+  const sourceExport = () => {
+    renderToStaticMarkup(React.createElement(DashboardFilterPanel, {
+      payload, scope: 'table', tableKey: 'sales', filters: [], setFilters() {},
+    }));
+    return buttons['导出 CSV'];
+  };
+  for (query of [failure, { ...result(5), hasPreviousResult: true }, { status: 'running' }, result(0, 0)]) {
+    assert.equal(sourceExport().disabled, true, 'source export requires a current, successful preview');
+  }
+  query = result(5);
+  assert.equal(sourceExport().disabled, false);
+  const beforeReplace = requests.at(-1).revision;
+  payload.config.importJobs = [{ jobKey: 'same-size-replacement', status: 'succeeded' }];
+  sourceExport();
+  assert.notEqual(requests.at(-1).revision, beforeReplace, 'table preview must refresh after same-size replacement');
+  delete payload.config.importJobs;
+  const previewCount = requests.length;
+  panelFilters = [{ ...filter, enabled: true, field: 'removed' }];
+  assert.equal(sourceExport().disabled, true);
+  panelFilters[0].field = 'store';
+  payload.config.tableFields = payload.tableColumns.sales.map(name => ({ tableKey: 'sales', name, filterable: false }));
+  assert.equal(sourceExport().disabled, true);
+  assert.equal(requests.length, previewCount, 'a lost filter must not result in an unfiltered preview');
+  panelFilters[0].enabled = false;
+  sourceExport();
+  assert.equal(requests.length, previewCount + 1);
+  panelFilters = undefined;
+  payload.config.tableFields = [];
+  query = failure;
+  for (const metric of [formula, saved]) {
+    assert.match(render(metric), /暂无统计结果/);
+    assert.doesNotMatch(render(metric), /样本兜底|已对账|<strong>\d/);
+    assert.doesNotMatch(render({ ...metric, type: 'bar', dimension: 'store' }), /样本兜底|sample|已对账/);
+  }
+  assert.match(render({ type: 'bar', dimension: 'store' }), /样本兜底/);
+  query = { ...result(5), ...failure, hasPreviousResult: true };
+  assert.match(render(), /上次结果/);
+  const staleChart = render({ type: 'bar', dimension: 'store' });
+  assert.match(staleChart, /上次结果/);
+  assert.doesNotMatch(staleChart, /双击联动|明细下钻/);
+  assert.doesNotMatch(render(), /已对账|明细下钻/);
+  query = result(null);
+  query.result.rows = [{ store: 'valid', value: 0 }, { store: 'unknown', value: null }];
+  const chart = render({ ...formula, type: 'bar', dimension: 'store' });
+  assert.match(chart, /valid/);
+  assert.match(chart, /已略过 1 个空值或无效值/);
+  assert.doesNotMatch(chart, /unknown/);
+
+  const previous = query;
+  query = { status: 'running', loading: true, elapsedMs: 10, hasPreviousResult: true,
+    result: { mode: 'detail', columns: ['store'], rows: [{ store: '原门店' }], filteredRows: 1 } };
+  assert.match(render({ type: 'table' }), /上次结果[\s\S]*原门店/);
+  const capabilities = payload.chartCapabilities;
+  payload.chartCapabilities = JSON.parse(fs.readFileSync(path.join(projectRoot, 'config/chart_capabilities.json'), 'utf8'));
+  payload.tableColumns.sales.push('region');
+  query = result(null);
+  query.result.groups = [{ outputName: 'store' }, { outputName: 'region' }];
+  query.result.rows = ['', '（空值）', '未分类', 'amount'].map((region, value) => ({ store: 'A', region, value }));
+  for (const type of ['stacked-bar', 'heatmap', 'treemap']) {
+    const markup = render({ type, dimension: 'store', secondaryDimension: 'region' });
+    for (const label of ['（空值 · 2）', '（空值）', '未分类', 'amount']) assert(markup.includes(label), markup);
+    for (const label of ['（空值 · 2）', '（空值）', '未分类']) {
+      clickPoint('A', label);
+      assert.deepEqual(pointFilters.map(p => [p.field, p.operator, p.value]), [
+        ['store', 'equals', 'A'], label === '（空值 · 2）' ? ['region', 'empty', ''] : ['region', 'equals', label],
+      ]);
+    }
+    clickPoint('A');
+    assert.equal(pointFilters, undefined, 'a parent click has no secondary dimension');
+  }
+  payload.tableColumns.sales.pop();
+  payload.chartCapabilities = capabilities;
+  query = previous;
+  const { DashboardSlicerControls } = load('./DashboardSlicerControls');
+  function selectBlank(multi, activeFilter, name = '（空值 · 2）') {
+    options.clear();
+    const calls = [];
+    renderToStaticMarkup(React.createElement(DashboardSlicerControls, {
+      widget: { id: 's', slicerMultiSelect: multi }, dimension: 'store', activeFilter, blank: '（空值 · 2）',
+      items: ['（空值）', '（空值 · 2）'].map(name => ({ name, value: 1 })),
+      onSetFilter: (...args) => calls.push(args.slice(0, 3)), onClearFilter: () => calls.push('clear'),
+    }));
+    assert.equal(options.get('（空值 · 2）')['aria-selected'], activeFilter?.operator === 'empty');
+    options.get(name).onClick({ stopPropagation() {} });
+    return calls;
+  }
+  for (const multi of [false, true]) {
+    assert.deepEqual(selectBlank(multi), [['store', 'empty', '']]);
+    assert.deepEqual(selectBlank(multi, { operator: 'empty', value: '' }), ['clear']);
+  }
+  assert.deepEqual(selectBlank(false, undefined, '（空值）'), [['store', 'equals', '（空值）']]);
+  assert.deepEqual(selectBlank(true, { operator: 'in', value: '["A"]' }), []);
+  assert.deepEqual(selectBlank(true, { operator: 'empty', value: '' }, '（空值）'), []);
+  const rangeWidget = { type: 'slicer', dimension: 'amount', slicerDisplay: 'range', measure: undefined };
+  const rangeRules = [['between', '[0,10]'], ['gte', '0'], ['lt', '5']].map(([operator, value], i) => ({
+    id: operator, operator, value, field: 'amount', sourceTableKey: 'sales', origin: 'interactive-filter',
+    sourceWidgetId: i ? 'histogram' : card.id, enabled: true,
+  }));
+  render(rangeWidget, rangeRules);
+  assert.deepEqual(requests.at(-1).request.filters.map(f => f.operator), ['between', 'gte', 'lt']);
+  render({ ...rangeWidget, slicerDisplay: 'list' }, rangeRules);
+  assert.deepEqual(requests.at(-1).request.filters.map(f => f.operator), ['gte', 'lt']);
+  const list = { ...rangeWidget, slicerDisplay: 'list' };
+  for (const status of ['running', 'failed']) {
+    query = { status, error: status === 'failed' ? 'failed' : '', hasPreviousResult: true,
+      result: { mode: 'aggregate', groups: [{ outputName: 'store' }], rows: [{ store: '华北', 记录数: 4 }] } };
+    options.clear();
+    render(list);
+    assert.equal(options.size, 0, 'a previous dimension must not supply clickable options');
+  }
+  const sample = payload.tableData.sales;
+  payload.tableData.sales = [null, ' ', '未填写', '（空值）'].map(store => ({ store }));
+  query = { status: 'failed', error: 'failed' };
+  options.clear();
+  render({ ...list, dimension: 'store' });
+  for (const label of ['（空值 · 2）', '未填写', '（空值）']) {
+    options.get(label).onClick({ stopPropagation() {} });
+    assert.deepEqual(selection, label === '（空值 · 2）' ? ['store', 'empty', ''] : ['store', 'equals', label]);
+  }
+  payload.tableData.sales = sample;
+  query = previous;
+
+  // A saved metric may have its own row filters, including one-sided ranges.
+  // Reopen the dashboard, then drive both export entry points and save the drilldown.
+  const { restoreDashboardState, getDashboardWidgetSourceSummary } = load('./dashboardModel');
+  const { useDashboardEditorController } = load('./useDashboardEditorController');
+  const { DashboardDrilldownPanel } = load('./DashboardDrilldownPanel');
+  const sort = { field: 'amount', direction: 'desc' };
+  const metricFilter = { field: 'amount', operator: 'between', value: ['', 10] };
+  const definition = payload.config.metricDefinitions[0];
+  definition.filters = [metricFilter];
+  payload.summary = { tableCounts: { sales: 100 } };
+  Object.assign(payload.config.tableViews[0].config, { sort, columns: ['amount', 'store'], searchTerms: ['shop 12'] });
+  const config = { schemaVersion: 1, ...saved, metricName: definition.name, viewKey: 'view' };
+  const restore = (overrides) => {
+    payload.config.dashboardModules = [{ moduleKey: 'm', dashboardKey: 'd', sourceKey: 'sales', chartType: 'metric', title: '退款率', config, ...overrides }];
+    return restoreDashboardState(payload, 'd').widgets[0];
+  };
+  payload.tableColumns.sales.push('order_number');
+  payload.tableData.sales[0].order_number = '12';
+  for (const aggregation of ['sum', 'count-distinct']) {
+    const title = '按 order_number 统计';
+    const explicit = restore({ title, config: { schemaVersion: 1, measure: 'order_number', aggregation } });
+    assert.equal(explicit.measure, 'order_number');
+    assert.equal(explicit.title, title);
+    render(explicit);
+    assert.equal(requests.at(-1).request.measure, 'order_number');
+    assert.equal(requests.at(-1).request.aggregation, aggregation);
+  }
+  payload.tableColumns.sales.pop();
+  delete payload.tableData.sales[0].order_number;
+  const basic = { metricKey: 'total', metricType: 'basic', tableKey: 'sales', name: '销售金额', field: 'amount', aggregation: 'sum' };
+  payload.config.metricDefinitions = [{ ...basic, tableKey: 'other', name: '其他表金额' }, basic];
+  const basicBar = restore({
+    chartType: 'bar', config: { ...config, metricKey: basic.metricKey, metricName: '旧名称', dimension: 'store', sortBy: 'metric' },
+  });
+  assert.match(render(basicBar, [filter]), /基础指标 · 销售金额/);
+  assert.equal(requests.at(-1).request.metricKey, basic.metricKey);
+  assert.equal(requests.at(-1).request.sort[0].field, basic.name, 'sort by the live metric output, not COUNT or the saved name');
+  render({ ...basicBar, sortBy: 'dimension' });
+  assert.equal(requests.at(-1).request.sort[0].field, 'store');
+  payload.config.metricDefinitions = [definition];
+  const restored = restore();
+  let selected = restored;
+  assert.equal(restored.metricName, definition.name);
+  for (const widget of [restored, restore({ chartType: 'bar' })]) {
+    render(widget, [filter]);
+    assert.equal(requests.at(-1).request.metricKey, 'saved', 'reopening the dashboard must not switch to COUNT');
+    if (widget.type === 'bar') assert.equal(requests.at(-1).request.sort[0].field, definition.name);
+  }
+  const { filters, search, searchTerms } = requests.at(-1).request;
+  assert.deepEqual(searchTerms, ['shop 12']);
+  assert.equal(search, 'A');
+  assert.equal(filters[0].field, 'store');
+  query = { status: 'succeeded', result: { mode: 'detail', rows: [], filteredRows: 7, totalRows: 100, filters: [metricFilter, ...filters] } };
+  let linked;
+  const props = { payload, filters: [filter], dataRevision: 'refresh-2', setFilters: update => { linked = update([])[0]; } };
+  let controller, view;
+  function Controller() {
+    controller = useDashboardEditorController({ ...props, widgets: [selected], exportWidget: selected, layout: [] });
+    return null;
+  }
+  renderToStaticMarkup(React.createElement(Controller));
+  assert.equal(controller.exportFilteredCount, 7);
+  assert.deepEqual([controller.retryCount, controller.hasColumns], [false, true]);
+  const count = requests.at(-1);
+  assert.equal(count.revision, props.dataRevision);
+  assert.equal(count.request.metricKey, 'saved');
+  assert.deepEqual(count.request.filters, filters);
+  const { buildPivotCellFilters } = load('./pivotModel');
+  controller.applyChartCrossFilter({ ...selected, type: 'line', dataMode: 'relationship', timeGrain: 'month', crossFilter: true,
+    relationship: { leftTableKey: 'sales', rightTableKey: 'refunds', groupFields: [{ field: 'store', side: 'left' }] },
+  }, 'store', '2026-03');
+  assert.deepEqual([linked.operator, linked.value], ['equals', '2026-03'], 'relationship lines group raw values');
+  for (const [timeGrain, value, range] of [
+    ['day', '2026-05-32'], ['month', '2026-13'], ['quarter', ' 2026-Q2 '], ['year', '2025-Q5'],
+    ['day', '2025-02-29'], ['month', '2024-02', ['2024-02-01', '2024-02-29']],
+    ['quarter', '2026-Q2', ['2026-04-01', '2026-06-30']], ['year', '2025', ['2025-01-01', '2025-12-31']],
+  ]) {
+    controller.applyChartCrossFilter({ ...selected, type: 'line', crossFilter: true, drillDown: false, timeGrain }, 'store', value);
+    assert.equal(linked.operator, range ? 'between' : 'equals', value);
+    assert.equal(linked.value, range ? JSON.stringify(range) : value);
+    const pivot = buildPivotCellFilters({ rows: [{ field: 'store', timeGrain }], columns: [] }, [value]);
+    assert.equal(pivot[0].operator, range ? 'gte' : 'equals', value);
+    assert.equal(pivot[0].value, range?.[0] ?? value);
+    if (range) assert.deepEqual([pivot[1].operator, pivot[1].value], ['lte', range[1]]);
+  }
+  void controller.exportFilteredRows();
+  const showDetail = () => renderToStaticMarkup(React.createElement(DashboardDrilldownPanel, {
+    ...props, drilldown: { widget: selected }, onSaveDrilldownView: (_, config) => { view = config; },
+  }));
+  showDetail();
+  const page = requests.at(-1);
+  assert.equal(page.revision, props.dataRevision);
+  assert.deepEqual(page.request, {
+    mode: 'detail', tableKey: 'sales', metricKey: 'saved', columns: ['amount', 'store'], filters,
+    search, searchTerms, searchColumns: ['store', 'amount'], sort: [sort], offset: 0, limit: 50,
+  });
+  void buttons['导出明细'].onClick();
+  assert.deepEqual(exports, Array(2).fill({ ...page.request, limit: 10000 }));
+  buttons['保存为视图'].onClick();
+  assert.equal(view.filters[0].value, '["",10]');
+  assert.equal(view.filters[1].field, 'store');
+  assert.deepEqual(view.sort, sort);
+  assert.equal(view.search, search);
+  assert.deepEqual(view.searchTerms, searchTerms);
+  assert.deepEqual(view.searchColumns, page.request.searchColumns);
+  for (const viewKey of ['view', undefined]) {
+    selected = restore({ chartType: 'table', config: { ...config, viewKey } });
+    render(selected, [filter]);
+    const detail = requests.at(-1).request;
+    assert.equal(detail.mode, 'detail');
+    assert.equal(detail.metricKey, 'saved', 'the detail card needs the metric definition filters');
+    renderToStaticMarkup(React.createElement(Controller));
+    assert.equal(requests.at(-1).request.metricKey, 'saved', 'table export count must use the same metric');
+    showDetail();
+    assert.equal(requests.at(-1).request.metricKey, 'saved', 'table drilldown must use the same metric');
+    const confirmed = query;
+    query = failure;
+    assert.doesNotMatch(render(selected), /样本明细|>sample</);
+    query = confirmed;
+  }
+  selected = restored;
+  query = { ...query, ...failure, hasPreviousResult: true };
+  showDetail();
+  assert(buttons['导出明细'].disabled && buttons['保存为视图'].disabled);
+  renderToStaticMarkup(React.createElement(Controller));
+  assert.equal(controller.exportFilteredCount, undefined, 'failed counts cannot use the last result or sample length');
+  assert.equal(controller.retryCount, true);
+  let rechecked = 0;
+  query = { ...query, retry: () => rechecked++ };
+  renderToStaticMarkup(React.createElement(Controller));
+  void controller.exportFilteredRows();
+  assert.equal(rechecked, 1);
+  assert.equal(exports.length, 2, 'count retry must never start a download');
+  function assertBrokenSource(widget, expectedMetric = 'saved') {
+    selected = widget;
+    assert.equal(widget.metricKey ?? '', expectedMetric);
+    assert(getDashboardWidgetSourceSummary(payload, widget).exportUnavailableReason);
+    const before = requests.length;
+    assert.match(render(widget), /missing-source-state/);
+    renderToStaticMarkup(React.createElement(Controller));
+    void controller.exportFilteredRows();
+    showDetail();
+    assert(buttons['导出明细'].disabled && buttons['保存为视图'].disabled);
+    assert.equal(requests.length, before, 'a broken source must not broaden any query');
+    assert.equal(exports.length, 2);
+  }
+  assertBrokenSource(restore({ config: { schemaVersion: 1, measure: '已删除金额', aggregation: 'sum' } }), '');
+  assertBrokenSource(restore({ chartType: 'bar', config: { ...config, dimension: '已删除店铺' } }));
+  for (const invalid of [{ ...definition, enabled: false }, { ...definition, tableKey: 'other' }, null]) {
+    payload.config.metricDefinitions = invalid ? [invalid] : [];
+    assertBrokenSource(restore());
+    assertBrokenSource(restore({ chartType: 'table' }));
+  }
+  payload.config.metricDefinitions = [definition];
+  const { getWidgetFilterEditor } = load('./dashboardModel');
+  const gone = { field: '旧净额', operator: 'gt', value: 0, enabled: true };
+  const local = restore({ config: { ...config, filters: [gone] } });
+  assertBrokenSource(local);
+  const editor = getWidgetFilterEditor(local, payload.tableColumns.sales, payload.tableColumns.sales);
+  assert(editor.editable && editor.filters[0].value === '0');
+  assert.deepEqual(editor.missing, ['旧净额']);
+  const repaired = { ...local, filters: [] };
+  assert.equal(getDashboardWidgetSourceSummary(payload, repaired).kind, 'view');
+  assert.equal(getDashboardWidgetSourceSummary(payload, { ...local, filters: [{ ...gone, enabled: false }] }).kind, 'view');
+  const viewConfig = payload.config.tableViews[0].config;
+  for (const badFilters of [[gone], { 旧净额: { operator: 'gt', value: 0 } }]) {
+    viewConfig.filters = badFilters;
+    assertBrokenSource(restore());
+  }
+  viewConfig.filters = [{ ...gone, enabled: false }];
+  assert.equal(getDashboardWidgetSourceSummary(payload, restore()).kind, 'view');
+  delete viewConfig.filters;
+  const calculated = { tableKey: 'sales', name: gone.field, valueType: 'number', enabled: true };
+  payload.config.calculatedFields = [calculated];
+  const scoped = restore({ config: { ...config, filters: [gone] } });
+  render(scoped);
+  assert.equal(requests.at(-1).request.filters[0].field, gone.field);
+  assert.equal(requests.at(-1).request.filters[0].value, '0');
+  selected = scoped;
+  renderToStaticMarkup(React.createElement(Controller));
+  assert(requests.at(-1).request.filters.some(rule => rule.field === gone.field));
+  showDetail();
+  assert(requests.at(-1).request.filters.some(rule => rule.field === gone.field));
+  calculated.enabled = false;
+  assertBrokenSource(scoped);
+  calculated.enabled = true;
+  const fields = { schemaVersion: 1, dimension: 'store', measure: 'amount', aggregation: 'sum' };
+  for (const chartType of ['stacked-bar', 'heatmap', 'treemap', 'scatter']) {
+    const role = chartType === 'scatter' ? 'secondaryMeasure' : 'secondaryDimension';
+    const secondary = value => restore({ chartType, config: { ...fields, [role]: value } });
+    const stale = secondary('已删除的字段');
+    assert.equal(stale[role], '已删除的字段');
+    assertBrokenSource(stale, '');
+    const valid = secondary(gone.field);
+    render(valid);
+    const request = requests.at(-1).request;
+    assert.equal(chartType === 'scatter' ? request.measures[1].field : request.groupFields[1], gone.field);
+    const primary = chartType === 'scatter' ? fields.measure : fields.dimension;
+    assert.equal(secondary(primary)[role], secondary(undefined)[role], 'duplicate roles keep the standard fallback');
+  }
+  delete payload.config.calculatedFields;
+  const tableCard = restore({ chartType: 'table', config: { schemaVersion: 1, viewKey: 'view' } });
+  const oldConfig = payload.config.tableViews[0].config;
+  const projection = { columns: ['store', '品类'], sort: { field: '品类', direction: 'asc' },
+    filters: [{ id: 'outer', field: '品类', operator: 'notEmpty', enabled: true }] };
+  for (const broken of [
+    projection, { columns: ['store'], sort: projection.sort }, { searchColumns: ['品类'], search: 'T' },
+  ]) {
+    payload.config.tableViews[0].config = broken;
+    assertBrokenSource(tableCard, '');
+  }
+  payload.config.tableViews[0].config = projection;
+  payload.detailFieldSources = { sales: { 品类: 'sku' } };
+  assertBrokenSource(restore());
+  selected = tableCard;
+  render(selected);
+  assert.deepEqual(requests.at(-1).request.columns, projection.columns);
+  assert.equal(requests.at(-1).request.filters[0].field, '品类');
+  assert.deepEqual(requests.at(-1).request.sort, [projection.sort]);
+  showDetail();
+  assert.deepEqual(requests.at(-1).request.columns, projection.columns);
+  delete payload.detailFieldSources;
+  payload.config.tableViews[0].config = oldConfig;
+  assertBrokenSource(restore({ sourceKey: 'gone' }));
+  assert.equal(selected.tableKey, 'gone');
+  payload.config.tableViews[0].tableKey = 'other';
+  assertBrokenSource(restore());
+  payload.config.tableViews = [];
+  assertBrokenSource(restore());
+  const unbound = restore({ sourceKey: '', config: { schemaVersion: 1, metricFormulaText: 'SUM([amount])' } });
+  assert(!unbound.tableKey && getDashboardWidgetSourceSummary(payload, unbound).exportUnavailableReason);
+  selected = load('./dashboardWidgetModel').retargetWidgetToTable(payload, payload.config.navigation, selected, 'sales');
+  assert(!selected.viewKey && !selected.metricKey);
+  query = result(7);
+  assert.doesNotMatch(render(selected), /missing-source-state/);
+  renderToStaticMarkup(React.createElement(Controller));
+  assert.equal(controller.exportSummary.exportTableKey, 'sales');
+  assert.equal(requests.at(-1).request.tableKey, 'sales');
+  openDetail = { widget: restored };
+  renderToStaticMarkup(React.createElement(Controller));
+  assert.equal(controller.drilldown, null, 'a deleted view cannot keep a previous drilldown open');
+  openDetail = { widget: { ...selected, metricKey: 'older-formula' } };
+  renderToStaticMarkup(React.createElement(Controller));
+  assert.equal(controller.drilldown.widget, selected, 'refresh uses the current definition of the same widget');
+}
+try { testDashboardMetricResults(); } catch (error) {
+  findings.push({ rule: 'dashboard-metric-results', detail: error.stack || String(error) });
+}
+
+// Drive the real hook's effects through a revision change and out-of-order responses.
+async function testTableQueryRefresh() {
+  const require = createRequire(path.join(projectRoot, 'frontend/package.json'));
+  const ts = require('typescript');
+  const cells = [], effects = [], pending = [];
+  let cursor, active;
+  const react = {
+    useCallback: (fn) => fn, useMemo: (fn) => fn(),
+    useState(initial) {
+      const slot = cursor++;
+      if (!(slot in cells)) cells[slot] = initial;
+      return [cells[slot], (value) => { cells[slot] = value; }];
+    },
+    useEffect(effect, deps) {
+      const slot = cursor++, prev = cells[slot];
+      if (prev && deps.every((value, i) => value === prev.deps[i])) return;
+      effects.push(() => { prev?.cleanup?.(); cells[slot] = { deps, cleanup: effect() }; });
+    },
+  };
+  const operation = {
+    begin: () => active = { controller: new AbortController() }, abandon: () => { active = null; },
+    canPublish: (lease) => lease === active, complete() {}, status: 'succeeded', fail: assert.fail,
+  };
+  const deps = {
+    react, './useOperationRequest': { useOperationRequest: () => operation },
+    './operationStatus': operationStatus,
+    './workspaceClient': compileRequestModule(fs.readFileSync(path.join(projectRoot, 'frontend/src/workspaceClient.ts'), 'utf8'), {}),
+    './sourceApi': { queryTable: (request) => new Promise(resolve => pending.push({ request, resolve })) },
+  };
+  const exports = {};
+  new Function('require', 'exports', ts.transpileModule(hookSection, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText)(name => deps[name], exports);
+  const preview = { tableKey: 'sales', filteredRows: 1, totalRows: 5, rows: [{}] };
+  assert(exports.matchesExportPreview(preview, preview));
+  const priced = { ...preview, columns: ['price'], filteredRows: 3, offset: 1, rows: [{ price: 10 }, { price: 10 }] };
+  const prices = (...values) => ({ ...priced, offset: 0, columns: ['id', 'price'], rows: values.map((price, id) => ({ id, price })) });
+  assert(exports.matchesExportPreview(priced, prices(10, 10, 20)), 'extra columns and a different order are allowed');
+  assert(!exports.matchesExportPreview(priced, prices(20, 10, 999)), 'each previewed occurrence must still be present');
+  assert(!exports.matchesExportPreview(prices(10, 20, 30), prices(10, 20, 999)));
+  assert(exports.matchesExportPreview({ ...priced, filteredRows: 10001, offset: 10000, rows: [{ price: 9 }] },
+    { ...priced, filteredRows: 10001, offset: 0, rows: Array(10000).fill({ price: 1 }) }));
+  for (const patch of [{ tableKey: 'other' }, { filteredRows: 0 }, { totalRows: 6 }, { rows: [] }]) {
+    assert.equal(exports.matchesExportPreview(preview, { ...preview, ...patch }), false);
+  }
+  assert.match(fs.readFileSync(path.join(projectRoot, 'frontend/src/DashboardFilterPanel.tsx'), 'utf8'),
+    /exportDetailCsv\([\s\S]*?}, preview\);\s*if \(outcome === 'stale'\) sourceQuery\.retry\(\);/);
+  assert.match(fs.readFileSync(path.join(projectRoot, 'frontend/src/detailCsvExport.ts'), 'utf8'),
+    /!matchesExportPreview\(preview, tableQuery\)[\s\S]*?return 'stale'[\s\S]*?downloadCsv\(/);
+  function render(revision, tableKey = 'sales', search = '', query = {}) {
+    cursor = 0;
+    const payload = { workspace: { key: 'main', userWorkspaceKey: 'user-main' }, config: {} };
+    const state = exports.useTableQueryResult(payload, { tableKey, search, ...query }, revision);
+    effects.splice(0).forEach(effect => effect());
+    return state;
+  }
+  render('first');
+  pending[0].resolve({ tableQuery: { tableKey: 'sales', filteredRows: 5 } });
+  await Promise.resolve();
+  assert.equal(render('first').result.filteredRows, 5);
+  assert.equal(pending.length, 1);
+  assert.equal(render('next').result, null, 'refresh cannot show the count from the old import');
+  assert.deepEqual(pending[1].request, pending[0].request, 'revision is local, outside the query protocol');
+  render('last');
+  pending[2].resolve({ tableQuery: { tableKey: 'sales', filteredRows: 8 } });
+  pending[1].resolve({ tableQuery: { tableKey: 'sales', filteredRows: 4 } });
+  await Promise.resolve();
+  assert.equal(render('last').result.filteredRows, 8);
+  assert.equal(render('last', 'sales', 'new filter').hasPreviousResult, true);
+  assert.equal(render('last', 'other').result, null, 'switching source cannot display the previous table');
+  const chart = { mode: 'aggregate', groupFields: ['store'], measure: 'amount', aggregation: 'sum' };
+  const draw = changes => render('last', 'sales', '', { ...chart, ...changes });
+  draw();
+  pending.at(-1).resolve({ tableQuery: { tableKey: 'sales', mode: 'aggregate', rows: [{ store: 'A', sum_amount: 9 }] } });
+  await Promise.resolve();
+  assert.equal(draw({ filters: [{ field: 'store', operator: 'equals', value: 'A' }] }).hasPreviousResult, true);
+  for (const change of [
+    { groupFields: [] }, { groupFields: ['product'] }, { measure: 'cost' }, { aggregation: 'avg' },
+    { histogram: { field: 'amount', bins: 2 } }, { metricKey: 'saved' }, { metricFormulaText: 'SUM([cost])' },
+    { mode: 'detail', columns: ['store'] },
+  ]) assert.equal(draw(change).result, null, 'a new metric or layout must not reinterpret prior groups');
+}
+await testTableQueryRefresh();
+
+// A server cancel can complete after a new query starts or the original succeeds.
+async function testLateCancel() {
+  const ts = createRequire(path.join(projectRoot, 'frontend/package.json'))('typescript');
+  const cells = [];
+  let cursor, settled;
+  const modules = {
+    react: {
+      useCallback: fn => fn, useEffect() {},
+      useRef: current => cells[cursor++] ??= { current },
+      useState(initial) {
+        const i = cursor++;
+        if (!(i in cells)) cells[i] = initial;
+        return [cells[i], value => { cells[i] = typeof value === 'function' ? value(cells[i]) : value; }];
+      },
+    },
+    './operationApi': {
+      createOperationKey: () => 'synthetic',
+      requestOperationCancel: async () => {},
+      cancelOperationAndWait: () => new Promise(resolve => { settled = resolve; }),
+      isTerminalOperation: () => true,
+    },
+    './workspaceClient': { getWorkspaceRequestScope: () => ({ userWorkspaceKey: 'user', workspaceKey: 'sandbox' }) },
+    './operationStatus': operationStatus,
+    './apiErrors': {},
+  };
+  for (const [name, source] of [['./useLatestRequest', latestRequestSection], ['./useOperationRequest', operationHookSection]]) {
+    new Function('require', 'exports', ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    }).outputText)(key => modules[key], modules[name] = {});
+  }
+  const render = () => {
+    cursor = 0;
+    return modules['./useOperationRequest'].useOperationRequest('table-query');
+  };
+  render().begin();
+  const stale = render().cancel();
+  const next = render().begin();
+  settled({ status: 'canceled' });
+  await stale;
+  assert.equal(render().status, 'running');
+  assert(render().isCurrent(next));
+  const raced = render().cancel();
+  render().complete(next);
+  settled({ status: 'succeeded' });
+  await raced;
+  assert.equal(render().status, 'succeeded');
+  const last = render().begin();
+  const cancel = render().cancel();
+  settled({ status: 'canceled' });
+  await cancel;
+  assert.equal(render().status, 'canceled');
+  assert(last.controller.signal.aborted);
+}
+await testLateCancel();
+
 // Exercise the actual scoped transport with synthetic responses; no live server is contacted.
 async function testQueryBatchTransport() {
-  const require = createRequire(import.meta.url);
-  const ts = require(path.join(projectRoot, 'frontend/node_modules/typescript/lib/typescript.js'));
   const widgetSource = ts.createSourceFile('DashboardWidgetCard.tsx', widgetSection, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   function widgetExpression(name, scope, memo = false) {
     let expression;
@@ -727,7 +1376,7 @@ async function testQueryBatchTransport() {
   }
   const queryBase = { mode: 'aggregate', tableKey: 'fixture', filters: [], search: '', limit: 1 };
   const planScope = {
-    widgetTableKey: 'fixture', columns: ['amount'], effectiveFilters: [], viewSearch: '',
+    widgetTableKey: 'fixture', columns: ['amount'], effectiveFilters: [], viewSearch: '', searchScope: {},
     customMetricFormulaActive: false, customMetricFormulaName: '净额',
   };
   for (const [widget, extra, expected] of [
@@ -739,7 +1388,7 @@ async function testQueryBatchTransport() {
       { metricFormulaText: 'SUM([amount])', metricFormulaName: '净额' }],
   ]) assert.deepEqual(widgetExpression('tableQueryRequest', { ...planScope, ...extra, widget }, true), { ...queryBase, ...expected });
   assert.equal(widgetExpression('tableQueryRequest', { ...planScope, widget: { type: 'text' } }, true), null);
-  const detail = widgetExpression('tableQueryRequest', { ...planScope, widget: { type: 'table' }, visibleColumns: ['amount'], viewSort: [], tableRowLimit: 8 }, true);
+  const detail = widgetExpression('tableQueryRequest', { ...planScope, source: {}, widget: { type: 'table' }, visibleColumns: ['amount'], viewSort: [], tableRowLimit: 8 }, true);
   assert.deepEqual(detail, { mode: 'detail', tableKey: 'fixture', filters: [], search: '', columns: ['amount'], sort: [], limit: 8, offset: 0 });
   for (const type of ['metric', 'text', 'table', 'slicer']) {
     assert.deepEqual(widgetExpression('chartRows', { widget: { type } }, true), [], 'non-chart cards must skip chart-row conversion');
@@ -747,7 +1396,7 @@ async function testQueryBatchTransport() {
   }
   let chartBuilds = 0;
   const chartScope = {
-    widget: { type: 'bar' }, chartRows: [], selectedFormulaMetric: undefined,
+    widget: { type: 'bar' }, chartRows: [], selectedFormulaMetric: undefined, selectedBasicMetric: undefined,
     customMetricFormulaActive: false, numeric: 'amount',
     buildChartOption: () => { chartBuilds++; return { series: [] }; },
   };

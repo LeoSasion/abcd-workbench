@@ -1,0 +1,62 @@
+.business-dashboard-preview-dialog .app-modal-body {
+  display: flex;
+  flex-direction: column;
+}
+.business-dashboard-preview-dialog .app-modal-body > * { flex-shrink: 0; }
+.business-dashboard-preview-dialog .business-dashboard-preview-list {
+  flex-shrink: 1;
+  min-height: min(112px, 18vh);
+  grid-auto-rows: max-content;
+}
+.business-template-switch, .business-template-fields {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.business-template-switch button, .business-template-fields select {
+  border: 1px solid var(--bi-border);
+  border-radius: var(--bi-radius-sm);
+  color: var(--bi-text);
+  background: var(--bi-surface);
+  cursor: pointer;
+}
+.business-template-switch button {
+  display: grid;
+  gap: 3px;
+  padding: 9px 12px;
+  font-size: 13px;
+  text-align: left;
+}
+.business-template-switch span, .business-template-hint, .business-template-fields label {
+  font-size: 12px;
+  color: var(--bi-muted);
+}
+.business-template-switch button[aria-pressed="true"] {
+  color: var(--bi-accent-deep);
+  border-color: var(--bi-accent);
+  background: var(--bi-accent-soft);
+}
+.business-template-switch button:enabled:hover, .business-template-fields select:enabled:hover {
+  border-color: var(--bi-accent);
+}
+.business-template-switch button:focus-visible, .business-template-fields select:focus-visible {
+  outline: 2px solid var(--bi-accent);
+  outline-offset: 1px;
+}
+.business-template-switch button:disabled, .business-template-fields select:disabled { cursor: default; }
+.business-template-fields label { min-width: 0; }
+.business-template-fields select {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  height: var(--bi-button-h);
+  padding: 0 8px;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.business-template-fields option { color: var(--bi-text); background: var(--bi-surface); }
+.business-template-range { font-size: 12px; color: var(--bi-accent-deep); overflow-wrap: anywhere; }
+.business-template-impact { overflow-wrap: anywhere; }
+.business-template-impact > strong { display: block; margin-bottom: 3px; }
+.business-dashboard-preview-summary span { overflow-wrap: anywhere; }

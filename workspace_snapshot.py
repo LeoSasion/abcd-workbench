@@ -1022,6 +1022,9 @@ def _restore_workspace_snapshot_once_locked(
                         source_snapshot_engine,
                         project_root=project_root,
                     ).restore_copy(snapshot_database, temporary_database)
+                    from trade_history_store import bind_workspace_copy
+
+                    bind_workspace_copy(project_root, temporary_database, user_key, source_key, created_workspace["key"])
                 startup_validation = (
                     storage_migration._run_candidate_workspace_startup_schema_migrations(
                         temporary_database,

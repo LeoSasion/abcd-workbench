@@ -334,7 +334,6 @@ font-size: 13px;
 .talent-savebar span,
 .douyin-bridge-form-head span,
 .relationship-impact-card span,
-.relationship-map-head span,
 .relationship-edge-stats span,
 .filter-range-editor span,
 .import-summary span,
@@ -2738,7 +2737,6 @@ margin-top: 8px;
 .relationship-create-dialog .app-modal-body { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 18px 22px; overscroll-behavior: contain; }
 .relationship-create-dialog .app-modal-body > * { min-width: 0; }
 .relationship-create-dialog :is(.relationship-builder,.relationship-editor-fieldset) { min-width: 0; margin: 0; display: grid; gap: 10px; padding: 0; border: 0; }
-.relationship-create-dialog:not(.is-editing) .relationship-card-head,
 .relationship-create-dialog:not(.is-editing) .relationship-impact-card,
 .relationship-create-dialog .relationship-hint,
 .relationship-create-dialog .relationship-inline-empty { display: none; }
@@ -3006,8 +3004,6 @@ gap: 8px;
 margin-top: 14px;
 }
 .relationship-map-card { margin: 10px 12px 0; padding: 10px; border: 1px solid var(--bi-border); border-radius: 8px; background: var(--bi-surface); }
-.relationship-map-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-.relationship-map-head strong { display: block; margin-top: 2px; color: var(--bi-text); font-size: 15px; }
 .relationship-view-mode { flex: 0 0 auto; }
 .relationship-view-mode button { min-height: 28px; display: inline-flex; align-items: center; gap: 5px; }
 .relationship-view-mode button:focus-visible { outline: 2px solid var(--bi-accent); outline-offset: 1px; }
@@ -3223,8 +3219,7 @@ font-weight: 750;
 .workflow-step-actions,
 .relationship-edge-actions { justify-content: flex-start; }
 .relationship-map-card { margin: 8px; padding: 8px; }
-.relationship-impact-card > div,
-.relationship-map-head { align-items: flex-start; flex-direction: column; }
+.relationship-impact-card > div { align-items: flex-start; flex-direction: column; }
 .relationship-view-mode { order: -1; }
 .relationship-impact-card > div { gap: 2px; }
 .relationship-graph { min-height: 260px; }

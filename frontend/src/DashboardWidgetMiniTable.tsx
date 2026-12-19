@@ -5,9 +5,11 @@ export function WidgetMiniTable({
   columns,
   rows,
   fieldConfigs,
+  caption,
 }: {
   columns: string[];
   rows: Array<Record<string, unknown>>;
+  caption?: string;
   fieldConfigs?: Map<string, TableFieldConfig>;
 }) {
   return (
@@ -16,6 +18,7 @@ export function WidgetMiniTable({
         className={fieldConfigs ? 'mini-table configured-mini-table' : 'mini-table'}
         style={fieldConfigs ? { minWidth: getTablePixelWidth(fieldConfigs, columns) } : undefined}
       >
+        {caption && <caption>{caption}</caption>}
         {fieldConfigs && (
           <colgroup>
             {columns.map((column) => <col key={column} style={{ width: getFieldWidth(fieldConfigs, column) }} />)}

@@ -1,0 +1,45 @@
+import type { Binding, LastReport, Role } from './apparelApi';
+import type { DashboardDataPayload } from './types';
+
+export function reportScope({ workspace }: DashboardDataPayload) {
+  return workspace?.userWorkspaceKey && workspace.key ? JSON.stringify([workspace.userWorkspaceKey, workspace.key]) : '';
+}
+
+export function rememberedSelection(scope: string, last?: LastReport) {
+  return scope && last?.scope === scope ? last : undefined;
+}
+
+export function matchReportSources(payload: DashboardDataPayload, roles: Role[], selection: Binding) {
+  const tables = payload.config.navigation.flatMap(t => t.type === 'table' && t.tableKey
+    ? [{ key: t.tableKey, name: t.name, columns: new Set(payload.tableColumns[t.tableKey]) }] : []);
+  const bindings: Binding = {};
+  const inputs = roles.map(role => {
+    const candidates = tables.map(t => ({ ...t, missing: role.fields.filter(f => !t.columns.has(f)) }));
+    const choices = candidates.filter(t => !t.missing.length);
+    const key = selection[role.key] ?? (choices.length === 1 ? choices[0].key : '');
+    const selected = choices.find(t => t.key === key);
+    bindings[role.key] = selected?.key ?? '';
+    const closest = !choices.length ? candidates.filter(c => c.missing.length < role.fields.length)
+      .sort((a, b) => a.missing.length - b.missing.length)[0] : undefined;
+    return { ...role, choices, closest, selected, stale: Boolean(key && !selected) };
+  });
+  const keys = Object.values(bindings).filter(Boolean);
+  const duplicates = new Set(keys.filter((key, i) => keys.indexOf(key) !== i));
+  return { bindings, inputs, duplicates, count: keys.length, ready: !!roles.length && keys.length === roles.length && !duplicates.size };
+}
+
+// Input dates are Shanghai calendar days. Use UTC arithmetic to avoid host timezone offsets.
+export function shiftDay(day: string, by: number) {
+  const value = new Date(day + 'T00:00:00Z');
+  value.setUTCDate(value.getUTCDate() + by);
+  return Number.isFinite(value.getTime()) && value.getUTCFullYear() > 0 && value.getUTCFullYear() <= 9999
+    ? value.toISOString().slice(0, 10) : '';
+}
+
+export function snapshotMonths(dates: string[]) {
+  const available = new Set(dates);
+  return dates.flatMap(end => {
+    const start = end.slice(0, 7) + '-01';
+    return shiftDay(end, 1).endsWith('-01') && available.has(shiftDay(start, -1)) ? [{ start, end }] : [];
+  }).reverse();
+}

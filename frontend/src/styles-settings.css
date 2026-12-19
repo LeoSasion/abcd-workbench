@@ -1,3 +1,8 @@
+.interface-choice { display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:14px; border:1px solid var(--bi-border); border-radius:12px; }
+.interface-choice strong { margin-right:auto; }
+.interface-choice small { display:block; color:var(--bi-muted); font-weight:400; }
+.interface-choice button { cursor:pointer; border-radius:9px; padding:8px 12px; border:1px solid var(--bi-border); color:var(--bi-text); background:var(--bi-surface); }
+.interface-choice button[aria-pressed=true] { background:var(--bi-accent-soft); border-color:var(--bi-accent); color:var(--bi-accent-deep); }
 .semi-sidesheet .settings-theme-row {
 padding: 14px;
 display: flex;

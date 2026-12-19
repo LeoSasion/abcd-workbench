@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable, Iterator, Sequence
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from asset_provenance import DOMAIN_ENHANCEMENT_SOURCE_COLUMN, ensure_domain_enhancement_source_column
@@ -21,7 +21,12 @@ from stored_json import (
 )
 from sqlite_helpers import quote_identifier, table_columns, table_exists
 from workspace_database import add_database_column, engine_identity_column_sql
-from workspace_schema import DASHBOARD_CONFIG_TABLE, DASHBOARD_WIDGET_TABLE
+from workspace_schema import (
+    DASHBOARD_CONFIG_TABLE,
+    DASHBOARD_WIDGET_TABLE,
+    NAV_TABLE,
+    PRODUCT_METADATA_TABLES,
+)
 
 
 _WIDGET_CONTENT_COLUMNS = ("模块键", "标题", "图表类型", "数据源键", "配置JSON", "启用", "排序")
@@ -58,6 +63,71 @@ def migrate_dashboard_component_source_config(connection: sqlite3.Connection) ->
         update_dashboard_config_json(connection, row[0], dump_json(state), timestamp)
         updated += 1
     return updated
+
+
+def _validate_rolling_days(days: int) -> None:
+    if type(days) is not int or days not in (1, 7, 30):
+        raise ValueError("滚动筛选只支持昨天、近 7 天或近 30 天")
+
+
+def rolling_filter_value(days: int, today: date) -> str:
+    _validate_rolling_days(days)
+    return json.dumps([(today - timedelta(days=days)).isoformat(), (today - timedelta(days=1)).isoformat()],
+                      separators=(",", ":"))
+
+
+def validate_rolling_filters(connection, filters: list[dict]) -> None:
+    # Existing versions keep their original concrete range. Its length must
+    # match the rule, but it need not end on the day before this save.
+    checked = set()
+    for rule in filters:
+        if "rollingDays" not in rule:
+            continue
+        table, field = rule.get("sourceTableKey"), rule.get("field")
+        if (rule.get("origin") != "filter-center" or rule.get("operator") != "between"
+                or not isinstance(table, str) or not table.strip() or not isinstance(field, str)):
+            raise ValueError("滚动筛选须在筛选中心选择来源表、日期字段和“介于”条件")
+        days = rule["rollingDays"]
+        _validate_rolling_days(days)
+        try:
+            bounds = json.loads(rule.get("value"))
+            if not isinstance(bounds, list) or len(bounds) != 2:
+                raise ValueError
+            start, end = map(date.fromisoformat, bounds)
+            if bounds != [start.isoformat(), end.isoformat()] or (end - start).days != days - 1:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError(f"请用 YYYY-MM-DD 选择连续 {days} 天的滚动日期区间") from None
+        source = (table.strip(), field.strip())
+        if source not in checked:
+            _validate_rolling_source(connection, *source)
+            checked.add(source)
+
+
+def _validate_rolling_source(connection, table: str, field: str) -> None:
+    # Match the table query engine's date dispatch, including explicit types on
+    # calculated fields. An amount named refund_times must not become a date.
+    from calculated_fields import list_calculated_fields
+    from relationship_tools import is_date_like_field
+    from table_query_tools import datetime_sql
+
+    if (table in PRODUCT_METADATA_TABLES or not table_exists(connection, NAV_TABLE)
+            or not connection.execute(
+                f"""SELECT 1 FROM "{NAV_TABLE}" WHERE "模块类型"='table' AND "数据表键"=? LIMIT 1""", (table,),
+            ).fetchone() or not table_exists(connection, table)):
+        raise ValueError("滚动日期筛选的来源表已失效，请重新选择当前沙盒中的数据表")
+    calculated = {item["name"]: item["valueType"] for item in list_calculated_fields(connection, table)}
+    if calculated.get(field) == "date":
+        return
+    if field in calculated or not is_date_like_field(field) or field not in table_columns(connection, table):
+        raise ValueError(f"“{field}”不是可用的日期字段，请选择日期列或已启用的日期附加字段")
+    # Bound the input before filtering blanks so an empty table costs at most one sample.
+    nonempty, valid = connection.execute(f"""
+        SELECT COUNT(NULLIF(TRIM(CAST(v AS VARCHAR)), '')), COUNT({datetime_sql("v")})
+        FROM (SELECT {quote_identifier(field)} AS v FROM main.{quote_identifier(table)} LIMIT 80) sample_rows
+    """).fetchone()
+    if nonempty and not valid:
+        raise ValueError(f"“{field}”的非空样本无法解析为日期，请改选包含完整年月日的字段")
 
 
 def ensure_dashboard_tables(connection: sqlite3.Connection) -> None:
@@ -291,9 +361,12 @@ def can_delete_dashboard(connection: sqlite3.Connection) -> bool:
     return int(row[0] or 0) > 1
 
 
-def delete_dashboard_widgets(connection: sqlite3.Connection, dashboard_key: str) -> None:
+def delete_dashboard_widgets(
+    connection: sqlite3.Connection, dashboard_key: str, *, visible_only: bool = False,
+) -> None:
     connection.execute(
-        f'DELETE FROM {quote_identifier(DASHBOARD_WIDGET_TABLE)} WHERE "仪表盘键" = ?',
+        f'DELETE FROM {quote_identifier(DASHBOARD_WIDGET_TABLE)} WHERE "仪表盘键" = ?'
+        + (' AND "启用" = 1' if visible_only else ''),
         (dashboard_key,),
     )
 

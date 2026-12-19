@@ -1,4 +1,5 @@
-import { useCallback, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useRef, useState } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
 
 import type { AiAssistantPreset } from './AiAssistantPanel';
@@ -11,6 +12,7 @@ import { fetchDashboardData } from './dashboardApi';
 import { deleteImportJob as deleteImportJobConfig } from './importApi';
 import type { ImportJobDeleteDialogState } from './DashboardDialogs';
 import type { ImportFollowUpTarget } from './importJobModel';
+import { ApiResponseError } from './apiErrors';
 import { buildRelationshipDeleteReview } from './metadataImpact';
 import type { ConnectorActionDialogState, RelationshipDeleteDialogState } from './MetadataDialogs';
 import { deleteRelationship as deleteRelationshipConfig, saveRelationship as saveRelationshipConfig } from './relationshipApi';
@@ -24,7 +26,7 @@ import type {
   DashboardDataPayload,
   DataConnectorConfig,
   DataRelationshipConfig,
-  DataRelationshipJoinType,
+  RelationshipSaveDraft,
   ImportJobLog,
   ModuleImportResult,
 } from './types';
@@ -35,6 +37,7 @@ type UseMetadataActionsOptions = {
   payload: DashboardDataPayload | null;
   setPayload: Dispatch<SetStateAction<DashboardDataPayload | null>>;
   area: Area;
+  dashboardDirty: boolean;
   activeDashboardKey: string;
   requireDeleteNameConfirmation: boolean;
   setArea: Dispatch<SetStateAction<Area>>;
@@ -57,6 +60,7 @@ export function useMetadataActions({
   payload,
   setPayload,
   area,
+  dashboardDirty,
   activeDashboardKey,
   requireDeleteNameConfirmation,
   setArea,
@@ -81,6 +85,9 @@ export function useMetadataActions({
   const [importJobDeleteDialog, setImportJobDeleteDialog] = useState<ScopedMetadataDialog<ImportJobDeleteDialogState> | null>(null);
   const [importJobDeleteBusy, setImportJobDeleteBusy] = useState(false);
   const [refreshingDashboard, setRefreshingDashboard] = useState(false);
+  const [refreshRevision, setRefreshRevision] = useState(0);
+  const refreshTarget = useRef({ payload, area, activeDashboardKey, dashboardDirty });
+  refreshTarget.current = { payload, area, activeDashboardKey, dashboardDirty };
   const resetMetadataBusyStates = useCallback(() => {
     setConnectorActionBusy(false);
     setRelationshipDeleteBusy(false);
@@ -117,32 +124,27 @@ export function useMetadataActions({
 
   const requestScope = getPayloadRequestScope(payload);
 
-  function saveRelationship(relationship: {
-    relationKey?: string;
-    name: string;
-    leftTableKey: string;
-    rightTableKey: string;
-    fieldMappings: Array<{ leftField: string; rightField: string }>;
-    relationFilters: DataRelationshipConfig['relationFilters'];
-    preAggregation?: DataRelationshipConfig['preAggregation'];
-    validation?: DataRelationshipConfig['validation'];
-    talentSync?: DataRelationshipConfig['talentSync'];
-    joinType: DataRelationshipJoinType;
-    enabled: boolean;
-    force?: boolean;
-    migrateWidgets?: boolean;
-  }) {
+  function saveRelationship(relationship: RelationshipSaveDraft, onConflict?: (message: string) => void) {
     return runConfigAction(
       requestScope,
       (options) => saveRelationshipConfig(relationship, options),
       (nextPayload) => {
-        setPayload(nextPayload);
+        const current = refreshTarget.current;
+        if (!current.dashboardDirty && relationship.migrateWidgets
+          && relationship.confirmedWidgets?.some(w => w.dashboardKey === current.activeDashboardKey)) {
+          loadDashboardFromPayload(nextPayload, current.activeDashboardKey);
+        } else setPayload(nextPayload);
         const migratedCount = nextPayload.relationshipMigrationReceipt?.migratedCount ?? 0;
         Toast.success(migratedCount
           ? `已保存关联“${relationship.name}”并迁移 ${migratedCount} 个组件`
           : `已保存关联“${relationship.name}”`);
       },
-      '保存关系失败',
+      '保存关系失败', undefined, false, 'relationship-save', JSON.stringify(relationship),
+      (error) => {
+        if (!onConflict || !(error instanceof ApiResponseError) || error.code !== 'RELATIONSHIP_EDIT_CONFLICT') return false;
+        onConflict(error.message);
+        return true;
+      },
     );
   }
 
@@ -168,13 +170,15 @@ export function useMetadataActions({
     }
     const { relationship, affectedWidgets } = review;
     const force = affectedWidgets.length > 0;
-    if ((requireDeleteNameConfirmation || force) && dialog.confirmName.trim() !== relationship.name) {
+    if ((requireDeleteNameConfirmation || force || relationship.dependentViews?.length) && dialog.confirmName.trim() !== relationship.name) {
       Toast.warning('请输入完整关系名称后再删除');
       return;
     }
     return runConfigAction(
       scope,
-      (options) => deleteRelationshipConfig(relationship, options, { force }),
+      (options) => deleteRelationshipConfig(relationship, options, {
+        force, confirmedWidgets: dialog.confirmedWidgets, confirmedViews: relationship.dependentViews,
+      }),
       (nextPayload) => {
         setPayload(nextPayload);
         setRelationshipDeleteDialog(null);
@@ -323,10 +327,7 @@ export function useMetadataActions({
       const sourcePayload = nextPayload ?? payload;
       if (!sourcePayload) return;
       const module = resolveImportFollowUpModule(target, sourcePayload);
-      const dashboardKey = sourcePayload.config.dashboards?.some((dashboard) => dashboard.key === activeDashboardKey)
-        ? activeDashboardKey
-        : sourcePayload.config.dashboards?.[0]?.key ?? '';
-      loadDashboardFromPayload(sourcePayload, dashboardKey);
+      loadDashboardFromPayload(sourcePayload, activeDashboardKey);
       if (module?.tableKey) setDashboardRecommendationTableKey(module.tableKey);
       setArea('dashboards');
       setEditMode(true);
@@ -370,8 +371,8 @@ export function useMetadataActions({
   }
 
   function refreshDashboard() {
-    requestDiscardDashboardChanges('刷新数据', () => {
-      void performRefreshDashboard();
+    requestDiscardDashboardChanges('刷新数据', (saved) => {
+      void performRefreshDashboard(saved ?? payload);
     });
   }
 
@@ -388,11 +389,16 @@ export function useMetadataActions({
     }
   }, [beginDashboardDataRequest, finishDashboardDataRequest, isCurrentDashboardDataRequest, setPayload]);
 
-  async function performRefreshDashboard() {
+  async function performRefreshDashboard(expected: DashboardDataPayload | null) {
     const lease = beginDashboardDataRequest(true);
     try {
       const nextPayload = await fetchDashboardData({ signal: lease.controller.signal, scope: lease.scope });
       if (!isCurrentDashboardDataRequest(lease)) return;
+      const target = refreshTarget.current;
+      if (target.dashboardDirty || target.payload !== expected || target.area !== area || target.activeDashboardKey !== activeDashboardKey) {
+        Toast.warning('刷新期间页面或看板已更新，已保留当前内容。需要时请重新刷新。');
+        return;
+      }
       const outcome = reconcileDashboardRefresh(nextPayload);
       if (outcome === 'blocked') {
         Toast.warning('刷新数据中的当前仪表盘已不存在，请先处理未保存改动');
@@ -405,6 +411,7 @@ export function useMetadataActions({
       setActiveViewKey((current) => nextPayload.config.tableViews.some((view) => view.viewKey === current)
         ? current
         : nextPayload.config.tableViews[0]?.viewKey ?? '');
+      setRefreshRevision(value => value + 1);
       if (outcome === 'applied') setDashboardRecommendationTableKey('');
       Toast.success('已刷新仪表盘数据和配置');
     } catch (error) {
@@ -422,7 +429,7 @@ export function useMetadataActions({
       importJobDeleteDialog, setImportJobDeleteDialog, importJobDeleteBusy,
     ],
     [
-      refreshingDashboard,
+      refreshingDashboard, refreshRevision,
       beginDashboardDataRequest, isCurrentDashboardDataRequest, finishDashboardDataRequest,
       beginConfigActionRequest, isCurrentConfigActionRequest, finishConfigActionRequest,
     ],

@@ -4,6 +4,7 @@ import {
   Background,
   BackgroundVariant,
   Controls,
+  ConnectionMode,
   Handle,
   MiniMap,
   NodeResizeControl,
@@ -110,10 +111,10 @@ function createNodes(tables: RelationshipTableView[], current: TableNode[] = [])
 
 const handleId = (side: 'source' | 'target', field: string) => `${side}:${encodeURIComponent(field)}`;
 
-function fieldFromHandle(id: string | null | undefined, side: 'source' | 'target') {
-  if (!id?.startsWith(`${side}:`)) return '';
+function fieldFromHandle(id: string | null | undefined) {
+  if (!id || !/^(source|target):/.test(id)) return '';
   try {
-    return decodeURIComponent(id.slice(side.length + 1));
+    return decodeURIComponent(id.slice(id.indexOf(':') + 1));
   } catch {
     return '';
   }
@@ -246,8 +247,8 @@ export function RelationshipModelCanvas({ payload, tableViews, edges, selectedEd
   }))), [edges, payload, referenceTableKeys, selectedEdgeKey]);
 
   const connectFields = useCallback((connection: Connection) => {
-    const leftField = fieldFromHandle(connection.sourceHandle, 'source');
-    const rightField = fieldFromHandle(connection.targetHandle, 'target');
+    const leftField = fieldFromHandle(connection.sourceHandle);
+    const rightField = fieldFromHandle(connection.targetHandle);
     if (
       connection.source
       && connection.target
@@ -260,8 +261,8 @@ export function RelationshipModelCanvas({ payload, tableViews, edges, selectedEd
   }, [connectableFieldsByTable, onConnectFields]);
 
   const validConnection = useCallback((connection: Connection | Edge) => {
-    const sourceField = fieldFromHandle(connection.sourceHandle, 'source');
-    const targetField = fieldFromHandle(connection.targetHandle, 'target');
+    const sourceField = fieldFromHandle(connection.sourceHandle);
+    const targetField = fieldFromHandle(connection.targetHandle);
     return Boolean(
       connection.source !== connection.target
       && connectableFieldsByTable.get(connection.source)?.has(sourceField)
@@ -285,6 +286,7 @@ export function RelationshipModelCanvas({ payload, tableViews, edges, selectedEd
         onEdgeClick={(_, edge) => { if (!edge.data?.readOnly) onSelectEdge(String(edge.data?.relationshipKey ?? edge.id)); }}
         onConnect={readOnly ? undefined : connectFields}
         isValidConnection={readOnly ? () => false : validConnection}
+        connectionMode={ConnectionMode.Loose}
         nodesConnectable={!readOnly}
         fitView
         fitViewOptions={{ padding: 0.16, minZoom: 0.55, maxZoom: 1 }}

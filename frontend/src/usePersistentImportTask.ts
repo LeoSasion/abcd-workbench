@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { ApiResponseError } from './apiErrors';
 import { cancelImportJob, commitImportJob, createImportJob, fetchImportJob, uploadImportFile, type ImportJobEnvelope, type ImportJobSpec, type ImportUploadReceipt } from './importApi';
 import { fileSignature, INITIAL_STATE, isActivePhase, jobError, phaseFromStatus, settleImportJob, type ImportTaskState } from './importJobModel';
 import { createOperationKey } from './operationApi';
@@ -139,7 +140,9 @@ export function usePersistentImportTask() {
     actionLabel?: string,
   ) => {
     if ((error instanceof DOMException && error.name === 'AbortError') || !ownsRequest(request)) return null;
-    const outcome = actionLabel ? stableMutationFailureOutcome(error) : 'failed';
+    const uploadRefused = !uploadRef.current && !currentJobRef.current
+      && error instanceof ApiResponseError && error.status >= 400 && error.status < 500;
+    const outcome = actionLabel && !uploadRefused ? stableMutationFailureOutcome(error) : 'failed';
     setState((current) => ({
       ...current,
       phase: outcome === 'unknown' ? 'outcome-unknown' : 'failed',
@@ -211,7 +214,7 @@ export function usePersistentImportTask() {
     const retryUnknown = state.phase === 'outcome-unknown';
     const knownJob = retryUnknown ? currentJobRef.current : null;
     const previewEnvelope = state.envelope;
-    const sealedJob = !knownJob && previewEnvelope?.job.status === 'preview-ready'
+    const sealedJob = !knownJob && state.phase === 'preview-ready' && previewEnvelope?.job.status === 'preview-ready'
       && previewEnvelope.job.planDigest
       && state.previewSpecSignature === specSignature ? previewEnvelope.job : undefined;
     if (sealedJob && !isCurrentWorkspaceRequestScope(sealedJob)) return null;

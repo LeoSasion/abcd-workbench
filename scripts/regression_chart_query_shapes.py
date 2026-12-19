@@ -1,6 +1,7 @@
 import sys
 import tempfile
 from contextlib import ExitStack
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,11 +9,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import calculated_fields
-from bi_metadata import add_metric_definition
+from bi_metadata import add_metric_definition, upsert_metric_formula_definition
+from calculated_fields import upsert_expression_calculated_field
 from query_observability import build_query_shape
 from runtime_dependencies import load_duckdb
 from storage_engine import WorkspaceStorageDescriptor
-from table_query_tools import build_table_query
+from table_query_tools import build_table_query, reconcile_analysis_widget
 from workspace_database import workspace_database
 
 
@@ -154,6 +156,121 @@ assert may_drilldown["filteredRows"] == 3
 assert {row["分类"] for row in may_drilldown["rows"]} == {"A", "C", "空值"}
 assert all(str(row["发生时间"]).startswith("2026-05-") for row in may_drilldown["rows"])
 
+connection.execute('CREATE TABLE periods ("月份" TEXT, "账期" TEXT, "销售额" REAL)')
+connection.executemany('INSERT INTO periods VALUES (?, ?, ?)', [
+    (value, value, index) for index, value in enumerate([
+        "2026-05", "2026/05", "2026-05-01", "2026/05/31 23:59:59.999999",
+        "2026-06-01", "2026-05-32", "2026-13", "", None, "\t\n",
+    ])
+])
+upsert_expression_calculated_field(connection, "periods", name="period_text", value_type="text", formula_text="[账期]")
+for field in ("月份", "账期", "period_text"):
+    grouped = build_table_query(connection, "periods", {
+        "mode": "aggregate", "aggregation": "count",
+        "groupFields": [{"field": field, "timeGrain": "month", "alias": "period"}],
+    })
+    may = next(row for row in grouped["rows"] if row["period"] == "2026-05")
+    assert may["记录数"] == 4, grouped
+    assert [row["记录数"] for row in grouped["rows"] if row["period"] == ""] == [3], grouped
+    for filters in [
+        [{"field": field, "operator": "between", "value": '["2026-05-01","2026-05-31"]'}],
+        [{"field": field, "operator": "gte", "value": "2026-05-01"},
+         {"field": field, "operator": "lt", "value": "2026-06-01"}],
+    ]:
+        detail = build_table_query(connection, "periods", {"mode": "detail", "filters": filters})
+        assert {row["销售额"] for row in detail["rows"]} == {0, 1, 2, 3}, detail
+        count = build_table_query(connection, "periods", {
+            "mode": "aggregate", "aggregation": "count", "filters": filters,
+        })
+        assert count["filteredRows"] == detail["filteredRows"] == may["记录数"]
+numeric = build_table_query(connection, "periods", {
+    "mode": "detail", "filters": [{"field": "销售额", "operator": "between", "value": ["0", "2"]}],
+})
+assert numeric["filteredRows"] == 3
+
+connection.execute("CREATE TABLE years AS SELECT * FROM (VALUES ('2025'), ('2025'), ('2026')) t(y)")
+upsert_expression_calculated_field(connection, "years", name="year_numeric", value_type="number", formula_text="[y]")
+by_year = build_table_query(connection, "years", {
+    "mode": "aggregate", "aggregation": "count",
+    "groupFields": [{"field": "year_numeric", "timeGrain": "year", "alias": "period"}],
+})
+year_rows = build_table_query(connection, "years", {"mode": "detail", "filters": [
+    {"field": "year_numeric", "operator": "between", "value": ["2025-01-01", "2025-12-31"]},
+]})
+assert by_year["rows"][0] == {"period": "2025", "记录数": 2}
+assert year_rows["filteredRows"] == 2
+
+connection.execute("""CREATE TABLE mixed_periods AS SELECT * FROM (VALUES
+    ('2025'), ('2025-Q1'), ('2025-03-01'), ('2025-03-02'), ('2025-Q5'), ('2026-Q1')
+) AS t(period)""")
+for grain, label, start, last, stop, expected in [
+    ("quarter", "2025-Q1", "2025-01-01", "2025-03-31", "2025-04-01", 3),
+    ("year", "2025", "2025-01-01", "2025-12-31", "2026-01-01", 4),
+    ("day", "2025-03-01", "2025-03-01", "2025-03-01", "2025-03-02", 1),
+]:
+    result = build_table_query(connection, "mixed_periods", {
+        "mode": "aggregate", "aggregation": "count", "groupFields": [{"field": "period", "timeGrain": grain, "alias": "period"}],
+    })
+    assert [r["记录数"] for r in result["rows"] if r["period"] == label] == [expected], result
+    for filters in [
+        [{"field": "period", "operator": "between", "value": [start, last]}],
+        [{"field": "period", "operator": "gte", "value": start}, {"field": "period", "operator": "lt", "value": stop}],
+    ]:
+        rows = build_table_query(connection, "mixed_periods", {"mode": "detail", "filters": filters})
+        assert rows["filteredRows"] == expected, (grain, rows)
+for last in ("2025-01-01", "2025-01-31"):
+    rows = build_table_query(connection, "mixed_periods", {"mode": "detail", "filters": [
+        {"field": "period", "operator": "between", "value": ["2025-01-01", last]}]})
+    assert not rows["filteredRows"], "a whole quarter or year cannot be assigned to January"
+
+connection.execute("""CREATE TABLE calendar_days AS
+    SELECT DATE '2026-03-31' AS booked, TIMESTAMP '2026-03-31 23:59:59.999999' AS paid
+    UNION ALL SELECT DATE '2026-04-01', TIMESTAMP '2026-04-01 00:00:00'""")
+for field in ("booked", "paid"):
+    for grain, expected in [("day", "2026-03-31"), ("quarter", "2026-Q1"), ("year", "2026")]:
+        dates = build_table_query(connection, "calendar_days", {
+            "mode": "aggregate", "aggregation": "count",
+            "groupFields": [{"field": field, "timeGrain": grain, "alias": "period"}],
+            "filters": [{"field": field, "operator": "between", "value": ["2026-03-01", "2026-03-31"]}],
+        })
+        assert dates["rows"] == [{"period": expected, "记录数": 1}], (field, dates)
+
+typed = build_table_query(connection, "calendar_days", {
+    "mode": "aggregate", "aggregation": "count", "groupFields": ["booked", "paid"],
+})
+assert typed["rows"][0]["booked"] == date(2026, 3, 31)
+assert typed["rows"][0]["paid"] == datetime(2026, 3, 31, 23, 59, 59, 999999)
+
+connection.execute("""CREATE TABLE categories AS SELECT * FROM (VALUES
+    (NULL, 'a', 2), ('', 'b', 6), ('   ', 'a', 10), (' A ', 'c', 4), ('A', 'c', 3),
+    (chr(9), 'a', 5), (chr(10), 'b', 7), (chr(9) || 'A' || chr(10), 'b', 8)
+) t(category, sku, amount)""")
+categories = build_table_query(connection, "categories", {
+    "mode": "aggregate", "groupFields": [{"field": "category", "alias": "__pivot_row_0"}],
+    "measures": [
+        {"field": "amount", "aggregation": "avg", "alias": "average"},
+        {"field": "sku", "aggregation": "count-distinct", "alias": "unique_skus"},
+        {"aggregation": "count", "alias": "records"},
+    ],
+})
+assert sorted(row["__pivot_row_0"] for row in categories["rows"]) == ["", "\tA\n", " A ", "A"], categories
+blank = next(row for row in categories["rows"] if row["__pivot_row_0"] == "")
+assert blank == {"__pivot_row_0": "", "average": 6, "unique_skus": 2, "records": 5}
+blank_details = build_table_query(connection, "categories", {
+    "mode": "detail", "filters": [{"field": "category", "operator": "empty"}],
+})
+assert blank_details["filteredRows"] == blank["records"]
+assert {row["amount"] for row in blank_details["rows"]} == {2, 5, 6, 7, 10}
+filled_details = build_table_query(connection, "categories", {
+    "mode": "detail", "filters": [{"field": "category", "operator": "notEmpty"}],
+})
+assert filled_details["filteredRows"] + blank_details["filteredRows"] == categories["totalRows"]
+assert {row["category"] for row in filled_details["rows"]} == {"A", " A ", "\tA\n"}
+amounts = build_table_query(connection, "categories", {
+    "mode": "aggregate", "aggregation": "count", "groupFields": ["amount"],
+})
+assert [row["amount"] for row in amounts["rows"]] == [2, 3, 4, 5, 6, 7, 8, 10]
+
 scatter = build_table_query(
     connection,
     "table_chart",
@@ -209,6 +326,87 @@ for request, expected in (
     computed = build_table_query(connection, "table_chart", query)
     assert computed["rows"] == [{computed["metricName"]: expected}]
     assert build_query_shape(query)["measureCount"] == 1
+# DuckDB rounds rather than truncates a DOUBLE cast to INTEGER. Values near a
+# bin's upper edge must stay in that bin, including those just below the max.
+connection.execute('CREATE TABLE histogram_input AS SELECT i AS amount FROM range(-10, 10) t(i)')
+even = build_table_query(connection, "histogram_input", {
+    "mode": "aggregate", "histogram": {"field": "amount", "bins": 2},
+})
+assert even["filteredRows"] == 20
+assert [row["记录数"] for row in even["rows"]] == [10, 10]
+
+# Date-like names do not turn numeric histogram bounds into timestamps.
+connection.execute("CREATE TABLE durations AS SELECT * FROM (VALUES ('1'), ('2'), ('3')) t(runtime)")
+durations = build_table_query(connection, "durations", {
+    "mode": "aggregate", "histogram": {"field": "runtime", "bins": 2},
+})
+assert [row["记录数"] for row in durations["rows"]] == [1, 2]
+for i, row in enumerate(durations["rows"]):
+    details = build_table_query(connection, "durations", {
+        "mode": "detail", "columns": ["runtime"], "filters": [
+            {"field": "runtime", "operator": "gte", "value": str(row["区间起点"])},
+            {"field": "runtime", "operator": "lte" if i else "lt", "value": str(row["区间终点"])},
+        ],
+    })
+    assert details["filteredRows"] == row["记录数"], details
+
+for amounts, expected in [
+    (["0.2", "0.5", "0.8"], [1, 2]),
+    (["0.00001", "0.00002", "0.00003"], [1, 2]),
+    (["0", "0", "-1", "-0.5", ""], [1, 3]),
+    (["-100000", "-0.000000000001", "0"], [1, 0, 0, 2]),
+    (["0", "0.49999999999999994", "0.5", "0.5000000000000001", "1"], [2, 3]),
+    (["0", "0.02", "1"], [1, 1, *([0] * 47), 1]),
+]:
+    connection.execute("CREATE OR REPLACE TABLE edges (amount VARCHAR)")
+    connection.executemany("INSERT INTO edges VALUES (?)", [(amount,) for amount in amounts])
+    binned = build_table_query(connection, "edges", {
+        "mode": "aggregate", "histogram": {"field": "amount", "bins": len(expected)},
+    })
+    assert binned["filteredRows"] == len([a for a in amounts if a]) == sum(expected)
+    assert [row["记录数"] for row in binned["rows"]] == expected
+    for left, right in zip(binned["rows"], binned["rows"][1:]):
+        assert left["区间终点"] == right["区间起点"]
+    assert len({row["区间"] for row in binned["rows"]}) == len(expected)
+    for i, row in enumerate(binned["rows"]):
+        last = i == len(expected) - 1
+        assert row["区间"].endswith("]" if last else ")")
+        bounds = [
+            {"field": "amount", "operator": "gte", "value": str(row["区间起点"])},
+            {"field": "amount", "operator": "lte" if last else "lt", "value": str(row["区间终点"])},
+        ]
+        matches = build_table_query(connection, "edges", {"mode": "detail", "filters": bounds, "columns": ["amount"]})
+        assert matches["filteredRows"] == expected[i], (i, bounds, matches)
+    if amounts[0] == "0.2":
+        assert binned["rows"][1]["区间起点"] == .5
+
+for invalid in ("NaN", "Infinity", "-Infinity"):
+    connection.execute("CREATE OR REPLACE TABLE edges AS SELECT * FROM (VALUES ('1'), (?)) t(amount)", (invalid,))
+    try:
+        build_table_query(connection, "edges", {"mode": "aggregate", "histogram": {"field": "amount", "bins": 2}})
+    except ValueError as error:
+        assert "有限数值" in str(error)
+    else:
+        raise AssertionError("non-finite histogram edges cannot be represented in JSON")
+
+for first, second in [("Ä", "ä"), ("ß", "ss")]:
+    separate = build_table_query(connection, "table_chart", {
+        "mode": "aggregate", "measures": [
+            {"field": "销售额", "alias": first}, {"field": "成本", "alias": second},
+        ],
+    })
+    assert separate["rows"] == [{first: 210, second: 120}]
+for collision in [
+    {"measures": [{"field": "销售额", "alias": "退款Sum"}, {"field": "成本", "alias": "退款SUM"}]},
+    {"groupFields": [{"field": "分类", "alias": "sum_销售额"}], "measure": "销售额", "aggregation": "sum"},
+    {"groupFields": [{"field": "分类", "alias": "kind"}, {"field": "区域", "alias": "KIND"}]},
+]:
+    try:
+        build_table_query(connection, "table_chart", {"mode": "aggregate", **collision})
+    except ValueError as error:
+        assert "名称重复" in str(error)
+    else:
+        raise AssertionError(f"Conflicting column names must not share values: {collision}")
 
 try:
     build_table_query(
@@ -250,6 +448,183 @@ for extra in ({"measure": "销售额", "aggregation": "sum"}, {"measures": [
         assert str(error) == expected
     else:
         raise AssertionError("invalid aggregate sort must be rejected")
+
+connection.execute("""CREATE TABLE amounts AS SELECT * FROM (VALUES
+    (1, 'a', '0', '2026-01-02'), (2, 'b', '10', '2026-01-31 23:59:59.125'),
+    (3, 'c', '20', '2026-02-01'), (4, 'd', NULL, NULL), (5, 'e', '  ', '')
+) t(id, item, amount, shipped_date)""")
+for field, bounds, expected in (
+    ("amount", '["","10"]', ["a", "b"]),
+    ("amount", [None, 0], ["a"]),
+    ("amount", ",10", ["a", "b"]),
+    ("amount", ["10", ""], ["b", "c"]),
+    ("shipped_date", ["", "2026-01-31"], ["a", "b"]),
+    ("shipped_date", '["","2026-01"]', ["a", "b"]),
+):
+    filters = [{"field": field, "operator": "between", "value": bounds}]
+    detail = {"mode": "detail", "columns": ["item"], "filters": filters, "sort": [{"field": "item", "direction": "asc"}]}
+    exported = build_table_query(connection, "amounts", {**detail, "limit": 10000})
+    paged = [build_table_query(connection, "amounts", {**detail, "limit": 1, "offset": index})
+             for index in range(len(expected))]
+    assert all(page["filteredRows"] == exported["filteredRows"] == len(expected) for page in paged)
+    assert [page["rows"][0] for page in paged] == exported["rows"] == [{"item": item} for item in expected]
+    total = build_table_query(connection, "amounts", {"mode": "aggregate", "aggregation": "count", "filters": filters})
+    assert total["rows"][0][total["metricName"]] == len(expected)
+
+for formula, expected in (
+    ("AVG([amount])", 10), ("AVG(COALESCE([amount], 0))", 6),
+    ("SUM([amount])", 30), ("SAFE_DIVIDE(SUM([amount]), 0)", ""),
+):
+    result = build_table_query(connection, "amounts", {"mode": "aggregate", "metricFormulaText": formula})
+    assert result["rows"][0][result["metricName"]] == expected
+
+connection.execute("""CREATE TABLE formula_values AS SELECT * FROM (VALUES
+    ('0', '00', DATE '2026-01-01', true), ('0.2', '0.2', NULL, false),
+    ('1,000', '1000', NULL, NULL), ('', NULL, NULL, NULL),
+    (chr(9) || chr(10), NULL, NULL, NULL), (NULL, NULL, NULL, NULL)
+) t(amount, code, day_key, active)""")
+sorted_amounts = build_table_query(connection, "formula_values", {
+    "mode": "detail", "columns": ["amount"], "sort": [{"field": "amount", "direction": "asc"}],
+})
+assert [row["amount"] for row in sorted_amounts["rows"][:3]] == ["0", "0.2", "1,000"]
+amount_bins = build_table_query(connection, "formula_values", {
+    "mode": "aggregate", "histogram": {"field": "amount", "bins": 2},
+})
+assert amount_bins["filteredRows"] == 3
+assert [row["记录数"] for row in amount_bins["rows"]] == [2, 1]
+upsert_expression_calculated_field(connection, "formula_values", name="amount_alias",
+                                   formula_text="[amount]", value_type="number")
+alias_bins = build_table_query(connection, "formula_values", {
+    "mode": "aggregate", "histogram": {"field": "amount_alias", "bins": 2},
+})
+assert alias_bins["rows"] == amount_bins["rows"]
+alias_rows = build_table_query(connection, "formula_values", {
+    "mode": "detail", "columns": ["amount"],
+    "filters": [{"field": "amount_alias", "operator": "gte", "value": "0.2"}],
+    "sort": [{"field": "amount_alias", "direction": "asc"}],
+})
+assert [row["amount"] for row in alias_rows["rows"]] == ["0.2", "1,000"]
+connection.execute("""CREATE TABLE exact_numbers AS SELECT * FROM (VALUES
+    ('9007199254740992'), ('9007199254740993'), ('+009,007,199,254,740,993.000'),
+    ('1234567891234567890'), ('1234567891234567891'),
+    ('-9007199254740992'), ('-9007199254740993'),
+    ('0.100000000000000000'), ('.100000000000000001'), ('1e-1'),
+    ('9999999999999999999'), ('10000000000000000000'),
+    ('9999999999999999999.00000000000000000001'),
+    ('-0.000'), ('+.00'), ('0.'), (''), (NULL)
+) t(value_text)""")
+for name, source in (("mirror", "value_text"), ("second_alias", "mirror")):
+    upsert_expression_calculated_field(connection, "exact_numbers", name=name,
+                                       formula_text=f"[{source}]", value_type="text")
+for test, expected in (
+    ("[mirror] = 0", 3),
+    ("9007199254740993 = [second_alias]", 2),
+    ("[second_alias] != 0.100000000000000001", 15),
+    ("[value_text] = 9007199254740993", 2),
+    ("1234567891234567890 = [value_text]", 1),
+    ("[value_text] = -9007199254740993", 1),
+    ("[value_text] != 9007199254740993", 14),
+    ("[value_text] = 9999999999999999999", 1),
+    ("[value_text] = 0.100000000000000001", 1),
+    ("[value_text] = 0.10", 2),
+    ("[value_text] = 0", 3),
+):
+    query = {"mode": "aggregate", "metricFormulaText": f"SUM(IF({test}, 1, 0))"}
+    result = build_table_query(connection, "exact_numbers", query)
+    assert result["rows"][0][result["metricName"]] == expected, (test, result["rows"])
+for formula, expected in (
+    ("SUM(IF([amount] = 0, 1, 0))", 1),
+    ("SUM(IF(0 != [amount], 1, 0))", 2),
+    ("SUM(IF([amount] = 1000, 1, 0))", 1),
+    ("SUM(IF([amount] = 0.2, 1, 0))", 1),
+    ("SUM(IF([amount] != -1, 1, 0))", 3),
+    ("SUM(IF([amount] = [code], 1, 0))", 1),
+    ('SUM(IF([code] = "00", 1, 0))', 1),
+    ('SUM(IF([day_key] = "2026-01-01", 1, 0))', 1),
+    ("SUM(IF([active] = 1, 1, 0))", 1),
+    ("SUM(IF(([amount] > 0) = 1, 1, 0))", 2),
+    ("COUNT([amount] + 0)", 3),
+    ("COUNT(COALESCE([amount], 0))", 6),
+    ("SUM(IF(COALESCE([amount], -1) = -1, 1, 0))", 3),
+):
+    result = build_table_query(connection, "formula_values", {"mode": "aggregate", "metricFormulaText": formula})
+    assert result["rows"][0][result["metricName"]] == expected, (formula, result)
+
+connection.commit()
+for invalid_query in (
+    {"metricFormulaText": "SUM(IF([amount] = 0, 1, 0))"},
+    {"metricFormulaText": "SUM(COALESCE([amount], 0))"},
+    {"histogram": {"field": "amount", "bins": 2}},
+):
+    connection.execute("INSERT INTO formula_values (amount) VALUES ('bad-number')")
+    try:
+        build_table_query(connection, "formula_values", {"mode": "aggregate", **invalid_query})
+    except load_duckdb(ROOT).ConversionException:
+        connection.rollback()
+    else:
+        raise AssertionError(f"非空非法数值必须报错：{invalid_query}")
+
+for item, expected in (("a", "passed"), ("d", "not-run"), ("e", "not-run")):
+    condition = {"field": "item", "operator": "equals"}
+    widget = {
+        "title": "销售额", "type": "metric", "aggregation": "sum", "measure": "amount",
+        "filters": [{**condition, "value": item}],
+        "analysisDefinition": {
+            "status": "ready", "metrics": [{"label": "销售额", "aggregation": "sum", "unit": "currency"}],
+            "conditions": [{**condition, "stage": "row-filter", "normalizedValue": item}],
+        },
+    }
+    receipt = reconcile_analysis_widget(connection, "amounts", widget)
+    assert receipt["status"] == expected, receipt
+    assert receipt.get("actual") == (0 if expected == "passed" else None)
+
+saved_metric = upsert_metric_formula_definition(
+    connection, table_key="amounts", name="选定金额", formula_text="SUM([amount])",
+    filters=[{"field": "item", "operator": "in", "value": ["a", "b", "d"]}],
+)
+scope = {"metricKey": saved_metric["metricKey"], "filters": [{"field": "amount", "operator": "notEmpty"}]}
+summary = build_table_query(connection, "amounts", {**scope, "mode": "aggregate"})
+details = {**scope, "mode": "detail", "columns": ["item", "amount"], "sort": [{"field": "item", "direction": "asc"}]}
+page = build_table_query(connection, "amounts", {**details, "limit": 1})
+exported = build_table_query(connection, "amounts", {**details, "limit": 10000})
+assert page["filteredRows"] == summary["filteredRows"] == exported["filteredRows"] == 2
+assert page["rows"] == exported["rows"][:1]
+assert sum(float(row["amount"]) for row in exported["rows"]) == summary["rows"][0]["选定金额"] == 10
+try:
+    build_table_query(connection, "table_chart", {**scope, "mode": "detail", "filters": []})
+except ValueError as error:
+    assert "不存在或未启用" in str(error)
+else:
+    raise AssertionError("a foreign metric must not silently export unrelated rows")
+
+connection.execute("CREATE TABLE revised AS SELECT 1 AS item, 10 AS cost")
+basic = add_metric_definition(connection, table_key="revised", name="成本", field="cost", aggregation="sum")
+connection.execute("ALTER TABLE revised RENAME COLUMN cost TO price")
+for mode in ("detail", "aggregate"):
+    try:
+        build_table_query(connection, "revised", {"mode": mode, "metricKey": basic["metricKey"], "limit": 10000})
+    except ValueError as error:
+        assert "指标字段不存在" in str(error) and "cost" in str(error)
+    else:
+        raise AssertionError("a stale basic metric cannot be used for a chart or its exported details")
+
+for name, kind, formula, lower, upper, expected, minimum in [
+    ("结算日期", "date", "[发生时间]", "2026-05", "2026-05", 4, 6),
+    ("账期", "date", "[发生时间]", "2026-05", "2026-05", 4, 6),
+    ("time_count", "number", "[销售额] + 1", 21, 41, 3, 5),
+]:
+    upsert_expression_calculated_field(connection, "table_chart", name=name, value_type=kind, formula_text=formula)
+    for operator, value, count in [("between", [lower, upper], expected), ("gte", lower, minimum)]:
+        conditions = [{"field": name, "operator": operator, "value": value}]
+        summary = build_table_query(connection, "table_chart", {
+            "filters": conditions, "mode": "aggregate", "aggregation": "count",
+        })
+        # Do not project the calculated field. It has no physical column or SELECT alias in this query.
+        details = build_table_query(connection, "table_chart", {
+            "filters": conditions, "mode": "detail", "columns": ["分类"],
+        })
+        assert summary["rows"] == [{"记录数": count}], (name, operator, summary)
+        assert summary["filteredRows"] == details["filteredRows"] == len(details["rows"]) == count
 
 resources.close()
 print("chart query shapes regression: ok")

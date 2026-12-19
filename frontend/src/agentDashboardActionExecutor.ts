@@ -1,4 +1,3 @@
-import type { Layout } from 'react-grid-layout';
 import { saveDashboardModules, updateDashboard as updateDashboardConfig } from './dashboardApi';
 import { normalizeAgentActionFilters, normalizeAgentAggregation, normalizeAgentRelationshipDefinition, normalizeAgentRelationshipAggregation, normalizeAgentValueFormat, normalizeAgentWidgetType } from './agentActionModel';
 import type { AgentActionExecutionResult, AgentCommandAction } from './agentActionModel';
@@ -72,21 +71,13 @@ function resolveDashboardMutationState(
   context: AgentActionExecutorContext,
   dashboardKey: string,
 ) {
-  const targetState = restoreDashboardState(context.payload, dashboardKey);
-  const targetIsActive = dashboardKey === context.activeDashboardKey;
-  const baseWidgets = targetIsActive ? context.widgets : targetState.widgets;
-  const layout = targetIsActive ? context.layout : targetState.layout;
-  const baseLayout = layout.length
-    ? layout as Layout
-    : appendDashboardLayoutItems([], baseWidgets.map((widget, index) => getDefaultLayoutForType(widget.type, widget.id, index)));
-  const baseFilters = targetIsActive ? context.filters : targetState.filters;
-  const canvasWidthMode = targetIsActive ? context.canvasWidthMode : targetState.canvasWidthMode;
-  return {
-    baseWidgets,
-    baseLayout,
-    baseFilters,
-    canvasWidthMode,
-  };
+  // Successful insertion navigates to the target, even when the draft is on a different dashboard.
+  if (context.dashboardDirty) {
+    throw new Error('当前看板有未保存的变更，请先保存或撤销，再重新确认新增组件。');
+  }
+  const { widgets: baseWidgets, layout: baseLayout, filters: baseFilters, canvasWidthMode } =
+    restoreDashboardState(context.payload, dashboardKey, false);
+  return { baseWidgets, baseLayout, baseFilters, canvasWidthMode, preserveWidgetIds: baseWidgets.map(w => w.id) };
 }
 type DashboardMutationState = ReturnType<typeof resolveDashboardMutationState>;
 function normalizeRelationshipAction(
@@ -118,8 +109,9 @@ async function persistDashboardAction(
   return context.runMutation(context.dashboardRequest, (options) => saveDashboardModules({
       dashboardKey: dashboard.key,
       dashboardName: dashboard.name,
-      widgets: [...state.baseWidgets, ...newWidgets],
-      layout: layout.map((item) => ({ ...item })),
+      preserveWidgetIds: state.preserveWidgetIds,
+      widgets: newWidgets,
+      layout: layout.slice(state.baseLayout.length).map((item) => ({ ...item })),
       filters: state.baseFilters,
       canvasWidthMode: state.canvasWidthMode,
       changeSource: 'ai', actionLogKey: options.operationKey,
@@ -338,7 +330,7 @@ export async function executeAgentDashboardAction(
   const targetDashboard = requireDashboard(context, dashboardKey);
   if (kind === 'delete-dashboard') {
     const nextPayload = await context.runMutation(context.dashboardRequest,
-      (options) => updateDashboardConfig(dashboardKey, { action: 'delete' }, options),
+      (options) => updateDashboardConfig(dashboardKey, { action: 'delete', expectedDashboardRevision: targetDashboard.templateRevision ?? '' }, options),
       (receipt) => {
         context.loadDashboardFromPayload(receipt, receipt.config.dashboards?.[0]?.key ?? '');
         context.setArea('dashboards');

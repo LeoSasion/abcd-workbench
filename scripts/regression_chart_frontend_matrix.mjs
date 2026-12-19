@@ -76,7 +76,7 @@ async function assertNativeChartRegistration() {
 
 await assertNativeChartRegistration();
 
-const { aggregateRows, calculateMetricValue, toNumber, buildStarterWidgets, applyDashboardFilters, restoreDashboardState } = loadFrontendModule('./dashboardModel');
+const { aggregateRows, calculateMetricValue, toNumber, buildStarterWidgets, applyDashboardFilters, restoreDashboardState, getWidgetFilterEditor, getDashboardWidgetSourceSummary } = loadFrontendModule('./dashboardModel');
 const { getWidgetTypeLabel } = loadFrontendModule('./chartCapabilities');
 deepStrictEqual(['bar', 'slicer', 'pivot', 'future-chart', 'constructor'].map(getWidgetTypeLabel),
   ['柱状图', '交互筛选器', '透视表', 'future-chart', 'constructor']);
@@ -158,8 +158,15 @@ const { getMetricColumns } = loadFrontendModule('./tableFieldModel');
 const savedFilterWidgets = restoreDashboardState(savedFilterPayload, 'example').widgets;
 for (const widget of savedFilterWidgets.slice(0, 3)) {
   const permitted = filterRules.slice(0, 3);
-  deepStrictEqual(widget.filters.map(readFilterRule), permitted, widget.id + ' restores all available filter fields');
-  deepStrictEqual(normalizeWidgetFilters(widget.filters, getMetricColumns(savedFilterPayload, widget.tableKey)), permitted);
+  const columns = getMetricColumns(savedFilterPayload, widget.tableKey);
+  const editor = getWidgetFilterEditor(widget, columns, columns);
+  deepStrictEqual(editor.filters.map(readFilterRule), filterRules, widget.id + ' keeps invalid bindings visible for repair');
+  deepStrictEqual(editor.missing, ['已禁用字段', '已删除字段']);
+  deepStrictEqual(getDashboardWidgetSourceSummary(savedFilterPayload, widget).kind, 'invalid');
+  const restored = normalizeWidgetFilters(widget.filters, columns);
+  deepStrictEqual(restored, permitted, widget.id + ' restores all available physical and calculated filter fields');
+  assert(getDashboardWidgetSourceSummary(savedFilterPayload, { ...widget, filters: restored }).kind !== 'invalid',
+    widget.id + ' resolves after removing invalid filters');
 }
 deepStrictEqual(savedFilterWidgets[3].filters.map(readFilterRule), filterRules.slice(0, 1), 'relationship retains prior raw-field restoration');
 deepStrictEqual(savedFilterWidgets[4].filters.map(readFilterRule), filterRules, 'empty historical schemas retain saved rules for later resolution');
@@ -173,13 +180,18 @@ const allowedFields = ['alpha', '5'];
 const acceptedFilterRows = (id, fallback) => [
   { id, field: 'alpha', operator: fallback, value: 'false', enabled: false },
   { id: '0', field: '5', operator: 'gte', value: '0', enabled: true },
-  { id: '', field: 'alpha', operator: 'in', value: 'A,B', enabled: true },
+  { id: '', field: 'alpha', operator: 'in', value: '["A","B"]', enabled: true },
 ];
 const mixedView = { config: { filters: mixedFilterInputs } };
 deepStrictEqual(normalizeWidgetFilters(mixedFilterInputs, allowedFields), acceptedFilterRows('widget-filter-alpha', 'contains'));
 deepStrictEqual(getViewFilters(mixedView, allowedFields), acceptedFilterRows('view-filter-alpha', 'contains'));
 deepStrictEqual(normalizeWidgetFilters(mixedFilterInputs, []), []);
 deepStrictEqual(getViewFilters(mixedView, []), []);
+const repeatedConditions = [{ field: 'alpha', operator: 'in', value: ['a,b', 'c'] }, { field: 'alpha', operator: 'gt', value: 1 }];
+for (const rules of [normalizeWidgetFilters(repeatedConditions, allowedFields), getViewFilters({ config: { filters: repeatedConditions } }, allowedFields)]) {
+  deepStrictEqual(JSON.parse(rules[0].value), ['a,b', 'c'], 'preserve embedded commas in list entries');
+  assert(rules[0].id !== rules[1].id, 'rules on the same field can be edited independently');
+}
 const originalNow = Date.now;
 try {
   Date.now = () => 987;
@@ -228,6 +240,17 @@ deepStrictEqual(starters.map(({ id, type, aggregation, valueFormat, decimalPlace
 ]);
 assert(starters.every((widget) => widget.tableKey === 'sample' && widget.subtitle === '示例' && widget.showAxis && widget.crossFilter && widget.drillDown), 'starter widgets retain their source and interaction defaults');
 deepStrictEqual(buildStarterWidgets({ config: { navigation: [] } }), []);
+const emptyPage = {
+  config: { navigation: [{ type: 'table', tableKey: 'sample', name: '示例' }],
+    dashboards: [{ key: 'default', canvasWidthMode: 'center' }], dashboardModules: [] },
+  tableColumns: { sample: ['类别', '金额'] }, tableData: { sample: [{ 类别: '商品', 金额: 12 }] },
+};
+deepStrictEqual(restoreDashboardState(emptyPage, 'default').widgets.length, starters.length);
+deepStrictEqual(restoreDashboardState(emptyPage, 'default', false), {
+  widgets: [], layout: [], filters: [], canvasWidthMode: 'center',
+});
+const missingPage = { ...emptyPage, config: { ...emptyPage.config, dashboards: [] } };
+deepStrictEqual(restoreDashboardState(missingPage, 'default').widgets, []);
 for (const [input, expected] of [[null, 0], [undefined, 0], ['', 0], [' \t\n', 0], [' 1,234.5 ', 1234.5], ['-0', -0], [-0, -0], [Infinity, 0], [NaN, 0], ['bad', 0], ['1e3', 1000], [false, 0], [[1, 2], 12]]) deepStrictEqual(toNumber(input), expected);
 const aggregationRows = [{ g: 'a', v: -4 }, { g: 'a', v: 2 }, { g: 'a', v: '' }, { g: 'b', v: '1,000' }, { g: 'b', v: null }, { g: 'b', v: 'bad' }];
 const expectedAggregations = {
@@ -268,7 +291,22 @@ const optionFor = (type, rows = sampleRows) => buildChartOption({ type }, rows, 
 const stacked = optionFor('stacked-bar');
 deepStrictEqual(stacked.xAxis.data, ['B', 'A', 'C']);
 deepStrictEqual(stacked.series.map((item) => [item.name, item.data.map((point) => point.value)]),
-  [['east', [5, 0, 0]], ['west', [0, -2, 0]], ['fallback', [0, 0, 7]]]);
+  [['east', [5, '-', '-']], ['west', ['-', -2, '-']], ['fallback', ['-', '-', 7]]]);
+const sparseStack = optionFor('stacked-bar', [{ name: 'A', series: 'east', value: 0 }, { name: 'B', series: 'west', value: 4 }]);
+deepStrictEqual(sparseStack.series[0].data.map(point => point.value), [0, '-']);
+deepStrictEqual(sparseStack.tooltip.valueFormatter('-'), '—');
+const { chartNavigation } = loadFrontendModule('./charting', renderer + '\nexport { chartNavigation };');
+deepStrictEqual(chartNavigation(sparseStack), { points: [
+  { name: 'A', secondary: 'east', seriesIndex: 0, dataIndex: 0 },
+  { name: 'B', secondary: 'west', seriesIndex: 1, dataIndex: 1 },
+] });
+const cells = optionFor('heatmap', [
+  { name: 'A', series: 'east', value: 7 }, { name: 'A', series: 'west', value: 20 }, { name: 'B', series: 'east', value: 4 },
+]);
+deepStrictEqual(chartNavigation(cells).points[1], { name: 'A', secondary: 'west', seriesIndex: 0, dataIndex: 1 });
+deepStrictEqual(chartNavigation(cells).axis, undefined, 'a pixel fallback cannot identify the secondary dimension');
+deepStrictEqual(chartNavigation(optionFor('bar')).axis, 0);
+deepStrictEqual(chartNavigation(buildChartOption({ type: 'bar', barOrientation: 'horizontal' }, sampleRows, 'amount')).axis, 1);
 const scatter = optionFor('scatter');
 deepStrictEqual(scatter.series.map((item) => [item.name, item.data.map((point) => point.value)]),
   [['east', [[0, 3], [0, 5]]], ['west', [[0, 0]]], ['fallback', [[0, 7]]]]);
@@ -276,7 +314,28 @@ assert(scatter.series[1].data[0].filterName === 'chosen', 'scatter must retain e
 const heatmap = optionFor('heatmap');
 deepStrictEqual(heatmap.series[0].data.map((point) => point.value), [[0, 0, 3], [1, 1, -2], [0, 0, 5], [2, 2, 7]]);
 deepStrictEqual([heatmap.visualMap.min, heatmap.visualMap.max], [-2, 7]);
+// Render the actual options. ECharts requires axes and a heatmap visualMap even when hidden.
+const echarts = createRequire(path.join(root, 'frontend', 'package.json'))('echarts');
+for (const type of ['bar', 'line', 'stacked-bar', 'heatmap', 'scatter', 'histogram', 'waterfall']) {
+  for (const barOrientation of ['bar', 'stacked-bar'].includes(type) ? ['vertical', 'horizontal'] : ['vertical']) {
+    const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 600, height: 300 });
+    try {
+      for (const [showAxis, showLegend] of [[false, true], [true, false], [false, false]]) {
+        const option = buildChartOption({ type, barOrientation, showAxis, showLegend }, sampleRows, 'amount');
+        deepStrictEqual([option.xAxis.show, option.yAxis.show], [showAxis, showAxis]);
+        if (type === 'heatmap') deepStrictEqual(option.visualMap.show, showLegend);
+        chart.setOption(option, true);
+        assert(chart.renderToSVGString().includes('<path'), `${type} must still render when decorations are hidden`);
+      }
+    } finally {
+      chart.dispose();
+    }
+  }
+}
 const treemap = optionFor('treemap');
+deepStrictEqual(stacked.series[0].data[0].secondary, 'east');
+deepStrictEqual(heatmap.series[0].data[0].secondary, 'east');
+deepStrictEqual(treemap.series[0].data[0].children[0].secondary, 'B');
 deepStrictEqual(treemap.series[0].data.map((item) => [item.name, item.children.map((child) => child.value)]),
   [['P2', [3, 5]], ['P1', [0]]]);
 assert(treemap.series[0].data[1].children[0].filterName === 'chosen', 'treemap must retain explicit filters');
@@ -353,7 +412,7 @@ assert(
   'chart pointer paths must normalize complete rendered transforms and share ECharts pixel conversion',
 );
 assert(
-  renderer.includes('}, [categoryAxis, emitCategoryAtChartPixel, emitPointClick, onPointClick]);'),
+  renderer.includes('}, [runtimeReady, axis, emitCategoryAtChartPixel, emitPointClick, onPointClick]);'),
   'chart double-click handlers must re-register when interactivity becomes available after mount',
 );
 
@@ -378,12 +437,9 @@ assert(
     && !renderer.includes('widget.colorPalette'),
   'chart series colors must follow the active theme instead of saved widget palette overrides',
 );
-assert(
-  /if \(isHorizontalBar\)[\s\S]*?yAxis: showAxis \? \{[\s\S]*?type: 'category',[\s\S]*?inverse: true,[\s\S]*?data: chartRows\.map/.test(renderer)
-    && renderer.includes("[item.name, `${index + 1}. ${item.name}`]")
-    && renderer.includes("widget.rankingMode === 'ranked'"),
-  'horizontal bar categories must preserve sorted row order from top to bottom and ranked labels must start at one',
-);
+const ranked = buildChartOption({ type: 'bar', barOrientation: 'horizontal', rankingMode: 'ranked' }, sampleRows.slice(0, 2), 'amount');
+deepStrictEqual([ranked.yAxis.type, ranked.yAxis.inverse, ranked.yAxis.data], ['category', true, ['B', 'A']]);
+deepStrictEqual(ranked.yAxis.data.map(ranked.yAxis.axisLabel.formatter), ['1. B', '2. A']);
 assert(
   display.includes("const isRankedBar = selectedWidget.type === 'bar' && selectedWidget.rankingMode === 'ranked';")
     && /\{!isRankedBar && \([\s\S]*?<span>排序<\/span>[\s\S]*?\)\}/.test(display)

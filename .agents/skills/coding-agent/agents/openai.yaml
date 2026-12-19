@@ -1,4 +1,4 @@
 interface:
   display_name: "CodingAgent"
   short_description: "在隔离本地环境开发、审查和验证 ABCD，并按改动选择检查"
-  default_prompt: "Use $coding-agent to complete this ABCD change: implement, run relevant isolated checks, inspect results, and fix regressions; stop if new authority or a product decision is needed."
+  default_prompt: "Use $coding-agent within the user's requested scope. Respect read-only requests. For authorized changes, implement, run relevant isolated checks, inspect results, and fix regressions. Pause only affected actions requiring new authority or a product decision; continue independent safe work."

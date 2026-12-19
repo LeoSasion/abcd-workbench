@@ -1,0 +1,26 @@
+.app-modal.trade-review { width:min(1120px,94vw); max-width:94vw; border-radius:18px; font-variant-numeric:tabular-nums }
+.trade-review .app-modal-body { display:grid; grid-template-columns:minmax(0,1fr); grid-auto-rows:max-content; gap:14px; line-height:1.65; font-size:14px }
+.tr-inputs,.tr-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr)); gap:12px }
+.tr-inputs label { display:flex; gap:12px; align-items:center; min-width:0 }
+.tr-inputs select { font:inherit; flex:1; border:1px solid var(--bi-border); border-radius:9px; min-width:0; color:inherit; background:var(--bi-panel); padding:7px }
+.tr-switch { display:flex; width:fit-content; max-width:100%; flex-wrap:wrap; gap:4px; padding:4px; background:var(--bi-panel-strong); border-radius:12px }
+.tr-switch button { font:inherit; font-weight:600; color:var(--bi-muted-strong); border:0; padding:5px 16px; border-radius:8px; cursor:pointer; background:transparent }
+.tr-switch button:hover { background:var(--bi-surface) }
+.tr-switch button[aria-pressed=true] { background:var(--bi-accent); color:white; box-shadow:0 2px 4px #20324622 }
+.tr-switch button:focus-visible { outline:2px solid var(--bi-accent); outline-offset:2px }
+.tr-guide,.tr-cards>div { padding:16px 18px; background:var(--bi-panel); border-radius:13px; border:1px solid var(--bi-border) }
+.tr-cards>div { border-top:3px solid var(--bi-accent); background:color-mix(in srgb,var(--bi-accent) 5%, var(--bi-panel)) }
+.tr-cards>div:nth-child(2) { border-top-color:var(--bi-green) }
+.tr-cards>div:nth-child(3) { border-top-color:var(--bi-amber); background:color-mix(in srgb,#efad27 8%,var(--bi-panel)) }
+.tr-cards b { display:block; font-size:23px; overflow-wrap:anywhere; margin:3px 0 }
+.tr-cards small,.trade-review p { font-size:13px; color:var(--bi-muted); margin:0 }
+.trade-review summary { cursor:pointer; font-weight:600; padding:6px 0 }
+.trade-review details { overflow:auto }
+.trade-review table { width:100%; border-collapse:collapse; font-size:14px }
+.trade-review :is(td,th) { padding:7px 12px; text-align:right; border-bottom:1px solid var(--bi-border); overflow-wrap:anywhere }
+.trade-review :is(td,th):first-child { text-align:left }
+.trade-review th { background:color-mix(in srgb,var(--bi-accent) 7%,var(--bi-panel)); font-weight:600 }
+.trade-review [role=alert] { padding:10px; border-left:3px solid var(--bi-danger); color:var(--bi-danger) }
+.tr-guide p { margin:8px 0 }
+.tr-tabs button:nth-child(4) { margin-left:8px }
+.trade-review p.tr-saved { color:var(--bi-green); font-weight:600 }

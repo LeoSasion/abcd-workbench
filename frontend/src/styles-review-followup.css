@@ -1,0 +1,8 @@
+.rf-entry { display: grid; grid-template-columns: 3fr 4fr auto; align-items: center; gap: 12px;
+  padding: 10px 12px; background: var(--bi-surface); border-radius: 10px; margin-top: 6px; overflow-wrap: anywhere; }
+.rf-entry small { display: block; font-variant-numeric: tabular-nums; }
+.rf-entry [data-state] { color: var(--bi-warning); }
+.rf-entry [data-state="改善"] { color: var(--bi-success); }
+.rf-entry [data-state="恶化"] { color: var(--bi-danger); }
+.rf-list summary { font-weight: 600; }
+@media(max-width: 650px) { .rf-entry { grid-template-columns: 1fr; gap: 4px; } }

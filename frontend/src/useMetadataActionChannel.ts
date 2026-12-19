@@ -30,6 +30,7 @@ export function useMetadataActionChannel(
     rethrow = false,
     operationKind = '',
     mutationIntent = '',
+    handleError?: (error: unknown) => boolean,
   ): Promise<boolean> {
     if (!requestScope || !scopeIsCurrent(requestScope)) return false;
     const lease = beginAction(operationKind, mutationIntent, requestScope);
@@ -46,6 +47,7 @@ export function useMetadataActionChannel(
       if (!isCurrent(lease)) return false;
       outcome = stableMutationFailureOutcome(error);
       if (!scopeIsCurrent(requestScope)) return false;
+      if (handleError?.(error)) return false;
       const message = mutationIntent && outcome === 'unknown'
         ? stableMutationErrorMessage(error, errorMessage.replace(/失败$/, ''))
         : error instanceof Error ? error.message : errorMessage;

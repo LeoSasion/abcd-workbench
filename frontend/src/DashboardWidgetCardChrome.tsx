@@ -5,14 +5,6 @@ import type { DashboardWidgetConfigurationIssue } from './dashboardModel';
 import { WIDGET_NAME } from './chartCapabilities';
 import { getWidgetSelectionControlProps, WIDGET_ICON, type WidgetSelectionHandler } from './dashboardWidgetPresentation';
 import type { DashboardWidget } from './types';
-function analysisStatus(widget: DashboardWidget): string {
-  const receipt = widget.analysisReceipt;
-  if (!receipt) return '待验证';
-  if (receipt.status === 'stale') return '口径已变更';
-  if (receipt.status === 'failed') return '校验失败';
-  if (receipt.reconciliation?.status === 'passed') return '已对账';
-  return receipt.status === 'executed' || receipt.status === 'validated' ? '已验证' : '待验证';
-}
 type Mutation = {
   widget: DashboardWidget;
   editMode: boolean;
@@ -82,12 +74,17 @@ export function WidgetConfigurationIssueNotice({
 export function WidgetCardHead({
   widget,
   subtitle,
+  queryWarning,
   editMode,
   selected,
   onSelect,
   onDuplicate,
   onRemove,
-}: Mutation & { subtitle: ReactNode }) {
+}: Mutation & { subtitle: ReactNode; queryWarning?: string }) {
+  const receipt = widget.analysisReceipt;
+  const checked = !queryWarning && receipt?.status === 'executed' && receipt.reconciliation?.status === 'passed';
+  const status = receipt?.status === 'stale' ? '口径已变更' : receipt?.status === 'failed' ? '校验失败'
+    : queryWarning || (checked ? '保存时已对账' : '待数值对账');
   return (
     <div className="widget-head">
       <div>
@@ -95,10 +92,10 @@ export function WidgetCardHead({
         <h3 title={widget.title}>{widget.title}</h3>
         <p title={typeof subtitle === 'string' ? subtitle : undefined}>{subtitle}</p>
         {widget.analysisDefinition && (
-          <span className={`widget-analysis-badge ${widget.analysisReceipt?.status ?? 'pending'}`}>
-            {analysisStatus(widget)}
+          <span className={`widget-analysis-badge ${checked ? 'executed' : 'stale'}`}>
+            {status}
             <em>{widget.analysisDefinition.metrics[0]?.unitLabel || widget.analysisDefinition.metrics[0]?.unit || '未知'}</em>
-            <em>{widget.analysisDefinition.conditions.length} 条筛选</em>
+            <em>口径筛选 {widget.analysisDefinition.conditions.length} 条</em>
           </span>
         )}
       </div>

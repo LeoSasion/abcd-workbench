@@ -601,11 +601,12 @@ def test_table_query_batch() -> None:
         filter_queries = [
             query("filter-json-list", filters=[{"field": "category", "operator": "in", "value": '["B", ""]'}]),
             query("filter-range", filters=[{"field": "amount", "operator": "between", "value": "5，10"}]),
-            query("filter-range-one-bound", filters=[{"field": "amount", "operator": "between", "value": ["", "12"]}]),
+            query("filter-range-lower-only", filters=[{"field": "amount", "operator": "between", "value": ["12", ""]}]),
+            query("filter-range-upper-only", filters=[{"field": "amount", "operator": "between", "value": ["", "12"]}]),
         ]
         filtered = request({"queries": filter_queries})
         assert filtered.status == 200
-        for entry, expected in zip(filtered.response["queries"], (5.0, 15.0, 20.0), strict=True):
+        for entry, expected in zip(filtered.response["queries"], (5.0, 15.0, 20.0, 15.0), strict=True):
             assert entry["status"] == 200, entry
             assert entry["body"]["tableQuery"]["rows"] == [{"sum_amount": expected}]
 
@@ -1461,40 +1462,50 @@ def test_duckdb_cancel_and_import_rollback() -> float:
         query_descriptor = WorkspaceStorageDescriptor(
             "duckdb", query_database, "user-a", "sandbox-a",
         )
-        query = registry.begin(
-            "long-query", "user-a", "sandbox-a", "table-query", timeout_seconds=5, **subject,
-        )
-        query_ready = threading.Event()
-        query_errors: list[Exception] = []
+        def check_cancel(key: str, before_execute: bool) -> float:
+            query = registry.begin(
+                key, "user-a", "sandbox-a", "table-query", timeout_seconds=5, **subject,
+            )
+            query_ready = threading.Event()
+            start_sql = threading.Event()
+            query_errors: list[Exception] = []
 
-        def run_query() -> None:
-            try:
-                with workspace_database(
-                    query_descriptor,
-                    read_only=True,
-                    purpose="operation-cancel-regression",
-                    project_root=ROOT,
-                ) as connection:
-                    with query.database_connection(connection):
-                        query_ready.set()
-                        connection.execute(
-                            "SELECT SUM(sin(CAST(i AS DOUBLE))) FROM range(1000000000) AS values(i)"
-                        ).fetchone()
-                query.succeed()
-            except Exception as error:
-                query_errors.append(error)
-                query.fail(error)
+            def run_query() -> None:
+                try:
+                    with workspace_database(
+                        query_descriptor,
+                        read_only=True,
+                        purpose="operation-cancel-regression",
+                        project_root=ROOT,
+                    ) as connection:
+                        with query.database_connection(connection):
+                            query_ready.set()
+                            if before_execute:
+                                assert_true(start_sql.wait(2), "cancel must return before the delayed SQL starts")
+                            connection.execute(
+                                "SELECT SUM(sin(CAST(i AS DOUBLE))) FROM range(1000000000) AS values(i)"
+                            ).fetchone()
+                    query.succeed()
+                except Exception as error:
+                    query_errors.append(error)
+                    query.fail(error)
 
-        query_thread = threading.Thread(target=run_query)
-        query_thread.start()
-        assert_true(query_ready.wait(2), "long query should attach its DuckDB connection")
-        cancel_started = time.perf_counter()
-        registry.cancel("user-a", "sandbox-a", "long-query", **subject)
-        query_thread.join(timeout=5)
-        query_cancel_ms = (time.perf_counter() - cancel_started) * 1000
-        assert_true(not query_thread.is_alive(), "cancel should interrupt the server-side DuckDB query")
-        assert_true(any(isinstance(error, OperationCanceled) for error in query_errors), "query should report canceled")
-        assert_true(query.public()["status"] == "canceled", "query cancellation should be terminal")
+            query_thread = threading.Thread(target=run_query)
+            query_thread.start()
+            assert_true(query_ready.wait(2), "long query should attach its DuckDB connection")
+            cancel_started = time.perf_counter()
+            registry.cancel("user-a", "sandbox-a", key, **subject)
+            start_sql.set()
+            query_thread.join(timeout=5)
+            query_cancel_ms = (time.perf_counter() - cancel_started) * 1000
+            assert_true(not query_thread.is_alive(), "cancel should interrupt the server-side DuckDB query")
+            assert_true(any(isinstance(error, OperationCanceled) for error in query_errors), "query should report canceled")
+            assert_true(query.public()["status"] == "canceled", "query cancellation should be terminal")
+
+            return query_cancel_ms
+
+        query_cancel_ms = check_cancel("long-query", False)
+        check_cancel("cancel-before-execute", True)
 
         database = Path(temporary) / "import.duckdb"
         create_regression_database(database)
@@ -1895,6 +1906,36 @@ def test_query_receipt_and_targeted_import_invalidation() -> None:
             table_key = str(imported["importResult"]["tableKey"])
             initial_payload = get_json("/api/dashboard-data")
             assert_true(initial_payload["fieldProfiles"][table_key] == [], "payload load must not auto-analyze fields")
+            single = {"tableKey": table_key, "field": "category", "checks": ["blank"], "scope": "table"}
+            initial_check = request_json(base_url, "/api/field-checks", single, 10)
+            assert_true(initial_check["stats"] == {"blank": 0, "rows": 3} and not initial_check["cacheHit"],
+                        "blank-only check must return only the requested counts")
+            repeated = request_json(base_url, "/api/field-checks", single, 10)
+            assert_true(repeated["cacheHit"] and repeated["checkedAt"] == initial_check["checkedAt"],
+                        "identical field checks should reuse valid results")
+            kinds = request_json(base_url, "/api/field-checks", {**single, "checks": ["distinct", "duplicates", "top"]}, 10)
+            assert_true(not kinds["cacheHit"] and kinds["stats"] == {"rows": 3, "nonEmpty": 3, "distinct": 2,
+                        "duplicates": 1, "top": [{"value": "A", "count": 2}, {"value": "B", "count": 1}]},
+                        "counts should match the selected checks, keeping the blank-only result separate")
+            assert_true(get_json("/api/dashboard-data")["fieldProfiles"][table_key] == [],
+                        "partial checks must never create a full profile")
+            for endpoint, invalid in [
+                ("/api/field-checks", {**single, "checks": []}),
+                ("/api/field-checks", {**single, "scope": "sample"}),
+                ("/api/field-checks", {**single, "field": "unknown"}),
+                ("/api/field-checks", {**single, "checks": ["unsupported"]}),
+                ("/api/field-profiles/analyze", {"tableKey": table_key, "fields": []}),
+                ("/api/field-profiles/analyze", {"tableKey": table_key, "fields": ["", " "]}),
+                ("/api/field-profiles/analyze", {"tableKey": table_key, "fields": ["category", 0]}),
+                ("/api/field-profiles/analyze", {"tableKey": table_key, "fields": None}),
+                ("/api/field-profiles/analyze", single),
+            ]:
+                target = urlsplit(base_url)
+                with closing(http.client.HTTPConnection(target.hostname, target.port, timeout=10)) as client:
+                    client.request("POST", endpoint, json.dumps(invalid), {**DEFAULT_SCOPE_HEADERS, "Content-Type": "application/json"})
+                    response = client.getresponse()
+                    response.read()
+                    assert_true(response.status == 400, f"invalid scope must not start analysis: {invalid} {response.status}")
             assert_true(
                 initial_payload["config"]["relationshipRecommendations"] == []
                 and initial_payload["summary"]["relationshipRecommendations"] == 0,
@@ -1950,6 +1991,12 @@ def test_query_receipt_and_targeted_import_invalidation() -> None:
             )
             assert status == 400 and rejected["error"] == "字段不存在或不可分析：missing", rejected
             cached_payload = get_json("/api/dashboard-data")
+            summary = cached_payload["fieldProfiles"][table_key][0]
+            assert_true("analysis" not in summary and summary["analysisKind"] == analyzed["fieldProfiles"][0]["analysis"]["kind"],
+                        "payload should retain field type but omit historical detail")
+            previous = request_json(base_url, "/api/field-profiles/history",
+                                    {"tableKey": table_key, "field": "category", "rowCount": 3}, 10)
+            assert_true(previous["profile"] == analyzed["fieldProfiles"][0], "history may only return the cached field")
             assert_true(
                 [item["field"] for item in cached_payload["fieldProfiles"][table_key]] == ["category"],
                 "payload should expose a manually created cached profile without recomputing missing fields",
@@ -2097,6 +2144,9 @@ def test_query_receipt_and_targeted_import_invalidation() -> None:
                 "import mutation should invalidate profiles without automatically recomputing them",
             )
             after_import = request_json(base_url, "/api/table-query", query, 10)["tableQuery"]
+            changed = request_json(base_url, "/api/field-checks", single, 10)
+            assert_true(not changed["cacheHit"] and changed["stats"] == {"rows": 6, "blank": 0},
+                        "a source update must invalidate the field check")
             assert_true(after_import["queryReceipt"]["cacheHit"] is False, "import should invalidate the affected table cache")
             assert_true(after_import["queryReceipt"]["inputRows"] == 6, "post-import receipt should reconcile the new row count")
 
@@ -2233,16 +2283,16 @@ def test_first_import_batch_http_transitions() -> None:
 
             for action in ("complete", "cancel"):
                 assert request_json_error(origin, f"{first_route}/{action}", {}, 10, sibling_scope) == (
-                    404, {"error": "未找到批量首次导入预留", "code": "IMPORT_RUNTIME_NOT_FOUND"},
+                    404, {"error": "未找到批量首次导入预留", "code": "IMPORT_RUNTIME_NOT_FOUND", "committed": False},
                 )
             assert request_json_error(origin, f"{first_route}/complete", {}, 10, scope) == (
-                409, {"error": "批量首次导入尚未创建任何数据源", "code": "IMPORT_RUNTIME_CONFLICT"},
+                409, {"error": "批量首次导入尚未创建任何数据源", "code": "IMPORT_RUNTIME_CONFLICT", "committed": False},
             )
             status, canceled = request_json_error(origin, f"{first_route}/cancel", {}, 10, scope)
             assert status == 200 and canceled["batch"]["status"] == "canceled", canceled
             assert request_json_error(origin, f"{first_route}/cancel", {}, 10, scope) == (200, canceled)
             assert request_json_error(origin, f"{first_route}/complete", {}, 10, scope) == (
-                409, {"error": "批量首次导入已经结束", "code": "IMPORT_RUNTIME_CONFLICT", "status": "canceled"},
+                409, {"error": "批量首次导入已经结束", "code": "IMPORT_RUNTIME_CONFLICT", "status": "canceled", "committed": False},
             )
 
             second_key = "batch-http-complete-fixture"
@@ -2278,6 +2328,7 @@ def test_first_import_batch_http_transitions() -> None:
 
 
 def test_persistent_import_runtime_contracts() -> None:
+    from storage_engine import DuckDBImportEngine, workspace_store
     from import_dashboard_data import (
         ImportValidationError,
         build_staged_import_preview,
@@ -2310,11 +2361,18 @@ def test_persistent_import_runtime_contracts() -> None:
         read_import_job_recovery_page,
         reusable_import_staging,
         seal_import_staging,
+        stage_table_for_upload,
         update_import_job,
     )
 
     temp_base = ROOT / "tmp"
     temp_base.mkdir(parents=True, exist_ok=True)
+    for diagnostic, code in (
+        ("Invalid Input Error: arrow_scan: get_next failed(): IOError: INTERNAL Error: negative offset", "DUCKDB_CSV_INTERNAL_ERROR"),
+        ("Out of Memory Error: failed to allocate block", "DUCKDB_CSV_OUT_OF_MEMORY"),
+    ):
+        mapped = DuckDBImportEngine._duckdb_csv_error(RuntimeError(diagnostic))
+        assert_true(mapped.details.get("code") == code, "engine errors must not be reported as malformed CSV")
     with closing(sqlite3.connect(":memory:")) as unsupported_connection:
         try:
             ensure_import_runtime_tables(unsupported_connection)
@@ -2362,6 +2420,42 @@ def test_persistent_import_runtime_contracts() -> None:
         project_root=ROOT,
     )
     try:
+        # The bad row is beyond DuckDB's CSV sample and aborts the transaction
+        # during staging. Cleanup must leave the first validation error intact.
+        late_csv = runtime_root / "late-invalid.csv"
+        late_csv.write_bytes(b"order_no,amount\n" + b"A,10\n" * 240000 + b"B,20,EXTRA\n")
+        try:
+            with connection:
+                stage_uploaded_table(
+                    connection,
+                    "__abcd_import_stage_0123456789abcdef01234567",
+                    late_csv.name,
+                    late_csv,
+                    import_engine=workspace_store(descriptor, project_root=ROOT).import_engine(),
+                    allowed_root=runtime_root,
+                )
+            raise AssertionError("malformed records after the CSV sample must fail staging")
+        except ImportValidationError as error:
+            assert_true(error.details.get("sourceRow") == 240002, "preserve the failing CSV row after rollback")
+            assert_true(error.details.get("actualColumns") == 3, "preserve the CSV shape diagnostic")
+        assert_true(connection.execute("SELECT 1").fetchone()[0] == 1, "failed staging must leave no aborted transaction")
+
+        with connection:
+            token = "upload_0123456789abcdef0123456789abcdef"
+            connection.execute('CREATE TABLE "导入上传暂存" ("上传令牌" TEXT PRIMARY KEY)')
+            connection.execute('INSERT INTO "导入上传暂存" VALUES (?)', (token,))
+            connection.execute('CREATE TABLE "导入执行任务" ("任务键" TEXT PRIMARY KEY)')
+            ensure_import_runtime_tables(connection)
+            row = connection.execute('SELECT "上传请求键", "暂存表名" FROM "导入上传暂存"').fetchone()
+            assert_true(tuple(row) == (f"legacy-{token}", stage_table_for_upload(token)), "legacy staging migration")
+            connection.execute('CREATE INDEX idx_abcd_import_job_scope ON "导入执行任务" ("任务键")')
+            ensure_import_runtime_tables(connection)
+            assert_true(
+                not connection.execute("SELECT 1 FROM duckdb_indexes() WHERE index_name = 'idx_abcd_import_job_scope'").fetchone(),
+                "remove obsolete import indexes on repeated checks",
+            )
+            connection.rollback()
+
         try:
             persist_upload_stream(
                 connection,
@@ -4889,9 +4983,10 @@ def test_persistent_import_http_lifecycle() -> float:
                 dashboard_server.table_import_revision = original_table_revision
                 import_dashboard_data_module.table_import_revision = original_table_revision
 
-            for malformed_index, (malformed_content, actual_columns) in enumerate((
-                (b"key,value\nA,1,extra\n", 3),
-                (b"key,value\nA\n", 1),
+            for malformed_index, (malformed_content, actual_columns, source_row) in enumerate((
+                (b"key,value\nA,1,extra\n", 3, 2),
+                (b"key,value\nA\n", 1, 2),
+                (b"key,value\n" + b"A,10\n" * 240000 + b"B,20,EXTRA\n", 3, 240002),
             )):
                 malformed_upload_key = f"persistent-{storage_engine}-malformed-upload-{malformed_index}"
                 status, malformed_upload = raw_request(
@@ -4929,7 +5024,7 @@ def test_persistent_import_http_lifecycle() -> float:
                 assert_true(malformed_terminal["job"]["status"] == "failed", "malformed CSV must fail atomically")
                 assert_true(
                     malformed_terminal["job"]["error"]["details"] == {
-                        "sourceRow": 2,
+                        "sourceRow": source_row,
                         "expectedColumns": 2,
                         "actualColumns": actual_columns,
                         "rejectedRows": 0,
@@ -5235,7 +5330,9 @@ def test_persistent_import_http_lifecycle() -> float:
                 {"Content-Type": "application/json", "Content-Length": str(len(expired_commit_body))},
             )
             expired_message = "导入预演已过期，请重新预演"
-            assert (status, expired_commit) == (409, {"code": "IMPORT_PREVIEW_EXPIRED", "error": expired_message})
+            assert (status, expired_commit) == (409, {
+                "code": "IMPORT_PREVIEW_EXPIRED", "error": expired_message, "committed": False,
+            })
             expired_done = wait_job(
                 base_url,
                 expired_created["job"]["jobKey"],

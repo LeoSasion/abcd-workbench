@@ -9,29 +9,25 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
 const flowCase = asString(process.env.UX_AGENT_FLOW_CASE).replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '');
 const outputDir = path.join(projectRoot, 'tmp', 'ai-assistant-action-ux-check', flowCase || 'default');
-const baseUrl = normalizeBaseUrl(process.env.UX_AGENT_FLOW_URL || process.argv[2] || 'http://localhost:8765/');
+const baseUrl = normalizeBaseUrl(process.env.UX_AGENT_FLOW_URL || process.argv[2]);
 const targetDashboardOverride = process.env.UX_AI_ASSISTANT_DASHBOARD || '';
-const targetTableKey = process.env.UX_AGENT_TABLE || 'table_29';
-const targetMetric = process.env.UX_AGENT_METRIC || '动账净额';
+const targetTableKey = process.env.UX_AGENT_TABLE;
+const targetMetric = process.env.UX_AGENT_METRIC;
+if (!targetTableKey || !targetMetric) throw new Error('请指定合成夹具的 UX_AGENT_TABLE 和 UX_AGENT_METRIC');
 const expectedWidgetType = asString(process.env.UX_AGENT_EXPECTED_WIDGET_TYPE);
 const browserExecutable = findAuditBrowserExecutable();
 
 function normalizeBaseUrl(value) {
-  const url = String(value || 'http://localhost:8765/').trim();
-  return url.endsWith('/') ? url : `${url}/`;
+  const url = new URL(value || 'about:blank');
+  if (url.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(url.hostname)
+    || !url.port || url.port === '8765' || url.username || url.password) {
+    throw new Error('请用 UX_AGENT_FLOW_URL 指定独立端口的本机合成夹具');
+  }
+  return url.origin + '/';
 }
 
 function asString(value, fallback = '') {
   return typeof value === 'string' ? value : fallback;
-}
-
-function asBoolean(value, fallback) {
-  return typeof value === 'boolean' ? value : fallback;
-}
-
-function asNumber(value, fallback) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
 }
 
 function urlFor(pathname) {
@@ -39,7 +35,10 @@ function urlFor(pathname) {
 }
 
 async function fetchJson(pathname, options = {}) {
-  const response = await fetch(urlFor(pathname), options);
+  const headers = new Headers(options.headers);
+  headers.set('X-BI-User-Workspace-Key', 'user-main');
+  headers.set('X-BI-Workspace-Key', 'main');
+  const response = await fetch(urlFor(pathname), { ...options, headers });
   if (!response.ok) {
     const text = await response.text().catch(() => '');
     throw new Error(`${pathname} returned ${response.status}: ${text || response.statusText}`);
@@ -47,100 +46,14 @@ async function fetchJson(pathname, options = {}) {
   return response.json();
 }
 
-function defaultLayout(type, widgetId, index) {
-  const fallbackY = Math.floor(index / 2) * 6;
-  if (type === 'metric') return { i: widgetId, x: (index * 3) % 12, y: fallbackY, w: 3, h: 4, minW: 2, minH: 4 };
-  if (type === 'slicer') return { i: widgetId, x: (index * 4) % 12, y: fallbackY, w: 4, h: 5, minW: 3, minH: 4 };
-  if (type === 'table') return { i: widgetId, x: 0, y: fallbackY + 3, w: 8, h: 8, minW: 5, minH: 6 };
-  if (type === 'text') return { i: widgetId, x: (index * 4) % 12, y: fallbackY, w: 4, h: 4, minW: 3, minH: 3 };
-  return { i: widgetId, x: (index * 6) % 12, y: fallbackY, w: 6, h: 7, minW: 4, minH: 5 };
-}
-
-function normalizeWidgetType(chartType) {
-  const type = asString(chartType, 'bar');
-  return [
-    'metric', 'bar', 'line', 'pie', 'table', 'text', 'slicer',
-    'stacked-bar', 'scatter', 'heatmap', 'waterfall', 'treemap', 'histogram',
-  ].includes(type) ? type : 'bar';
-}
-
-function moduleToWidget(module, index) {
-  const config = module.config && typeof module.config === 'object' ? module.config : {};
-  const type = normalizeWidgetType(module.chartType);
-  const isTextWidget = type === 'text';
-  const tableKey = isTextWidget ? undefined : asString(module.sourceKey) || asString(config.tableKey) || undefined;
-  return {
-    id: asString(module.moduleKey),
-    type,
-    title: asString(module.title, asString(config.title, `组件 ${index + 1}`)),
-    subtitle: asString(config.subtitle),
-    textContent: asString(config.textContent),
-    tableKey,
-    viewKey: isTextWidget ? undefined : asString(config.viewKey) || undefined,
-    dataMode: isTextWidget ? undefined : asString(config.dataMode, 'table'),
-    relationship: isTextWidget ? undefined : config.relationship ?? undefined,
-    dimension: isTextWidget ? undefined : asString(config.dimension) || asString(config.groupBy) || undefined,
-    secondaryDimension: isTextWidget ? undefined : asString(config.secondaryDimension) || undefined,
-    timeGrain: isTextWidget ? undefined : asString(config.timeGrain) || undefined,
-    measure: isTextWidget ? undefined : asString(config.measure) || undefined,
-    secondaryMeasure: isTextWidget ? undefined : asString(config.secondaryMeasure) || undefined,
-    secondaryAggregation: isTextWidget ? undefined : asString(config.secondaryAggregation) || undefined,
-    histogramBins: isTextWidget ? undefined : Math.max(2, Math.min(50, asNumber(config.histogramBins, 12))),
-    metricKey: isTextWidget ? undefined : asString(config.metricKey) || undefined,
-    metricName: isTextWidget ? undefined : asString(config.metricName) || undefined,
-    metricFormulaText: isTextWidget ? undefined : asString(config.metricFormulaText) || undefined,
-    metricFormulaName: isTextWidget ? undefined : asString(config.metricFormulaName) || undefined,
-    metricFormulaDraftPrompt: isTextWidget ? undefined : asString(config.metricFormulaDraftPrompt) || undefined,
-    aggregation: isTextWidget ? 'count' : asString(config.aggregation) || 'sum',
-    sortBy: asString(config.sortBy, 'metric'),
-    sortDirection: asString(config.sortDirection, 'desc'),
-    topN: Math.max(1, Math.min(500, asNumber(config.topN, 12))),
-    valueFormat: asString(config.valueFormat, 'auto'),
-    decimalPlaces: Math.max(0, Math.min(4, asNumber(config.decimalPlaces, 2))),
-    tableColumnLimit: Math.max(1, Math.min(20, asNumber(config.tableColumnLimit, 6))),
-    slicerDisplay: asString(config.slicerDisplay, 'list'),
-    slicerMultiSelect: asBoolean(config.slicerMultiSelect, false),
-    slicerSearchable: asBoolean(config.slicerSearchable, true),
-    filters: Array.isArray(config.filters) ? config.filters : [],
-    showLegend: asBoolean(config.showLegend, true),
-    showAxis: asBoolean(config.showAxis, true),
-    showDataLabel: asBoolean(config.showDataLabel, false),
-    rankingMode: asString(config.rankingMode, 'standard'),
-    xAxisTitle: asString(config.xAxisTitle),
-    yAxisTitle: asString(config.yAxisTitle),
-    legendTitle: asString(config.legendTitle),
-    colorPalette: asString(config.colorPalette, 'default'),
-    barOrientation: asString(config.barOrientation, 'vertical'),
-    lineSmooth: asBoolean(config.lineSmooth, true),
-    areaFill: asBoolean(config.areaFill, false),
-    pieShape: asString(config.pieShape, 'donut'),
-    crossFilter: isTextWidget ? false : asBoolean(config.crossFilter, true),
-    drillDown: isTextWidget ? false : asBoolean(config.drillDown, true),
-    globalFilterTarget: isTextWidget ? false : asBoolean(config.globalFilterTarget, false),
-  };
-}
-
 function dashboardSnapshot(payload, dashboardKey) {
-  const dashboard = payload.config.dashboards.find((item) => item.key === dashboardKey);
-  if (!dashboard) throw new Error(`Dashboard not found: ${dashboardKey}`);
-  const modules = payload.config.dashboardModules
-    .filter((module) => (module.dashboardKey || 'default') === dashboardKey)
-    .filter((module) => Number(module.config?.schemaVersion) === 1)
-    .sort((left, right) => Number(left.sort || 0) - Number(right.sort || 0));
-  const widgets = modules.map(moduleToWidget);
-  const layout = modules.map((module, index) => {
-    const widget = widgets[index];
-    const configured = module.config?.layout && typeof module.config.layout === 'object' ? module.config.layout : null;
-    return configured ? { ...configured, i: widget.id } : defaultLayout(widget.type, widget.id, index);
-  });
-  return {
-    dashboardKey,
-    dashboardName: dashboard.name,
-    widgets,
-    layout,
-    filters: Array.isArray(dashboard.filters) ? dashboard.filters : [],
-    canvasWidthMode: dashboard.canvasWidthMode === 'center' ? 'center' : 'stretch',
-  };
+  const board = payload.config.dashboards.find(item => item.key === dashboardKey);
+  const widgets = payload.config.dashboardModules
+    .filter(module => (module.dashboardKey || 'default') === dashboardKey)
+    .map(module => ({ id: module.moduleKey, type: module.chartType, sort: module.sort, config: module.config,
+      title: module.title, source: module.domainEnhancementSource }));
+  return { dashboardKey, name: board.name, width: board.canvasWidthMode, filters: board.filters,
+    source: board.domainEnhancementSource, widgets };
 }
 
 function dashboardIsAgentManageable(dashboard, preferences) {
@@ -206,19 +119,17 @@ async function screenshot(page, name) {
   };
 }
 
-async function restoreSnapshot(snapshot) {
-  return fetchJson('/api/dashboard-modules', {
+async function restoreSnapshot(snapshot, version) {
+  const { dashboardKey } = snapshot;
+  const result = await fetchJson('/api/dashboard-versions/restore', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      dashboardKey: snapshot.dashboardKey,
-      dashboardName: snapshot.dashboardName,
-      widgets: snapshot.widgets,
-      layout: snapshot.layout,
-      filters: snapshot.filters,
-      canvasWidthMode: snapshot.canvasWidthMode,
-    }),
+    body: JSON.stringify({ dashboardKey, versionId: version.id }),
   });
+  if (result.dashboardVersionRestore?.restoredVersion !== version.version) throw new Error('Wrong dashboard version restored');
+  const restored = dashboardSnapshot(await fetchJson('/api/dashboard-data'), dashboardKey);
+  if (JSON.stringify(restored) !== JSON.stringify(snapshot)) throw new Error('Dashboard configuration changed after version restore');
+  return { ok: true, method: 'dashboard-version-restore', version: version.version };
 }
 
 async function main() {
@@ -235,12 +146,16 @@ async function main() {
     || `帮我在 ${targetDashboard.key} 仪表盘新增一个 ${targetTableKey} ${targetMetric} 指标卡`;
   const initialSnapshot = dashboardSnapshot(initialPayload, targetDashboard.key);
   const initialIds = widgetIds(initialSnapshot);
+  const { versions } = await fetchJson(`/api/dashboard-versions?dashboardKey=${encodeURIComponent(targetDashboard.key)}`);
+  const baseline = versions[0];
+  if (!baseline) throw new Error('The synthetic dashboard must have a saved version before this check');
 
   const browser = await chromium.launch({
     headless: true,
     executablePath: browserExecutable,
   });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+  await page.route('**/*', route => route.request().url().startsWith(baseUrl) ? route.continue() : route.abort());
   const consoleIssues = [];
   const screenshots = [];
   const steps = [];
@@ -325,14 +240,27 @@ async function main() {
     }, null, { timeout: 10000 });
     steps.push({ name: 'first-confirm-click', ok: true });
 
+    const write = page.waitForResponse(response =>
+      response.request().method() === 'POST'
+        && (response.url() === urlFor('/api/dashboard-modules') || !response.ok()));
     await page.locator('.agent-operation-draft-card.confirming button.agent-run-button').click();
+    const committed = await write;
+    if (!committed.ok()) {
+      const failure = await committed.json().catch(() => ({}));
+      throw new Error(`${new URL(committed.url()).pathname} returned ${committed.status()} ${failure.code || ''} ${failure.error || ''}`);
+    }
     cleanupNeeded = true;
-    await page.locator('.agent-execution-result').filter({ hasText: '已插入组件' }).first().waitFor({ state: 'visible', timeout: 30000 });
+    await page.locator('.agent-execution-result.success').filter({ hasText: '已完成' }).first().waitFor({ state: 'visible', timeout: 30000 });
     await page.locator('.agent-history-open-button').filter({ hasText: '操作记录' }).first().waitFor({ state: 'visible', timeout: 10000 });
     steps.push({ name: 'execute-insert-widget', ok: true });
     steps.push({ name: 'record-ai-assistant-action-log', ok: true });
 
     const insertedPayload = await fetchJson('/api/dashboard-data');
+    const originals = payload => payload.config.dashboardModules.filter(module =>
+      (module.dashboardKey || 'default') === targetDashboard.key && initialIds.has(module.moduleKey));
+    if (JSON.stringify(originals(initialPayload)) !== JSON.stringify(originals(insertedPayload))) {
+      throw new Error('Inserting a widget changed previously saved dashboard modules');
+    }
     const insertedSnapshot = dashboardSnapshot(insertedPayload, targetDashboard.key);
     const insertedWidgetConfig = insertedSnapshot.widgets.find((widget) => !initialIds.has(widget.id));
     insertedWidgetId = insertedWidgetConfig?.id || '';
@@ -349,6 +277,9 @@ async function main() {
     await page.locator('.agent-ask-panel').waitFor({ state: 'hidden', timeout: 10000 });
     steps.push({ name: 'open-dashboard-closes-ai-assistant-panel', ok: true });
     await page.locator(`[data-widget-id="${insertedWidgetId}"].agent-highlighted-widget`).waitFor({ state: 'visible', timeout: 15000 });
+    if (await page.locator('.canvas-frame.preview-mode').isVisible()) {
+      await page.locator('.workspace-toolbar').getByRole('button', { name: '编辑', exact: true }).click();
+    }
     await page.locator('.canvas-frame.edit-mode').waitFor({ state: 'visible', timeout: 10000 });
     await page.locator(`[data-widget-id="${insertedWidgetId}"] .widget-card.editable`).waitFor({ state: 'visible', timeout: 10000 });
     await page.locator('.save-state-pill').filter({ hasText: '已保存' }).first().waitFor({ state: 'visible', timeout: 10000 });
@@ -401,25 +332,50 @@ async function main() {
       throw new Error('AI assistant history page should use the header back icon instead of an inline 返回 button');
     }
     steps.push({ name: 'show-ai-assistant-history-header', ok: true });
-    const historyRow = page.locator('.agent-history-row').filter({ hasText: '已插入组件' }).first();
+    const historyRow = page.locator('.agent-history-row').filter({ hasText: '服务端已验证' }).first();
     await historyRow.waitFor({ state: 'visible', timeout: 10000 });
-    await historyRow.locator('button').filter({ hasText: '撤销' }).first().click();
-    await historyRow.filter({ hasText: '已撤销' }).waitFor({ state: 'visible', timeout: 30000 });
-    cleanupResult = { ok: true, method: 'ai-assistant-history-undo' };
-    screenshots.push(await screenshot(page, '04-history-undo'));
-    steps.push({ name: 'undo-from-ai-assistant-history', ok: true, method: 'ai-assistant-history-undo' });
-    const undoPayload = await fetchJson('/api/dashboard-data');
-    const undoSnapshot = dashboardSnapshot(undoPayload, targetDashboard.key);
-    if (undoSnapshot.widgets.length !== initialSnapshot.widgets.length) {
-      throw new Error(`History undo did not restore widget count: before=${initialSnapshot.widgets.length}, after=${undoSnapshot.widgets.length}`);
-    }
-    if (undoSnapshot.widgets.some((widget) => widget.id === insertedWidgetId)) {
-      throw new Error(`History undo left inserted widget in dashboard: ${insertedWidgetId}`);
-    }
+    if (await historyRow.getByRole('button', { name: '撤销' }).count()) throw new Error('Action log must not execute undo actions');
+    screenshots.push(await screenshot(page, '04-verified-history'));
+    steps.push({ name: 'verify-read-only-history', ok: true });
     await clickButtonContaining(page, '.agent-history-page', '清空历史记录', 'Clear agent history button');
     await page.locator('.agent-history-page').filter({ hasText: '暂无 AI 操作记录' }).first().waitFor({ state: 'visible', timeout: 10000 });
     steps.push({ name: 'clear-ai-assistant-action-history', ok: true });
+    await page.keyboard.press('Escape');
+    await page.locator('.agent-history-page').waitFor({ state: 'hidden', timeout: 10000 });
+    await page.locator('.workspace-toolbar h1').filter({ hasText: targetDashboard.name }).waitFor({ timeout: 15000 });
+    await page.getByRole('button', { name: '看板版本历史' }).click();
+    const target = page.locator('.dashboard-version-list article').filter({
+      has: page.getByText(`v${baseline.version}`, { exact: true }),
+    });
+    const openPreview = async () => {
+      const waiting = page.waitForResponse(r => new URL(r.url()).searchParams.get('previewVersionId') === String(baseline.id));
+      await target.getByRole('button', { name: '预览恢复' }).click();
+      const result = await (await waiting).json();
+      if (result.dashboardKey !== targetDashboard.key || result.versionId !== baseline.id || result.removedCount !== 1
+        || result.currentCount !== initialIds.size + 1 || result.targetCount !== initialIds.size) {
+        throw new Error('Unexpected dashboard restore preview');
+      }
+      await page.locator('.dashboard-restore-impact').filter({ hasText: result.removed[0] }).waitFor({ timeout: 10000 });
+      return result.currentSignature;
+    };
+    const signature = await openPreview();
+    screenshots.push(await screenshot(page, '05-restore-impact'));
+    await page.locator('.semi-modal').getByRole('button', { name: '取消', exact: true }).click();
+    await page.locator('.dashboard-restore-impact').waitFor({ state: 'hidden' });
+    if (signature !== await openPreview()) throw new Error('Read-only preview changed the saved board');
+    steps.push({ name: 'preview-and-cancel-version-restore', ok: true });
+    const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/dashboard-versions/restore');
+    await page.getByRole('button', { name: '确认恢复', exact: true }).click();
+    const restored = await response;
+    if (restored.request().postDataJSON().expectedCurrentSignature !== signature
+      || (await restored.json()).dashboardVersionRestore?.restoredVersion !== baseline.version) {
+      throw new Error('Restore did not apply the previewed version');
+    }
     cleanupNeeded = false;
+    const actual = dashboardSnapshot(await fetchJson('/api/dashboard-data'), targetDashboard.key);
+    if (JSON.stringify(actual) !== JSON.stringify(initialSnapshot)) throw new Error('Dashboard changed after UI restore');
+    cleanupResult = { ok: true, method: 'dashboard-version-restore', version: baseline.version };
+    steps.push({ name: 'restore-exact-dashboard-version', ...cleanupResult });
 
     return {
       ok: consoleIssues.length === 0,
@@ -443,12 +399,11 @@ async function main() {
     screenshots.push(await screenshot(page, 'failure'));
     if (cleanupNeeded) {
       try {
-        await restoreSnapshot(initialSnapshot);
-        cleanupResult = { ok: true, method: 'api-dashboard-modules' };
+        cleanupResult = await restoreSnapshot(initialSnapshot, baseline);
       } catch (cleanupError) {
         cleanupResult = {
           ok: false,
-          method: 'api-dashboard-modules',
+          method: 'dashboard-version-restore',
           error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
         };
       }

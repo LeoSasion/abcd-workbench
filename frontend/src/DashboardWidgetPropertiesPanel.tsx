@@ -21,10 +21,10 @@ import { useMetadataActionChannel } from './useMetadataActionChannel';
 import { getPayloadRequestScope } from './workspaceClient';
 import { getViewColumns } from './viewModel';
 import {
-  getCalculatedFieldNames, getCalculatedFieldsForTable, getMetricColumns, uniqueFieldNames,
+  getCalculatedFieldNames, getCalculatedFieldsForTable, getDetailColumns, getMetricColumns, uniqueFieldNames,
 } from './tableFieldModel';
 import {
-  findTableModule, getDashboardWidgetConfigurationIssue, inferMeasureColumns, isIdentifierColumn,
+  findTableModule, getDashboardWidgetConfigurationIssue, getWidgetFilterEditor, inferMeasureColumns, isIdentifierColumn,
 } from './dashboardModel';
 import { WidgetConfigurationIssueNotice } from './DashboardWidgetCardChrome';
 import {
@@ -32,7 +32,6 @@ import {
   getFormulaMetrics,
   getWidgetView,
   hasCustomMetricFormula,
-  normalizeWidgetFilters,
   retargetWidgetToView,
   retargetWidgetToTable,
 } from './dashboardWidgetModel';
@@ -46,6 +45,7 @@ import type {
   TableViewConfig,
 } from './types';
 
+const RelationshipWidgetSettings = lazy(() => import('./RelationshipWidgetSettings'));
 const AnalysisDefinitionPanel = lazy(() => import('./AnalysisDefinitionPanel'));
 
 const AGGREGATION_OPTIONS = [
@@ -59,6 +59,7 @@ function getMetricDisplayLabel(metric: MetricDefinitionConfig | undefined): stri
 
 export function DashboardWidgetPropertiesPanel({
   payload,
+  filters,
   selectedWidget,
   updateWidget,
   saveDashboard,
@@ -66,6 +67,7 @@ export function DashboardWidgetPropertiesPanel({
   onOpenView,
 }: {
   payload: DashboardDataPayload;
+  filters: DashboardFilterRule[];
   selectedWidget?: DashboardWidget;
   updateWidget: (widget: DashboardWidget) => void;
   saveDashboard: () => void;
@@ -100,7 +102,8 @@ export function DashboardWidgetPropertiesPanel({
   ];
   const rows = selectedTableKey ? payload.tableData[selectedTableKey] ?? [] : [];
   const rawColumns = selectedTableKey ? payload.tableColumns[selectedTableKey] ?? [] : [];
-  const columns = selectedView ? getViewColumns(selectedView, rawColumns) : rawColumns;
+  const detailColumns = selectedView && selectedWidget?.type === 'table' ? getDetailColumns(payload, selectedTableKey) : undefined;
+  const columns = selectedView ? getViewColumns(selectedView, detailColumns ?? rawColumns) : rawColumns;
   const calculatedFields = getCalculatedFieldNames(payload, selectedTableKey);
   const calculatedFieldConfigs = getCalculatedFieldsForTable(payload, selectedTableKey, false);
   const metricColumns = getMetricColumns(payload, selectedTableKey, rawColumns);
@@ -124,13 +127,7 @@ export function DashboardWidgetPropertiesPanel({
     && selectedWidget.aggregation !== 'count-distinct'
     && recommendedMeasureOptions.length,
   );
-  const selectedWidgetFilters = selectedWidget ? normalizeWidgetFilters(selectedWidget.filters, filterColumns) : [];
-  const canConfigureWidgetFilters = Boolean(
-    selectedWidget
-    && selectedWidget.type !== 'text'
-    && selectedWidget.dataMode !== 'relationship'
-    && filterColumns.length,
-  );
+  const { filters: selectedWidgetFilters, missing, editable } = getWidgetFilterEditor(selectedWidget, detailColumns ?? metricColumns, filterColumns);
   function applyWidgetSource(widget: DashboardWidget, value: string) {
     const [kind, key] = value.split(':');
     if (kind === 'view') {
@@ -147,6 +144,7 @@ export function DashboardWidgetPropertiesPanel({
     updateWidget({ ...selectedWidget, filters: nextFilters });
   }
   function updateWidgetFilterField(filter: DashboardFilterRule, field: string) {
+    if (!filterColumns.includes(field)) return;
     const operator = getDefaultFilterOperatorForField(field, rows, filterColumns, calculatedFieldConfigs);
     updateWidgetFilter(filter.id, { field, operator, value: getEmptyValueForOperator(operator) });
   }
@@ -281,11 +279,11 @@ export function DashboardWidgetPropertiesPanel({
                     <Button size="small" onClick={() => onOpenView(selectedView)}>打开视图</Button>
                   </div>
                 )}
-                {selectedWidget.dataMode === 'relationship' && (
-                  <div className="inspector-notice">
-                    <span>这是跨表组件，分析口径来自关联页的关系查询。需要调整左右表、关联字段或聚合口径时，请在关联页重新生成并加入仪表盘。</span>
-                  </div>
-                )}
+                {selectedWidget.dataMode === 'relationship' && selectedWidget.relationship &&
+                  <Suspense fallback={<span>正在加载跨表设置…</span>}>
+                    <RelationshipWidgetSettings key={selectedWidget.id} widget={selectedWidget} payload={payload}
+                      filters={filters} onApply={updateWidget} invalid={!!configurationIssue} />
+                  </Suspense>}
               </div>
               {selectedWidget.type === 'text' && (
                 <div className="inspector-section">
@@ -399,7 +397,7 @@ export function DashboardWidgetPropertiesPanel({
                   />
                 </div>
               )}
-              {selectedWidget.dataMode !== 'relationship' && selectedWidget.type !== 'text' && selectedWidget.type !== 'slicer' && selectedWidget.type !== 'histogram' && selectedWidget.type !== 'scatter' && selectedWidget.type !== 'pivot' && (
+              {selectedWidget.dataMode !== 'relationship' && !['text', 'slicer', 'histogram', 'scatter', 'pivot'].includes(selectedWidget.type) && (
                 <div className="inspector-section">
                   <span className="inspector-label">指标</span>
                   <Select
@@ -456,7 +454,7 @@ export function DashboardWidgetPropertiesPanel({
                   />
                   {selectedFormulaMetric ? (
                     <div className="inspector-notice formula-metric-notice">
-                      <span>当前使用公式计算：{selectedFormulaMetric.formulaText || selectedFormulaMetric.name}</span>
+                      <span>{selectedWidget.type === 'table' ? '明细仅应用指标的筛选条件' : '当前使用公式计算：' + (selectedFormulaMetric.formulaText || selectedFormulaMetric.name)}</span>
                     </div>
                   ) : selectedHasCustomMetricFormula ? (
                     <div className="widget-custom-formula-editor">
@@ -555,15 +553,18 @@ export function DashboardWidgetPropertiesPanel({
                   )}
                 </div>
               )}
-              {canConfigureWidgetFilters && (
+              {editable && (
                 <div className="inspector-section">
                   <div className="inspector-section-head">
                     <span className="inspector-label">组件筛选</span>
                     <div className="inspector-section-actions">
-                      <Button size="small" icon={<IconPlus />} onClick={addWidgetFilter}>添加</Button>
+                      <Button size="small" icon={<IconPlus />} onClick={addWidgetFilter} disabled={!filterColumns.length}>添加</Button>
                       <Button size="small" onClick={clearWidgetFilters} disabled={!selectedWidgetFilters.length}>清空</Button>
                     </div>
                   </div>
+                  {missing.length > 0 && (
+                    <div className="inspector-notice warning">筛选字段已失效（{missing.join('、')}），请替换、停用或删除。</div>
+                  )}
                   <div className="widget-filter-list">
                     {selectedWidgetFilters.length ? selectedWidgetFilters.map((filter) => (
                       <div className="widget-filter-rule" key={filter.id}>

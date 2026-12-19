@@ -29,7 +29,7 @@ from asset_provenance import (
     resolve_domain_enhancement_source,
 )
 from stored_json import decode_nonnull_json_or_default
-from sqlite_helpers import quote_identifier, table_columns, table_exists
+from sqlite_helpers import quote_identifier, stripped_text_sql, table_columns, table_exists
 from workspace_database import add_database_column, engine_identity_column_sql
 from workspace_schema import CALCULATED_FIELD_TABLE, TALENT_MAP_TABLE
 
@@ -279,12 +279,13 @@ def talent_nickname_lookup_expression(
     order_sql = ", ".join(f"tm.{quote_identifier(field)} DESC" for field in order_fields)
     if order_sql:
         order_sql = f" ORDER BY {order_sql}"
-    outer_id = qualified_identifier(table_key, talent_id_field)
+    outer_id = stripped_text_sql(qualified_identifier(table_key, talent_id_field))
+    mapped_id = stripped_text_sql(qualified_identifier("tm", TALENT_MAP_ID_FIELD))
     return (
         "COALESCE(("
         f"SELECT NULLIF(TRIM(CAST(tm.{quote_identifier(TALENT_MAP_NICKNAME_FIELD)} AS TEXT)), '') "
         f"FROM {quote_identifier(TALENT_MAP_TABLE)} AS tm "
-        f"WHERE TRIM(CAST(tm.{quote_identifier(TALENT_MAP_ID_FIELD)} AS TEXT)) = TRIM(CAST({outer_id} AS TEXT)) "
+        f"WHERE {mapped_id} = {outer_id} "
         f"AND NULLIF(TRIM(CAST(tm.{quote_identifier(TALENT_MAP_NICKNAME_FIELD)} AS TEXT)), '') IS NOT NULL"
         f"{order_sql} LIMIT 1"
         "), '')"
@@ -389,8 +390,11 @@ def field_expression(connection: sqlite3.Connection, table_key: str, field: str)
 
 
 def numeric_field_expression(connection: sqlite3.Connection, table_key: str, field: str) -> str:
-    if field in calculated_field_names(connection, table_key):
-        return f"({calculated_field_expression(connection, table_key, field)})"
+    for item in list_calculated_fields(connection, table_key, enabled_only=True):
+        if item["name"] == field:
+            # A number formula may pass through a VARCHAR from an imported file.
+            expression = f"({calculated_field_expression(connection, table_key, field)})"
+            return numeric_sql(expression) if item["valueType"] == "number" else expression
     return numeric_sql(quote_identifier(field))
 
 

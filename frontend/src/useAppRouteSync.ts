@@ -9,7 +9,7 @@ type UseAppRouteSyncOptions = {
   enabled: boolean;
   dashboardDirty: boolean;
   route: AppRouteState;
-  onApplyRoute: (route: AppRouteState) => void | false;
+  onApplyRoute: (route: AppRouteState) => void | boolean;
 };
 
 type ClassicPosition = [owner: number, segment: number, index: number];
@@ -117,8 +117,9 @@ export function useAppRouteSync({ enabled, dashboardDirty, route, onApplyRoute }
     const position = positionFor(owner);
     const previous: unknown = window.history.state;
     if (next !== url && sync.url && !sync.arriving) {
-      window.history.pushState(typeof position === 'string' ? {} : {
-        abcdRoute: position ? [owner, position[1], position[2] + 1] : [owner, ++sync.segment, 0],
+      const biScope = window.history.state?.biScope;
+      window.history.pushState(typeof position === 'string' ? { biScope } : {
+        biScope, abcdRoute: position ? [owner, position[1], position[2] + 1] : [owner, ++sync.segment, 0],
       }, '', next);
     } else if (!sync.url && !position && (previous == null || Object.getPrototypeOf(previous) === Object.prototype)) {
       window.history.replaceState({ ...previous as object, abcdRoute: [owner, ++sync.segment, 0] }, '', next);

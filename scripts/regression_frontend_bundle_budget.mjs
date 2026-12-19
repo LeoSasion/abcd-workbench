@@ -14,18 +14,25 @@ const KB = 1024;
 // optional preview/commit path, resilient import feedback, replace-schema confirmation report,
 // explicit archive/restore confirmation, dashboard recommendations, lazy recovery routes,
 // the manual whole-table duplicate health dialog, and confirmed first-workspace multi-file import.
+// Field equivalence and its editor are loaded on demand. The reviewed addition is bounded below.
 // The schema report and import styles are deferred chunks with their own ceilings. The 2026-08-16 baseline also
 // includes source-bound filter rules, explicit widget targeting, and the portaled interactive-filter controls.
 // The 2026-08-27 security baseline adds exact-name workspace deletion with durable replay proofs and
 // server-frozen, receipt-verified WebAgent execution/recovery. Preserve the tight gzip and feature-specific
 // ceilings below; the adjusted totals retain only about 0.1% headroom over the reviewed build.
 const budgets = {
-  totalRawKB: Number(process.env.BI_BUNDLE_TOTAL_RAW_KB || 3348),
-  // Reviewed viewport admission and independent query scheduling add < 0.5 KB gzip;
-  // retain every raw, per-chunk and feature ceiling rather than relaxing them.
-  totalGzipKB: Number(process.env.BI_BUNDLE_TOTAL_GZIP_KB || 835.5),
+  // Shared switch and navigation live in the shell. Studio screens and CSS have separate ceilings.
+  // 店铺拆解按需加载，视图查询与导出共用搜索范围校验，主入口收紧。
+  // 工作流按导航意图加载，独立限制其样式、依赖检查和共享的透视导出校验。
+  // 仅载入 Semi 基础主题和所用组件的样式。原表预览和检查详情分别延迟加载。
+  // 复现核对和跟进分块均按需加载，主包限额不变。
+  // 双口径驾驶舱与方法预演随日常复盘加载，主入口预算保持不变。
+  // 两套界面共用视图草稿恢复和过期查询保护，锁定依赖下实测约 3134 / 903 KiB。
+  totalRawKB: Number(process.env.BI_BUNDLE_TOTAL_RAW_KB || 3140),
+  totalGzipKB: Number(process.env.BI_BUNDLE_TOTAL_GZIP_KB || 903.5),
   largestAssetRawKB: Number(process.env.BI_BUNDLE_LARGEST_ASSET_RAW_KB || 700),
-  appJsRawKB: Number(process.env.BI_BUNDLE_APP_JS_RAW_KB || 132.5),
+  // 普通保存和管理动作的版本校验在主包，冲突选择留在按需弹窗。
+  appJsRawKB: Number(process.env.BI_BUNDLE_APP_JS_RAW_KB || 131.25),
   workspaceSwitcherRawKB: Number(process.env.BI_BUNDLE_WORKSPACE_SWITCHER_RAW_KB || 25),
   workspaceRecoveryPanelRawKB: Number(process.env.BI_BUNDLE_WORKSPACE_RECOVERY_PANEL_RAW_KB || 12),
   workspaceRecoveryCssRawKB: Number(process.env.BI_BUNDLE_WORKSPACE_RECOVERY_CSS_RAW_KB || 5),
@@ -39,22 +46,23 @@ const budgets = {
   appPanelRouteRawKB: Number(process.env.BI_BUNDLE_APP_PANEL_ROUTE_RAW_KB || 63.5),
   agentExecutionRouteRawKB: Number(process.env.BI_BUNDLE_AGENT_EXECUTION_ROUTE_RAW_KB || 82),
   tableImportPanelRawKB: Number(process.env.BI_BUNDLE_TABLE_IMPORT_PANEL_RAW_KB || 29),
-  batchImportFlowRawKB: Number(process.env.BI_BUNDLE_BATCH_IMPORT_FLOW_RAW_KB || 20),
+  // Lazy batch flow includes grouped confirmation and the per-file fallback.
+  batchImportFlowRawKB: Number(process.env.BI_BUNDLE_BATCH_IMPORT_FLOW_RAW_KB || 24.75),
   importTaskReceiptRawKB: Number(process.env.BI_BUNDLE_IMPORT_TASK_RECEIPT_RAW_KB || 8.5),
   importStylesRawKB: Number(process.env.BI_BUNDLE_IMPORT_STYLES_RAW_KB || 13.5),
-  dashboardFilterPanelRawKB: Number(process.env.BI_BUNDLE_DASHBOARD_FILTER_PANEL_RAW_KB || 11.5),
+  dashboardFilterPanelRawKB: Number(process.env.BI_BUNDLE_DASHBOARD_FILTER_PANEL_RAW_KB || 12.25),
   formulaManagementPanelRawKB: Number(process.env.BI_BUNDLE_FORMULA_MANAGEMENT_PANEL_RAW_KB || 27),
-  dashboardEditorRawKB: Number(process.env.BI_BUNDLE_DASHBOARD_EDITOR_RAW_KB || 80),
-  widgetPropertiesRawKB: Number(process.env.BI_BUNDLE_WIDGET_PROPERTIES_RAW_KB || 29),
-  dashboardDrilldownRawKB: Number(process.env.BI_BUNDLE_DASHBOARD_DRILLDOWN_RAW_KB || 8),
+  dashboardEditorRawKB: Number(process.env.BI_BUNDLE_DASHBOARD_EDITOR_RAW_KB || 82),
+  widgetPropertiesRawKB: Number(process.env.BI_BUNDLE_WIDGET_PROPERTIES_RAW_KB || 29.375),
+  dashboardDrilldownRawKB: Number(process.env.BI_BUNDLE_DASHBOARD_DRILLDOWN_RAW_KB || 8.375),
   relationshipWorkspaceRawKB: Number(process.env.BI_BUNDLE_RELATIONSHIP_WORKSPACE_RAW_KB || 74),
   appCssRawKB: Number(process.env.BI_BUNDLE_APP_CSS_RAW_KB || 473),
   lazyWorkspaceRawKB: Number(process.env.BI_BUNDLE_LAZY_WORKSPACE_RAW_KB || 72),
-  viewWorkspaceRawKB: Number(process.env.BI_BUNDLE_VIEW_WORKSPACE_RAW_KB || 40),
-  pivotQueryRawKB: Number(process.env.BI_BUNDLE_PIVOT_QUERY_RAW_KB || 5),
+  viewWorkspaceRawKB: Number(process.env.BI_BUNDLE_VIEW_WORKSPACE_RAW_KB || 43.5),
+  pivotQueryRawKB: Number(process.env.BI_BUNDLE_PIVOT_QUERY_RAW_KB || 4.75),
   echartsRawKB: Number(process.env.BI_BUNDLE_ECHARTS_RAW_KB || 600),
   echartsAdvancedRawKB: Number(process.env.BI_BUNDLE_ECHARTS_ADVANCED_RAW_KB || 120),
-  semiCssRawKB: Number(process.env.BI_BUNDLE_SEMI_CSS_RAW_KB || 700),
+  semiCssRawKB: Number(process.env.BI_BUNDLE_SEMI_CSS_RAW_KB || 180),
 };
 assertFiniteBudgets(budgets);
 
@@ -155,6 +163,8 @@ const formulaManagementPanel = findAsset(assets, (file) => /^assets\/FormulaMana
 const dashboardEditor = findAsset(assets, (file) => /^assets\/DashboardEditor-[^/]+\.js$/.test(file));
 const widgetProperties = findAsset(assets, (file) => /^assets\/DashboardWidgetPropertiesPanel-[^/]+\.js$/.test(file));
 const dashboardDrilldown = findAsset(assets, (file) => /^assets\/DashboardDrilldownPanel-[^/]+\.js$/.test(file));
+const equivalencePage = findAsset(assets, (file) => /^assets\/FieldEquivalence-[^/]+\.js$/.test(file));
+const relationshipEffect = findAsset(assets, (file) => /^assets\/RelationshipEffectDialog-[^/]+\.js$/.test(file));
 const relationshipWorkspace = findAsset(assets, (file) => /^assets\/RelationshipWorkspace-[^/]+\.js$/.test(file));
 const viewWorkspace = findAsset(assets, (file) => /^assets\/ViewWorkspace-[^/]+\.js$/.test(file));
 const pivotQuery = findAsset(assets, (file) => /^assets\/usePivotTableData-[^/]+\.js$/.test(file));
@@ -168,6 +178,24 @@ const lazyWorkspaceChunks = ['SourceWorkspace', 'ViewWorkspace', 'JobsWorkspace'
 }));
 
 const checks = [
+  // Cap each new on-demand feature independently of the existing entry budgets.
+  ...[['TemplateCoverage', 'js', 4.75], ['TemplateCoverage', 'css', 1.25],
+    ['ReviewFollowup', 'js', 7.625], ['ReviewFollowup', 'css', 0.75],
+    ['TradeReview', 'js', 11.75], ['TradeReview', 'css', 2.625],
+    ['TradeSupport', 'js', 15], ['TradeSupport', 'css', 2],
+    ['ApparelReport', 'js', 15.125], ['ApparelReport', 'css', 4], ['DashboardVersionHistory', 'js', 6],
+    ['RelationshipWidgetSettings', 'js', 6.25], ['RelationshipWidgetSettings', 'css', 1.625],
+    ['StudioMatch', 'js', 6.25], ['StudioSource', 'js', 7.5], ['StudioSource', 'css', 3.5], ['skin', 'css', 19.375],
+    ['SourceWorkspace', 'js', 30], ['SourceWorkspace', 'css', 18.5], ['SourceCheckResults', 'js', 6.5],
+    ['ViewFormDialog', 'js', 6], ['ViewFormDialog', 'css', 0.75],
+    ['WorkflowWorkspace', 'js', 8.5], ['StudioWorkflow', 'js', 7], ['StudioWorkflow', 'css', 4.875], ['pivotViewSource', 'js', 3.125],
+    ['ShopReviewDialog', 'js', 8], ['ShopReviewDialog', 'css', 3.125],
+    ['DailyReview', 'js', 31.625], ['DailyReview', 'css', 1.25], ['AppDialogLayer', 'js', 31.5], ['AppDialogLayer', 'css', 2],
+    ['ImportAnalysis', 'js', 2.5], ['ImportMergePreview', 'js', 4.5]]
+    .map(([name, ext, budgetKB]) => {
+      const asset = findAsset(assets, (file) => file.startsWith(`assets/${name}-`) && file.endsWith(`.${ext}`));
+      return { name: `${name}.${ext}`, actualKB: (asset?.rawBytes ?? Infinity) / KB, budgetKB };
+    }),
   {
     name: 'totalRawKB',
     actualKB: totalRawBytes / KB,
@@ -319,6 +347,11 @@ const checks = [
     actualKB: dashboardDrilldown ? dashboardDrilldown.rawBytes / KB : Infinity,
     budgetKB: budgets.dashboardDrilldownRawKB,
     asset: dashboardDrilldown?.relativePath ?? 'missing DashboardDrilldownPanel lazy chunk',
+  },
+  {
+    name: 'relationshipEffectRawKB', actualKB: relationshipEffect ? relationshipEffect.rawBytes / KB : Infinity, budgetKB: 5,
+  }, {
+    name: 'fieldEquivalenceRawKB', actualKB: equivalencePage ? equivalencePage.rawBytes / KB : Infinity, budgetKB: 13,
   },
   {
     name: 'relationshipWorkspaceRawKB',

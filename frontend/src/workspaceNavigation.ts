@@ -2,6 +2,8 @@ import type { NavigationModule } from './types';
 
 export type Area = 'workflow' | 'dashboards' | 'sources' | 'views' | 'connectors' | 'jobs';
 
+export type OpenAsset = (area: Extract<Area, 'views' | 'connectors' | 'dashboards'>, key: string, widgetKey?: string) => void;
+
 export const AREA_NAV_LABELS: Record<Area, string> = {
   workflow: '工作流',
   dashboards: '仪表盘',
@@ -14,7 +16,7 @@ export const AREA_NAV_LABELS: Record<Area, string> = {
 export const AREA_PAGE_TITLES: Record<Area, string> = {
   workflow: '工作流',
   dashboards: '仪表盘',
-  sources: '数据源预览',
+  sources: '数据源',
   views: '分析视图',
   connectors: '关联建模',
   jobs: '导入任务',

@@ -5,10 +5,10 @@ import sqlite3
 import tempfile
 import uuid
 import warnings
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 try:
     import openpyxl
@@ -39,6 +39,7 @@ from dashboard_schema import (
     read_dashboard_config_catalog_rows_by_key,
     update_dashboard_config_json,
 )
+from field_equivalence_store import source_changed
 from field_profiles import FIELD_PROFILE_CACHE_TABLE, invalidate_field_profiles
 from formula_engine import FormulaError, ast_dependencies, parse_formula
 from relationship_tools import RELATIONSHIP_REFERENCE_TABLES
@@ -180,6 +181,11 @@ def _fastexcel_rows(batches, header: list[str]):
             normalized = [clean_cell(column[row_index]) for column in columns]
             if any(normalized):
                 yield offset + row_index + 2, dict(zip(header, normalized))
+
+
+def read_fastexcel_header(path: Path) -> list[str]:
+    with closing(FastexcelSheet(path)) as sheet:
+        return sheet.read_header() or []
 
 
 @contextmanager
@@ -335,6 +341,7 @@ def insert_import_job(connection: sqlite3.Connection, payload: dict) -> dict:
         ),
     )
     payload["jobKey"] = job_key
+    source_changed(connection, payload)
     payload["createdAt"] = timestamp
     payload["updatedAt"] = timestamp
     return payload
@@ -1134,6 +1141,22 @@ def staging_columns(connection: sqlite3.Connection, staging_table: str) -> list[
     return [column for column in table_columns(connection, table_name) if column != "__row_no"]
 
 
+@contextmanager
+def _temporary_import_table(connection: Any, name: str) -> Iterator[None]:
+    """Drop only an owned temporary table without masking a failed DuckDB statement."""
+    drop_sql = f"DROP TABLE IF EXISTS temp.{quote_identifier(name)}"
+    try:
+        yield
+    except BaseException:
+        # An aborted transaction rejects DROP until its owner rolls back. Keep
+        # the original parse/merge error and its structured diagnostics intact.
+        with suppress(Exception):
+            connection.execute(drop_sql)
+        raise
+    else:
+        connection.execute(drop_sql)
+
+
 def stage_uploaded_table(
     connection: Any,
     staging_table: str,
@@ -1154,7 +1177,6 @@ def stage_uploaded_table(
         if not isinstance(import_engine, ImportEngine) or import_engine.engine != "duckdb":
             raise ImportValidationError("DuckDB 导入未配置受控 ImportEngine。")
         root = Path(allowed_root or path.parent).resolve()
-        loader_table = f"__abcd_import_loader_{hashlib.sha256(table_name.encode('utf-8')).hexdigest()[:20]}"
         try:
             if path.suffix.lower() == ".csv":
                 try:
@@ -1167,7 +1189,8 @@ def stage_uploaded_table(
                     active_connection,
                     path,
                     root,
-                    loader_table,
+                    table_name,
+                    numbered=True,
                     encoding=csv_encoding,
                 )
                 parser = "duckdb-csv-arrow"
@@ -1176,17 +1199,14 @@ def stage_uploaded_table(
                     active_connection,
                     path,
                     root,
-                    loader_table,
+                    table_name,
+                    numbered=True,
                 )
                 parser = "fastexcel-arrow"
             header = validate_clean_header(list(staged.columns))
-            active_connection.execute(f"DROP TABLE IF EXISTS {quote_identifier(table_name)}")
+            if header != list(staged.columns):
+                raise ImportValidationError("暂存表头与解析结果不一致")
             selected = ", ".join(quote_identifier(column) for column in header)
-            active_connection.execute(
-                f"CREATE TABLE {quote_identifier(table_name)} AS "
-                f"SELECT ROW_NUMBER() OVER ()::BIGINT AS {quote_identifier('__row_no')}, {selected} "
-                f"FROM {quote_identifier(loader_table)}"
-            )
             row_count = int(staged.row_count)
             sample_rows = active_connection.execute(
                 f"SELECT {selected} FROM {quote_identifier(table_name)} "
@@ -1198,8 +1218,6 @@ def stage_uploaded_table(
             ]
         except StorageEngineError as error:
             raise ImportValidationError(str(error), dict(error.details or {})) from error
-        finally:
-            active_connection.execute(f"DROP TABLE IF EXISTS {quote_identifier(loader_table)}")
         if row_count <= 0:
             raise ImportValidationError("导入文件没有可写入的数据行。")
         if operation_context:
@@ -1595,7 +1613,9 @@ def preview_staged_merge_plan(
     dedup_table = prepared_dedup_table or _create_deduped_staging(
         connection, staging_table, expected, selected
     )
-    try:
+    with ExitStack() as cleanup:
+        if owns_dedup_table:
+            cleanup.enter_context(_temporary_import_table(connection, dedup_table))
         deduped_rows = int(connection.execute(f"SELECT COUNT(*) FROM temp.{quote_identifier(dedup_table)}").fetchone()[0])
         before_rows = int(connection.execute(f"SELECT COUNT(*) FROM {quote_identifier(target_table)}").fetchone()[0])
         join_sql = _join_unique_key_sql("t", "s", selected)
@@ -1646,9 +1666,6 @@ def preview_staged_merge_plan(
             else "locked-direct"
         )
         return quality, plan, target_revision
-    finally:
-        if owns_dedup_table:
-            connection.execute(f"DROP TABLE IF EXISTS temp.{quote_identifier(dedup_table)}")
 
 
 def build_staged_import_preview(
@@ -2051,7 +2068,7 @@ def merge_staged_table(
     else:
         selected_fields = sanitize_unique_fields(unique_fields or [], expected)
         dedup_table = _create_deduped_staging(connection, staging_table, expected, selected_fields)
-        try:
+        with _temporary_import_table(connection, dedup_table):
             quality, plan, _ = preview_staged_merge_plan(
                 connection,
                 staging_table,
@@ -2061,18 +2078,13 @@ def merge_staged_table(
                 compute_target_revision=False,
                 prepared_dedup_table=dedup_table,
             )
-        except BaseException:
-            connection.execute(f"DROP TABLE IF EXISTS temp.{quote_identifier(dedup_table)}")
-            raise
-        if plan["willAbort"]:
-            connection.execute(f"DROP TABLE IF EXISTS temp.{quote_identifier(dedup_table)}")
-            raise ImportValidationError(
-                "检测到重复唯一键，已按策略终止导入。",
-                {"duplicateRowsInFile": plan["duplicateRowsInFile"],
-                 "existingConflictRows": plan["existingConflictRows"],
-                 "emptyKeyRows": plan["emptyKeyRows"]},
-            )
-        try:
+            if plan["willAbort"]:
+                raise ImportValidationError(
+                    "检测到重复唯一键，已按策略终止导入。",
+                    {"duplicateRowsInFile": plan["duplicateRowsInFile"],
+                     "existingConflictRows": plan["existingConflictRows"],
+                     "emptyKeyRows": plan["emptyKeyRows"]},
+                )
             join_sql = _join_unique_key_sql("t", "s", selected_fields)
             existing_rows = int(plan["existingConflictRows"])
             duplicate_rows = int(plan["duplicateRowsInFile"])
@@ -2111,8 +2123,6 @@ def merge_staged_table(
             connection.execute(insert_sql)
             inserted_rows = int(plan["insertedRows"])
             skipped_rows = max(0, total_rows - inserted_rows - overwritten_rows - updated_rows)
-        finally:
-            connection.execute(f"DROP TABLE IF EXISTS temp.{quote_identifier(dedup_table)}")
     if operation == "merge":
         policy = save_import_policy(connection, table_key, selected_fields, selected_rule)
     else:

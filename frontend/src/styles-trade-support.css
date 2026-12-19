@@ -1,0 +1,24 @@
+.ts-panel { display:flex; flex-direction:column; gap:13px; min-width:0; padding:0; margin:0; border:0 }
+.ts-panel:disabled { pointer-events:none; opacity:.78 }
+.ts-panel :is(input[type=search],select) { font:inherit; color:inherit; border:1px solid var(--bi-border); border-radius:9px; background:var(--bi-panel); padding:6px 10px; min-width:0 }
+.ts-panel input[type=search] { flex:1; min-width:165px }
+.ts-row,.ts-count,.ts-tags { display:flex; align-items:center; gap:9px; flex-wrap:wrap }
+.ts-row>span,.ts-row small,.ts-alias summary span { color:var(--bi-muted); font-size:13px; font-weight:400 }
+.ts-count { justify-content:space-around; padding:14px 18px; border:1px solid var(--bi-border); background:var(--bi-panel); border-radius:14px }
+.ts-count b { font-size:21px; margin:0 4px; color:var(--bi-accent) }
+.ts-count span:last-child b,.ts-impact { color:var(--bi-amber) }
+.ts-panel td small { display:block; color:var(--bi-muted-strong) }
+.ts-alias,.ts-upload,.ts-confirm,.ts-empty { border-radius:13px; border:1px solid var(--bi-border); padding:14px 18px; background:var(--bi-panel); overflow-wrap:anywhere }
+.ts-alias { padding:6px 14px }
+.ts-alias summary b { float:right; margin-left:10px; color:var(--bi-accent) }
+.ts-alias[open] summary { margin-bottom:6px }
+.ts-alias>button { margin-top:10px }
+.ts-empty { text-align:center; padding:34px 12px; color:var(--bi-muted) }
+.ts-upload,.ts-confirm { display:grid; grid-template-columns:minmax(0,1fr); gap:11px; background:color-mix(in srgb,var(--bi-accent) 4%,var(--bi-panel)) }
+.ts-confirm { border-top:3px solid var(--bi-amber) }
+.ts-confirm h3 { margin:0; font-size:17px }
+.ts-impact { font-size:20px; font-weight:650 }
+.ts-tags span { padding:2px 11px; font-size:13px; border-radius:20px; background:var(--bi-surface) }
+.ts-tags span[data-kind=add] { color:var(--bi-green); background:color-mix(in srgb,var(--bi-green) 10%,var(--bi-panel)) }
+.ts-tags :is([data-kind=conflict],[data-kind=invalid]) { color:var(--bi-danger) }
+.ts-panel .semi-button { max-width:100%; border-radius:9px }

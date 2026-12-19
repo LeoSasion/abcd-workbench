@@ -5,6 +5,7 @@ import json
 import sqlite3
 import uuid
 from contextlib import closing
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Any, Callable, Generic, Mapping, TypeVar
 
 from dashboard_schema import (
     delete_dashboard_widgets,
-    insert_dashboard_widget,
+    insert_dashboard_widgets,
     read_dashboard_config_row,
     read_dashboard_snapshot_widget_rows,
     update_dashboard_config_json,
@@ -25,6 +26,7 @@ from relationship_tools import (
     load_relationships,
     relationship_validation_issues,
 )
+from asset_provenance import DOMAIN_ENHANCEMENT_SOURCE_COLUMN
 from sqlite_helpers import quote_identifier
 from workspace_database import (
     WorkspaceDatabaseConnection,
@@ -37,7 +39,7 @@ from workspace_database import (
 )
 
 from workspace_paths import credential_database_path
-from workspace_schema import RELATION_TABLE
+from workspace_schema import DASHBOARD_CONFIG_TABLE, DASHBOARD_WIDGET_TABLE, RELATION_TABLE
 
 
 DASHBOARD_VERSION_TABLE = "仪表盘版本"
@@ -90,6 +92,7 @@ class AuditedMutationResult(Generic[_T]):
     event_key: str
     request_key: str
     replayed: bool
+    result_version: int | None = None
 
     def receipt(self) -> dict[str, Any]:
         return public_audit_receipt(
@@ -224,10 +227,13 @@ def ensure_product_hardening_tables(connection: sqlite3.Connection) -> None:
             "操作记录键" TEXT NOT NULL DEFAULT '',
             "摘要" TEXT NOT NULL DEFAULT '',
             "创建时间" TEXT NOT NULL,
+            "恢复元数据JSON" TEXT,
             UNIQUE("仪表盘键", "版本号")
         )
         """
     )
+    # A NULL value means that provenance was never captured for this historical version.
+    _ensure_columns(connection, DASHBOARD_VERSION_TABLE, {"恢复元数据JSON": "TEXT"})
     connection.execute(
         f"CREATE INDEX IF NOT EXISTS idx_dashboard_version_key_time ON {quote_identifier(DASHBOARD_VERSION_TABLE)} (\"仪表盘键\", \"创建时间\" DESC)"
     )
@@ -387,6 +393,55 @@ def dashboard_diff_summary(before: dict[str, Any], after: dict[str, Any]) -> str
     return "、".join(parts) or "看板配置更新"
 
 
+def _dashboard_identity(connection: sqlite3.Connection, dashboard_key: str) -> dict[str, Any] | None:
+    dashboard = connection.execute(
+        f'SELECT * FROM "{DASHBOARD_CONFIG_TABLE}" WHERE "配置键" = ?', (dashboard_key,),
+    ).fetchone()
+    if not dashboard:
+        return None
+    return {
+        "dashboardId": dashboard["id"] if "id" in dashboard.keys() else None,
+        "createdAt": dashboard["创建时间"],
+        "dashboardSource": dashboard[DOMAIN_ENHANCEMENT_SOURCE_COLUMN]
+        if DOMAIN_ENHANCEMENT_SOURCE_COLUMN in dashboard.keys() else None,
+    }
+
+
+def _dashboard_recovery_data(connection: sqlite3.Connection, dashboard_key: str) -> dict[str, Any]:
+    # Keep the signed dashboard_snapshot shape unchanged for WebAgent confirmations and replay.
+    identity = _dashboard_identity(connection, dashboard_key)
+    if not identity:
+        raise ValueError("目标看板不存在，无法保存或恢复版本")
+    columns = _table_columns(connection, DASHBOARD_WIDGET_TABLE)
+    source = quote_identifier(DOMAIN_ENHANCEMENT_SOURCE_COLUMN) if DOMAIN_ENHANCEMENT_SOURCE_COLUMN in columns else "NULL"
+    widgets = connection.execute(
+        f'SELECT "模块键", "创建时间", {source} FROM "{DASHBOARD_WIDGET_TABLE}" WHERE "仪表盘键" = ?', (dashboard_key,),
+    ).fetchall()
+    return {
+        "schemaVersion": 1,
+        **identity,
+        "widgetSources": {row[0]: row[2] for row in widgets},
+        "widgetCreatedAt": {row[0]: row[1] for row in widgets},
+    }
+
+
+def _recovery_digest(data: dict[str, Any], signature: str, version: int) -> str:
+    return hashlib.sha256(compact_sorted_json([signature, version, data]).encode("utf-8")).hexdigest()
+
+
+def _read_dashboard_recovery(row: sqlite3.Row) -> dict[str, Any] | None:
+    if row["恢复元数据JSON"] is None:
+        return None
+    envelope = json.loads(row["恢复元数据JSON"])
+    data = envelope.get("data") if isinstance(envelope, dict) else None
+    if (not isinstance(data, dict) or data.get("schemaVersion") != 1
+            or not isinstance(data.get("widgetSources"), dict)
+            or not isinstance(data.get("widgetCreatedAt"), dict)
+            or envelope.get("digest") != _recovery_digest(data, row["配置签名"], row["版本号"])):
+        raise ValueError("看板版本恢复元数据校验失败")
+    return data
+
+
 def record_dashboard_version(
     connection: sqlite3.Connection,
     dashboard_key: str,
@@ -414,30 +469,90 @@ def _persist_dashboard_version_snapshot(
     action_log_key: str = "",
     summary: str = "",
 ) -> dict[str, Any]:
-    snapshot_json = compact_sorted_json(snapshot)
-    signature = hashlib.sha256(snapshot_json.encode("utf-8")).hexdigest()
+    recovery = _dashboard_recovery_data(connection, dashboard_key)
+    if snapshot.get("dashboardKey") != dashboard_key or set(recovery["widgetSources"]) != {
+        item["模块键"] for item in snapshot["widgets"]
+    }:
+        raise ValueError("看板快照与当前组件不一致")
+    serialized = compact_sorted_json(snapshot)
+    signature = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
     previous = connection.execute(
-        f'SELECT "版本号", "配置签名" FROM {quote_identifier(DASHBOARD_VERSION_TABLE)} WHERE "仪表盘键" = ? ORDER BY "版本号" DESC LIMIT 1',
+        f'SELECT "版本号", "配置签名", "配置快照JSON", "恢复元数据JSON" FROM {quote_identifier(DASHBOARD_VERSION_TABLE)} '
+        'WHERE "仪表盘键" = ? ORDER BY "版本号" DESC LIMIT 1',
         (dashboard_key,),
     ).fetchone()
     if previous and previous["配置签名"] == signature:
-        return {"created": False, "dashboardKey": dashboard_key, "version": int(previous["版本号"]), "signature": signature}
+        try:
+            stored = previous["配置快照JSON"]
+            if stored != serialized and compact_sorted_json(json.loads(stored)) != serialized:
+                raise ValueError("看板快照与签名不一致")
+            existing = _read_dashboard_recovery(previous)
+        except (TypeError, ValueError):
+            # A damaged prior record must not prevent capturing a fresh, valid recovery point.
+            existing = {}
+        # An old confirmed baseline is already a version. Metadata adoption must
+        # not add an extra AI version between that baseline and its widget delta.
+        legacy_baseline = existing is None and source == "ai" and summary == "保存前快照"
+        # A normal full save can recreate widget rows. Their timestamps alone are not edits.
+        if legacy_baseline or (existing and all(
+            existing.get(key) == value for key, value in recovery.items() if key != "widgetCreatedAt"
+        )):
+            return {"created": False, "dashboardKey": dashboard_key, "version": int(previous["版本号"]), "signature": signature}
     version = int(previous["版本号"] if previous else 0) + 1
+    metadata = compact_sorted_json({"data": recovery, "digest": _recovery_digest(recovery, signature, version)})
     connection.execute(
         f'INSERT INTO {quote_identifier(DASHBOARD_VERSION_TABLE)} '
-        '("仪表盘键", "版本号", "配置签名", "配置快照JSON", "来源", "操作者", "操作记录键", "摘要", "创建时间") '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        (dashboard_key, version, signature, snapshot_json, source, actor, action_log_key, summary, now_text()),
+        '("仪表盘键", "版本号", "配置签名", "配置快照JSON", "恢复元数据JSON", "来源", "操作者", "操作记录键", "摘要", "创建时间") '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        (dashboard_key, version, signature, serialized, metadata, source, actor, action_log_key, summary, now_text()),
     )
     return {"created": True, "dashboardKey": dashboard_key, "version": version, "signature": signature}
 
 
+# Apply the same dashboard-instance test before limiting the history and before
+# restoring by explicit id. Never renumber versions or alter their signed payloads.
+_DASHBOARD_VERSION_SCOPE = """
+    CASE WHEN "恢复元数据JSON" IS NULL THEN
+        COALESCE(TRY_CAST("创建时间" AS TIMESTAMP) >= TRY_CAST(? AS TIMESTAMP), TRUE)
+        AND (? IS NULL OR TRY_CAST("创建时间" AS TIMESTAMP) > ?)
+    ELSE
+        json_extract_string(TRY_CAST("恢复元数据JSON" AS JSON), '$.data.dashboardId') IS NOT DISTINCT FROM ?
+        AND json_extract_string(TRY_CAST("恢复元数据JSON" AS JSON), '$.data.createdAt') IS NOT DISTINCT FROM ?
+    END
+"""
+
+
+def _dashboard_version_scope_args(
+    connection: sqlite3.Connection, dashboard_key: str, identity: dict[str, Any],
+) -> tuple[Any, ...]:
+    # Legacy snapshots have no row identity. A later creation or a scoped
+    # successful deletion can still prove reuse, even within one second.
+    scope = connection.descriptor
+    deleted = None
+    if _audit_event_table_exists(connection):
+        deleted = connection.execute(
+            f'SELECT MAX(TRY_CAST("创建时间" AS TIMESTAMP)) FROM {quote_identifier(AUDIT_EVENT_TABLE)} '
+            'WHERE "用户工作区键" = ? AND "沙盒工作区键" = ? AND "对象类型" = ? AND "对象键" = ? '
+            'AND "动作" = ? AND "状态" IN (\'success\', \'ok\')',
+            (scope.user_workspace_key, scope.workspace_key, "dashboard", dashboard_key, "delete"),
+        ).fetchone()[0]
+    row_id = identity["dashboardId"]
+    return identity["createdAt"], deleted, deleted, str(row_id) if row_id is not None else None, identity["createdAt"]
+
+
 def list_dashboard_versions(connection: sqlite3.Connection, dashboard_key: str, limit: int = 50) -> list[dict[str, Any]]:
     ensure_product_hardening_tables(connection)
+    if not database_table_exists(connection, DASHBOARD_CONFIG_TABLE):
+        return []
+    identity = _dashboard_identity(connection, dashboard_key)
+    if not identity:
+        return []
+    scope = _dashboard_version_scope_args(connection, dashboard_key, identity)
     rows = connection.execute(
         f'SELECT "id", "版本号", "配置签名", "来源", "操作者", "操作记录键", "摘要", "创建时间" '
-        f'FROM {quote_identifier(DASHBOARD_VERSION_TABLE)} WHERE "仪表盘键" = ? ORDER BY "版本号" DESC LIMIT ?',
-        (dashboard_key, max(1, min(int(limit), 200))),
+        f'FROM {quote_identifier(DASHBOARD_VERSION_TABLE)} WHERE "仪表盘键" = ? AND ({_DASHBOARD_VERSION_SCOPE}) '
+        'ORDER BY "版本号" DESC LIMIT ?',
+        (dashboard_key, *scope, max(1, min(int(limit), 200))),
     ).fetchall()
     return [
         {
@@ -454,45 +569,198 @@ def list_dashboard_versions(connection: sqlite3.Connection, dashboard_key: str, 
     ]
 
 
-def restore_dashboard_version(connection: sqlite3.Connection, dashboard_key: str, version_id: int, *, actor: str = "local-owner") -> dict[str, Any]:
-    ensure_product_hardening_tables(connection)
-    current = dashboard_snapshot(connection, dashboard_key)
-    _persist_dashboard_version_snapshot(
-        connection, dashboard_key, current, source="system", actor=actor, summary="恢复前自动快照",
-    )
+def _validate_dashboard_restore(
+    connection: sqlite3.Connection, dashboard_key: str, row: sqlite3.Row,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    if not row["当前看板"]:
+        raise ValueError("该版本缺少有效的当前看板标识或属于已删除的同名看板，无法恢复")
+    snapshot = json.loads(row["配置快照JSON"])
+    if (not isinstance(snapshot, dict) or snapshot.get("dashboardKey") != dashboard_key
+            or not isinstance(snapshot.get("config"), dict) or not isinstance(snapshot.get("widgets"), list)
+            or hashlib.sha256(compact_sorted_json(snapshot).encode("utf-8")).hexdigest() != row["配置签名"]):
+        raise ValueError("看板版本配置校验失败")
+    widget_ids = set()
+    for widget in snapshot["widgets"]:
+        if (not isinstance(widget, dict) or not isinstance(widget.get("模块键"), str)
+                or not widget["模块键"] or widget["模块键"] in widget_ids
+                or not isinstance(widget.get("标题"), str) or not isinstance(widget.get("图表类型"), str)
+                or not isinstance(widget.get("配置JSON"), str) or not isinstance(json.loads(widget["配置JSON"]), dict)):
+            raise ValueError("看板版本的组件配置无效")
+        widget_ids.add(widget["模块键"])
+    if widget_ids:
+        placeholders = ", ".join("?" for _ in widget_ids)
+        conflict = connection.execute(
+            f'SELECT 1 FROM "{DASHBOARD_WIDGET_TABLE}" WHERE "仪表盘键" <> ? AND "模块键" IN ({placeholders}) LIMIT 1',
+            (dashboard_key, *widget_ids),
+        ).fetchone()
+        if conflict:
+            raise ValueError("版本中的组件键已被其他看板使用，无法恢复")
+
+    recovery = _read_dashboard_recovery(row)
+    if recovery:
+        if set(recovery["widgetSources"]) != widget_ids or set(recovery["widgetCreatedAt"]) != widget_ids:
+            raise ValueError("看板版本与组件恢复元数据不一致")
+    return snapshot, recovery
+
+
+@dataclass(frozen=True)
+class _DashboardRestorePlan:
+    current: dict[str, Any]
+    current_signature: str
+    target: dict[str, Any]
+    target_signature: str
+    version: int
+    has_recovery_metadata: bool
+    dashboard_source: str | None
+    dashboard_source_changed: bool
+    has_widget_source: bool
+    changed_sources: set[str]
+    timestamp: str
+    rows: list[tuple[Any, ...]]
+
+
+def _prepare_dashboard_restore(
+    connection: WorkspaceDatabaseConnection, dashboard_key: str, version_id: int,
+) -> _DashboardRestorePlan:
+    # Preview and execution share all validation, including databases that have
+    # not yet opened a write connection to upgrade their history table.
+    if type(version_id) is not int or version_id <= 0:
+        raise ValueError("请选择一个有效的看板版本")
+    columns = _table_columns(connection, DASHBOARD_VERSION_TABLE)
+    if not columns:
+        raise ValueError("未找到该看板版本")
+    metadata = '"恢复元数据JSON"' if "恢复元数据JSON" in columns else 'NULL AS "恢复元数据JSON"'
+    live = _dashboard_recovery_data(connection, dashboard_key)
+    scope = _dashboard_version_scope_args(connection, dashboard_key, live)
     row = connection.execute(
-        f'SELECT "配置快照JSON", "版本号" FROM {quote_identifier(DASHBOARD_VERSION_TABLE)} WHERE "id" = ? AND "仪表盘键" = ?',
-        (int(version_id), dashboard_key),
+        f'SELECT *, ({_DASHBOARD_VERSION_SCOPE}) AS "当前看板", '
+        f'(SELECT MAX("版本号") FROM {quote_identifier(DASHBOARD_VERSION_TABLE)} WHERE "仪表盘键" = ?) AS "最新版本号" FROM ('
+        f'SELECT "配置快照JSON", "配置签名", "版本号", "创建时间", {metadata} FROM {quote_identifier(DASHBOARD_VERSION_TABLE)} '
+        'WHERE "id" = ? AND "仪表盘键" = ?) AS target',
+        (*scope, dashboard_key, version_id, dashboard_key),
     ).fetchone()
     if not row:
         raise ValueError("未找到该看板版本")
-    snapshot = json.loads(row["配置快照JSON"] or "{}")
+    snapshot, recovery = _validate_dashboard_restore(connection, dashboard_key, row)
+    current = dashboard_snapshot(connection, dashboard_key)
+    descriptor = connection.descriptor
+    # Bind confirmation to both sides of this exact restore. Identical dashboard
+    # snapshots can still represent different versions and different provenance.
+    current_signature = hashlib.sha256(compact_sorted_json([
+        descriptor.user_workspace_key, descriptor.workspace_key, current, live, row["最新版本号"],
+        version_id, row["版本号"], row["配置签名"], recovery,
+    ]).encode("utf-8")).hexdigest()
+    current_widgets = {item["模块键"]: item for item in current["widgets"]}
+    # For older versions, retain only provenance of an unchanged object. A
+    # replacement card must not inherit a different card's enhancement package.
+    dashboard_source = recovery["dashboardSource"] if recovery else None
+    if recovery is None and current["config"] == snapshot["config"]:
+        dashboard_source = live["dashboardSource"]
+    has_source = DOMAIN_ENHANCEMENT_SOURCE_COLUMN in _table_columns(connection, DASHBOARD_CONFIG_TABLE)
+    has_widget_source = DOMAIN_ENHANCEMENT_SOURCE_COLUMN in _table_columns(connection, DASHBOARD_WIDGET_TABLE)
+    if not has_source and dashboard_source not in (None, "", "{}"):
+        raise ValueError("当前看板缺少领域增强来源列，无法完整恢复")
     timestamp = now_text()
-    delete_dashboard_widgets(connection, dashboard_key)
-    for widget in snapshot.get("widgets") or []:
-        insert_dashboard_widget(
-            connection,
-            (
-                dashboard_key,
-                widget.get("模块键"),
-                widget.get("标题"),
-                widget.get("图表类型"),
-                widget.get("数据源键") or "",
-                widget.get("配置JSON") or "{}",
-                int(widget.get("启用", 1)),
-                int(widget.get("排序", 0)),
-                widget.get("创建时间") or timestamp,
-                timestamp,
-            ),
+    rows = []
+    changed_sources = set()
+    for widget in snapshot["widgets"]:
+        key = widget["模块键"]
+        source = recovery["widgetSources"][key] if recovery else None
+        created = recovery["widgetCreatedAt"][key] if recovery else None
+        if current_widgets.get(key) == widget:
+            if recovery is None:
+                source = live["widgetSources"][key]
+            created = created or live["widgetCreatedAt"][key]
+        if not has_widget_source and source not in (None, "", "{}"):
+            raise ValueError("当前组件缺少领域增强来源列，无法完整恢复")
+        if key in current_widgets and (source or "{}") != (live["widgetSources"][key] or "{}"):
+            changed_sources.add(key)
+        values = (
+            dashboard_key, key, widget["标题"], widget["图表类型"], widget.get("数据源键") or "",
+            widget["配置JSON"], int(widget.get("启用", 1)), int(widget.get("排序", 0)),
+            created or timestamp, timestamp,
         )
+        rows.append((*values[:-2], source or "{}", *values[-2:]) if has_widget_source else values)
+    return _DashboardRestorePlan(
+        current=current, current_signature=current_signature, target=snapshot, target_signature=row["配置签名"],
+        version=int(row["版本号"]), has_recovery_metadata=recovery is not None,
+        dashboard_source=(dashboard_source or "{}") if has_source else None, has_widget_source=has_widget_source,
+        dashboard_source_changed=(dashboard_source or "{}") != (live["dashboardSource"] or "{}"),
+        changed_sources=changed_sources, timestamp=timestamp, rows=rows,
+    )
+
+
+def _dashboard_layout(snapshot: dict[str, Any]) -> tuple[Any, ...]:
+    config = snapshot["config"]
+    return (
+        config.get("canvasWidthMode") or "stretch",
+        config.get("layout"),
+        [(item["模块键"], item["排序"], json.loads(item["配置JSON"]).get("layout")) for item in snapshot["widgets"]],
+    )
+
+
+def dashboard_restore_preview(
+    connection: WorkspaceDatabaseConnection, dashboard_key: str, version_id: int,
+) -> dict[str, Any]:
+    """Compare the saved dashboard to the requested version without writing or migrating anything."""
+    with connection.read_snapshot() if connection.read_only and not connection.in_transaction else nullcontext():
+        plan = _prepare_dashboard_restore(connection, dashboard_key, version_id)
+    before = {item["模块键"]: item for item in plan.current["widgets"]}
+    after = {item["模块键"]: item for item in plan.target["widgets"]}
+    added = [row["标题"] or key for key, row in after.items() if key not in before]
+    removed = [row["标题"] or key for key, row in before.items() if key not in after]
+    changed = [
+        row["标题"] or key for key, row in after.items()
+        if key in before and (row != before[key] or key in plan.changed_sources)
+    ]
+    current_config, target_config = plan.current["config"], plan.target["config"]
+    current_filters = current_config.get("filters") or []
+    target_filters = target_config.get("filters") or []
+    shown = {"name", "filters", "layout", "canvasWidthMode"}
+    current_settings = {key: value for key, value in current_config.items() if key not in shown}
+    target_settings = {key: value for key, value in target_config.items() if key not in shown}
+    return {
+        "dashboardKey": dashboard_key, "versionId": int(version_id), "version": plan.version,
+        "currentSignature": plan.current_signature,
+        "matchesCurrent": (not plan.changed_sources and not plan.dashboard_source_changed
+                           and compact_sorted_json(plan.current) == compact_sorted_json(plan.target)),
+        "currentName": str(current_config.get("name") or ""), "targetName": str(target_config.get("name") or ""),
+        "sourceChanged": plan.dashboard_source_changed, "settingsChanged": current_settings != target_settings,
+        "added": added[:20], "removed": removed[:20], "changed": changed[:20],
+        "addedCount": len(added), "removedCount": len(removed), "changedCount": len(changed),
+        "currentCount": len(before), "targetCount": len(after),
+        "currentFilterCount": len(current_filters), "targetFilterCount": len(target_filters),
+        "filtersChanged": current_filters != target_filters,
+        "layoutChanged": _dashboard_layout(plan.current) != _dashboard_layout(plan.target),
+        "hasRecoveryMetadata": plan.has_recovery_metadata,
+    }
+
+
+def restore_dashboard_version(
+    connection: WorkspaceDatabaseConnection, dashboard_key: str, version_id: int, *,
+    actor: str = "local-owner", expected_current_signature: str | None = None,
+) -> dict[str, Any]:
+    plan = _prepare_dashboard_restore(connection, dashboard_key, version_id)
+    if expected_current_signature is not None and expected_current_signature != plan.current_signature:
+        raise ValueError("看板已更新，请重新查看恢复预览后再确认")
+    ensure_product_hardening_tables(connection)
+    _persist_dashboard_version_snapshot(
+        connection, dashboard_key, plan.current, source="system", actor=actor, summary="恢复前自动快照",
+    )
+    delete_dashboard_widgets(connection, dashboard_key)
+    if plan.rows:
+        insert_dashboard_widgets(connection, plan.rows, with_provenance=plan.has_widget_source)
     update_dashboard_config_json(
-        connection, dashboard_key, compact_sorted_json(snapshot.get("config") or {}), timestamp,
+        connection, dashboard_key, compact_sorted_json(plan.target["config"]), plan.timestamp,
+        provenance_json=plan.dashboard_source,
     )
     restored = _persist_dashboard_version_snapshot(
         connection, dashboard_key, dashboard_snapshot(connection, dashboard_key),
-        source="system", actor=actor, summary=f"恢复版本 v{row['版本号']}",
+        source="system", actor=actor, summary=f"恢复版本 v{plan.version}",
     )
-    return {"restoredVersion": int(row["版本号"]), "newVersion": restored.get("version"), "dashboardKey": dashboard_key}
+    if restored["signature"] != plan.target_signature:
+        raise ValueError("恢复后的看板与目标版本不一致")
+    return {"restoredVersion": plan.version, "newVersion": restored.get("version"), "dashboardKey": dashboard_key}
 
 
 def record_relationship_validation(
@@ -1044,6 +1312,14 @@ def run_audited_mutation(
             event_key = str(existing["事件键"])
             stored_intent = tuple(existing[key] for key in _AUDIT_INTENT_COLUMNS)
             expected_intent = _audit_intent_values(audit_spec)
+            version = None
+            # Older dashboard receipts stored a result version in details instead of a dedicated column.
+            if stored_intent != expected_intent and audit_spec.object_type == "dashboard":
+                details = json.loads(existing["详情JSON"])
+                if isinstance(details, dict) and "resultVersion" in details and "resultVersion" not in audit_spec.details:
+                    version = details.pop("resultVersion")
+                    if type(version) is int and version > 0:
+                        stored_intent = (*stored_intent[:-1], compact_sorted_json(details))
             if stored_intent != expected_intent:
                 raise AuditRequestConflict("requestKey 已用于不同的审计意图")
             return AuditedMutationResult(
@@ -1052,6 +1328,7 @@ def run_audited_mutation(
                 event_key=event_key,
                 request_key=audit_spec.request_key,
                 replayed=True,
+                result_version=version,
             )
 
         value = mutation(connection)
@@ -1152,7 +1429,7 @@ def _run_audited_dashboard_version(
         if row is None:
             action = "恢复" if version_column == DASHBOARD_RESTORE_AUDIT_VERSION_COLUMN else "保存"
             raise RuntimeError(f"未找到看板{action}的审计事件")
-        version = row[version_column]
+        version = row[version_column] if row[version_column] is not None else outcome.result_version
         if not outcome.replayed or version is None:
             return outcome
         return replace(outcome, value=replay_receipt(normalized, int(version)))

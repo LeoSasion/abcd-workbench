@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from types import MappingProxyType
@@ -7,6 +8,7 @@ from typing import Any, Mapping
 
 from web_agent.context import (
     current_web_agent_context_receipt,
+    current_web_agent_context_identity,
     current_web_agent_domain_pack,
     current_web_agent_domain_pack_key,
 )
@@ -133,7 +135,34 @@ def _merge_vocabulary_layers(
     return _freeze(merged)
 
 
+_PLAN_SNAPSHOT: ContextVar[tuple | None] = ContextVar("plan_vocabulary_snapshot", default=None)
+
+
+@contextmanager
+def planning_vocabulary_snapshot():
+    """Resolve the immutable vocabulary once. Nested workspace changes never inherit it."""
+    vocabulary = _resolve_vocabulary()
+    signature = _trusted_resource_signature()
+    cached = _SEMANTIC_VOCABULARY_CACHE.get()
+    if not cached or cached[0][0] != signature:
+        raise ValueError("语义资源更新中，请重新分析")
+    token = _PLAN_SNAPSHOT.set((current_web_agent_context_identity(), vocabulary))
+    try:
+        yield
+        if _trusted_resource_signature() != signature:
+            raise ValueError("语义资源已变化，请重新分析")
+    finally:
+        _PLAN_SNAPSHOT.reset(token)
+
+
 def _current_semantic_vocabulary() -> Mapping[str, Any]:
+    pinned = _PLAN_SNAPSHOT.get()
+    if pinned is not None and pinned[0] == current_web_agent_context_identity():
+        return pinned[1]
+    return _resolve_vocabulary()
+
+
+def _resolve_vocabulary() -> Mapping[str, Any]:
     while True:
         resource_signature = _trusted_resource_signature()
         core_digest, payload = _load_core_vocabulary_snapshot(resource_signature)

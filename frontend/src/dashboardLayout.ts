@@ -380,6 +380,7 @@ function normalizeFilter(filter: DashboardFilterRule): Record<string, unknown> {
   const selected = filter.targetMode === 'selected';
   return {
     id: filter.id, field: filter.field, operator: filter.operator, value: filter.value,
+    rollingDays: filter.rollingDays,
     enabled: filter.enabled !== false,
     sourceTableKey: filter.sourceTableKey?.trim() ?? '',
     sourceWidgetId: filter.sourceWidgetId?.trim() ?? '',

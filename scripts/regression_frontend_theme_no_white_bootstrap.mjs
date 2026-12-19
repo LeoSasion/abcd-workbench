@@ -50,7 +50,7 @@ const root = { dataset: {}, style: { setProperty() {} } };
 const reads = [];
 runInNewContext(script[1], {
   document: { documentElement: root, body: null, addEventListener() {} },
-  window: { localStorage: { getItem(key) { reads.push(key); return null; } } },
+  window: { history: { state: null }, localStorage: { getItem(key) { reads.push(key); return null; } } },
 });
 assert(root.dataset.biThemeKey === themeKey && root.dataset.biThemeMode === mode, 'The empty-cache script must apply the default palette.');
 assert(root.style.backgroundColor === tokens.bg && root.style.color === tokens.text, 'The script must apply the default foreground and background.');

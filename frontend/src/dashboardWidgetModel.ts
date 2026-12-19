@@ -7,6 +7,7 @@ import {
   isDateLikeColumn,
   parseFilterValues,
   parseRangeValues,
+  relationSide,
   toNumber,
 } from './dashboardModel';
 import {
@@ -263,27 +264,22 @@ export function getDashboardWidgetTableKeys(payload: DashboardDataPayload, widge
   return tableKey ? [tableKey] : [];
 }
 
-export function getDashboardFilterSourceTableKey(payload: DashboardDataPayload, widget: DashboardWidget, field: string): string {
+export function getDashboardFilterSourceTableKey(payload: DashboardDataPayload, widget: DashboardWidget, field = widget.relationship?.groupFields?.[0]?.field) {
   if (!field) return '';
   const relation = widget.dataMode === 'relationship' ? widget.relationship : undefined;
   if (!relation) return getDashboardWidgetTableKeys(payload, widget)[0] ?? '';
-  const configured = relation.groupFields?.find((item) => item.field === field)
-    ?? (relation.measure?.field === field ? relation.measure : undefined);
-  if (configured) return configured.side === 'left' ? relation.leftTableKey : relation.rightTableKey;
-  const matches = getDashboardWidgetTableKeys(payload, widget)
-    .filter((tableKey) => (payload.tableColumns[tableKey] ?? []).includes(field));
-  return matches.length === 1 ? matches[0] : '';
+  const group = relation.groupFields?.find(item => item.field === field);
+  if (!group || !relationSide(payload, relation, group, true)) return '';
+  return group.side === 'left' ? relation.leftTableKey : relation.rightTableKey;
 }
 
 export function isDashboardFilterApplicableToWidget(payload: DashboardDataPayload, widget: DashboardWidget, filter: DashboardFilterRule): boolean {
   if (widget.type === 'text' || filter.enabled === false || !filter.field || !filter.sourceTableKey) return false;
   if (filter.targetMode === 'selected'
     && !(Array.isArray(filter.targetWidgetIds) && filter.targetWidgetIds.includes(widget.id))) return false;
-  if (!getDashboardWidgetTableKeys(payload, widget).includes(filter.sourceTableKey)) return false;
-  const columns = widget.dataMode === 'relationship'
-    ? payload.tableColumns[filter.sourceTableKey] ?? []
-    : getMetricColumns(payload, filter.sourceTableKey);
-  return columns.includes(filter.field);
+  if (widget.dataMode === 'relationship') return !!widget.relationship && !!relationSide(payload, widget.relationship, filter);
+  return getDashboardWidgetTableKeys(payload, widget).includes(filter.sourceTableKey)
+    && getMetricColumns(payload, filter.sourceTableKey).includes(filter.field);
 }
 
 type FilterContext = [payload: DashboardDataPayload, widget: DashboardWidget, filters: DashboardFilterRule[]];
@@ -293,20 +289,20 @@ export function getDashboardApplicableFilters(...[payload, widget, filters]: Fil
   return filters.filter((filter) => isDashboardFilterApplicableToWidget(payload, widget, filter));
 }
 
-const CONTROL_OPERATORS = new Set<DashboardFilterOperator>(['equals', 'in', 'between']);
+const CONTROL_OPERATORS = new Set<DashboardFilterOperator>(['equals', 'in', 'between', 'empty', 'notEmpty']);
 
 function findControlRule(
   [payload, widget, filters, field]: FieldControlContext,
   activeId?: string,
   visible = false,
 ) {
+  const source = getDashboardFilterSourceTableKey(payload, widget, field);
   const rules = getDashboardApplicableFilters(payload, widget, filters)
-    .filter((filter) => filter.field === field && CONTROL_OPERATORS.has(filter.operator));
+    .filter(filter => filter.sourceTableKey === source && filter.field === field && CONTROL_OPERATORS.has(filter.operator));
   if (activeId) return rules.find((filter) => filter.id === activeId);
   return rules.find((filter) => filter.origin === 'interactive-filter'
       && filter.sourceWidgetId === widget.id && (visible || filter.targetMode !== 'selected'))
-    ?? rules.find((filter) => filter.origin === 'interactive-filter' && filter.targetMode !== 'selected')
-    ?? (visible ? rules[0] : undefined);
+    ?? (visible ? rules.find(filter => filter.origin === 'interactive-filter' && filter.targetMode !== 'selected') ?? rules[0] : undefined);
 }
 
 export function getDashboardFieldControlFilter(...args: FieldControlContext) {
@@ -322,15 +318,33 @@ export function upsertDashboardFieldControlFilter(
   const sourceKey = getDashboardFilterSourceTableKey(payload, widget, field);
   if (!sourceKey) return filters;
   const rule = findControlRule([payload, widget, filters, field], activeId);
-  if (!value.trim()) return rule ? filters.filter((filter) => filter.id !== rule.id) : filters;
+  if (!value.trim() && operator !== 'empty' && operator !== 'notEmpty') return rule ? filters.filter((filter) => filter.id !== rule.id) : filters;
   const next: DashboardFilterRule = {
     ...(rule ?? createFilterRule(field)),
     ...(rule && rule.id === activeId ? {} : {
       sourceWidgetId: widget.id, origin: 'interactive-filter', targetMode: 'compatible', targetWidgetIds: undefined,
     }),
-    operator, value, enabled: true, sourceTableKey: sourceKey,
+    operator, value, enabled: true, sourceTableKey: sourceKey, rollingDays: undefined,
   };
   return rule ? filters.map((filter) => filter.id === rule.id ? next : filter) : [...filters, next];
+}
+
+export function histogramFilters(field: string, start: number, end: number, last: boolean): DashboardFilterRule[] {
+  return [
+    { ...createFilterRule(field), operator: 'gte', value: String(start) },
+    { ...createFilterRule(field), operator: last ? 'lte' : 'lt', value: String(end) },
+  ];
+}
+
+// Replace this chart's point as a unit, preserving independent filters.
+export function replaceChartFilters(
+  filters: DashboardFilterRule[], widget: DashboardWidget, bounds: DashboardFilterRule[], sourceTableKey: string,
+): DashboardFilterRule[] {
+  const retained = filters.filter(rule => !(rule.origin === 'interactive-filter' && rule.sourceWidgetId === widget.id
+    && rule.sourceTableKey === sourceTableKey && rule.targetMode !== 'selected'));
+  return [...retained, ...bounds.map((rule): DashboardFilterRule => ({
+    ...rule, origin: 'interactive-filter', sourceWidgetId: widget.id, targetMode: 'compatible', sourceTableKey,
+  }))];
 }
 
 export function clearDashboardFieldControlFilter(
@@ -384,14 +398,18 @@ export function applyLocalViewRows(
   filters: DashboardFilterRule[],
   search: string,
   sort: TableQueryRequest['sort'] = [],
+  scope: Pick<TableQueryRequest, 'searchTerms' | 'searchColumns'> = {},
 ): Array<Record<string, unknown>> {
   const filtered = applyDashboardFilters(rows, columns, filters);
-  const searched = applySearchToRows(filtered, columns, search);
+  const searched = [...(scope.searchTerms ?? []), search].reduce(
+    (current, word) => applySearchToRows(current, scope.searchColumns ?? columns, word), filtered,
+  );
   return applySortToRows(searched, sort);
 }
 
 export function getSlicerActiveValues(filter: DashboardFilterRule | undefined): string[] {
   if (!filter) return [];
+  if (filter.operator === 'empty') return [''];
   if (filter.operator === 'in') return parseFilterValues(filter.value);
   if (filter.operator === 'equals') return filter.value ? [filter.value] : [];
   return [];
@@ -399,6 +417,8 @@ export function getSlicerActiveValues(filter: DashboardFilterRule | undefined): 
 
 export function formatSlicerSummary(filter: DashboardFilterRule | undefined): string {
   if (!filter) return '未筛选';
+  if (filter.operator === 'empty') return '当前：为空';
+  if (filter.operator === 'notEmpty') return '当前：非空';
   if (filter.operator === 'between') {
     const [start, end] = parseRangeValues(filter.value);
     if (!start && !end) return '未筛选';
@@ -416,19 +436,8 @@ export function getRelationshipApplicableFilters(
   filters: DashboardFilterRule[],
 ): DashboardFilterRule[] {
   if (!relationship) return [];
-  const leftColumns = payload.tableColumns[relationship.leftTableKey] ?? [];
-  const rightColumns = payload.tableColumns[relationship.rightTableKey] ?? [];
   return filters.flatMap((filter) => {
-    if (!filter.enabled || !filter.field) return [];
-    if (filter.sourceTableKey === relationship.leftTableKey && leftColumns.includes(filter.field)) {
-      return [{ ...filter, side: 'left' as const }];
-    }
-    if (filter.sourceTableKey === relationship.rightTableKey && rightColumns.includes(filter.field)) {
-      return [{ ...filter, side: 'right' as const }];
-    }
-    if (!filter.sourceTableKey && (leftColumns.includes(filter.field) || rightColumns.includes(filter.field))) {
-      return [filter];
-    }
-    return [];
+    const side = filter.enabled && filter.field && relationSide(payload, relationship, filter);
+    return side ? [{ ...filter, side }] : [];
   });
 }

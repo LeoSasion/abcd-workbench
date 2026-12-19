@@ -38,6 +38,7 @@ const tableFilterModelPath = path.join(projectRoot, 'frontend/src/tableFilterMod
 const viewModelPath = path.join(projectRoot, 'frontend/src/viewModel.ts');
 const stylePaths = APP_STYLE_FILES.map((relativePath) => path.join(projectRoot, relativePath));
 const appText = fs.readFileSync(appPath, 'utf8');
+const pageActionsText = fs.readFileSync(path.join(projectRoot, 'frontend/src/useDashboardPageActions.ts'), 'utf8');
 const metadataActionsText = fs.readFileSync(metadataActionsPath, 'utf8');
 const dashboardActionRequestPath = path.join(projectRoot, 'frontend/src/useDashboardActionRequest.ts');
 const filterPanelText = fs.readFileSync(filterPanelPath, 'utf8');
@@ -45,6 +46,9 @@ const apiText = fs.readFileSync(apiPath, 'utf8');
 const dashboardApiText = fs.readFileSync(dashboardApiPath, 'utf8');
 const dashboardEditorText = fs.readFileSync(dashboardEditorPath, 'utf8');
 const dashboardDialogsText = fs.readFileSync(dashboardDialogsPath, 'utf8');
+const businessDialogPath = path.join(projectRoot, 'frontend/src/BusinessDashboardTemplateDialog.tsx');
+const businessDialogText = fs.readFileSync(businessDialogPath, 'utf8');
+const businessTemplatePath = path.join(projectRoot, 'frontend/src/businessDashboardTemplates.ts');
 const dashboardInspectorText = fs.readFileSync(dashboardInspectorPath, 'utf8');
 const dashboardControllerText = fs.readFileSync(dashboardControllerPath, 'utf8');
 const agentDashboardExecutorText = fs.readFileSync(agentDashboardExecutorPath, 'utf8');
@@ -74,10 +78,10 @@ function assertStoredDashboardModuleCounts() {
   const app = file.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'App');
   const declarations = app.body.statements.filter(ts.isVariableStatement).filter((statement) =>
     statement.declarationList.declarations.some((declaration) =>
-      ['countedDashboardModules', 'dashboardModuleCounts'].includes(declaration.name.getText(file))));
+      ['countedDashboardModules', 'getDashboardModuleCounts'].includes(declaration.name.getText(file))));
   assert.equal(declarations.length, 2);
   const evaluate = compileTypeScriptFixture(ts,
-    declarations.map((statement) => statement.getText(file)).join('\n') + '\nexport { dashboardModuleCounts };');
+    declarations.map((statement) => statement.getText(file)).join('\n') + '\nexport { getDashboardModuleCounts };');
   const modules = [
     { config: { schemaVersion: 1 } },
     { dashboardKey: null, config: { schemaVersion: 0 } },
@@ -89,7 +93,7 @@ function assertStoredDashboardModuleCounts() {
   ];
   const read = (area, dashboardDeleteDialog, dashboardModules) => [...evaluate({}, {
     area, dashboardDeleteDialog, payload: { config: { dashboardModules } }, useMemo: (create) => create(),
-  }).dashboardModuleCounts];
+  }).getDashboardModuleCounts(Boolean(dashboardDeleteDialog))];
   const expected = [['default', 3], ['', 1], ['__proto__', 1], ['constructor', 2]];
   assert.deepEqual(read('dashboards', null, modules), expected);
   assert.deepEqual(read('workflow', null, modules), []);
@@ -104,8 +108,8 @@ try {
 }
 
 requirePattern(
-  appText,
-  /<AssetPanel[\s\S]*?dashboardModuleCounts=\{dashboardModuleCounts\}[\s\S]*?widgetCount: dashboardDeleteDialog \? dashboardModuleCounts\.get\(dashboardDeleteDialog\.dashboard\.key\)/,
+  appText + pageActionsText,
+  /<AssetPanel[\s\S]*?dashboardModuleCounts=\{dashboardModuleCounts\}[\s\S]*?widgetCount:[\s\S]*?dashboardModuleCounts\.get\(dashboardDeleteDialog\.dashboard\.key\)/,
   'dashboard-module-count-owner-missing',
   'Dashboard assets and delete confirmation should read the same saved module counts.',
 );
@@ -116,12 +120,214 @@ requirePattern(
   'The asset list should use the shared dashboard module counts.',
 );
 
-function loadDashboardRecommendationRuntime() {
+// Delay the metadata response while a new render edits the same board, navigates,
+// or replaces the payload. Only a current successful refresh may invalidate queries.
+async function checkDashboardRefresh() {
+  const ts = createRequire(import.meta.url)(path.join(projectRoot, 'frontend/node_modules/typescript/lib/typescript.js'));
+  const noop = () => {};
+  const target = {};
+  let fetch, loaded = 0, warned = 0, cursor, lease;
+  const slots = [];
+  const deps = {
+    react: { useRef: () => target, useCallback: fn => fn, useState(initial) {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = initial;
+      return [slots[i], next => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }];
+    } },
+    './useMetadataActionChannel': { useMetadataActionChannel: () => ({ cancel: noop }) },
+    './workspaceClient': { getPayloadRequestScope: noop, getWorkspaceRequestScope: () => ({ userWorkspaceKey: 'u', workspaceKey: 'w' }),
+      isCurrentWorkspaceRequestScope: scope => scope.userWorkspaceKey === 'u' && scope.workspaceKey === 'w' },
+    './dashboardApi': { fetchDashboardData: () => new Promise(resolve => { fetch = resolve; }) },
+    '@douyinfe/semi-ui/lib/es/toast': { __esModule: true, default: { warning: () => warned++, success: noop, error: assert.fail } },
+  };
+  function load(source) {
+    const result = {};
+    new Function('require', 'exports', ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+    }).outputText)(id => deps[id] ?? {}, result);
+    return result;
+  }
+  const { useMetadataActions } = load(metadataActionsText);
+  const { dashboardDataRevision, blankCategoryLabel, categoryLabel } = load(fs.readFileSync(path.join(projectRoot, 'frontend/src/dashboardMetricValue.ts'), 'utf8'));
+  const blank = blankCategoryLabel([{ k: null }, { k: '（空值）' }, { k: '（空值 · 2）' }], 'k');
+  assert.equal(categoryLabel(null, blank), '（空值 · 3）');
+  assert.equal(categoryLabel('（空值）', blank), '（空值）');
+  assert.equal(categoryLabel(0, blank), '0');
+  const original = { config: { dashboards: [{ key: 'first' }], navigation: [], tableViews: [] }, summary: { tableCounts: { sales: 2 } } };
+  const render = (next = {}) => {
+    cursor = 0;
+    const [, [busy, revision], , , [, , refresh]] = useMetadataActions({
+      payload: original, area: 'dashboards', activeDashboardKey: 'first', dashboardDirty: false,
+      requestDiscardDashboardChanges: (_, run) => run(), reconcileDashboardRefresh: () => { loaded++; return 'applied'; },
+      setPayload: noop, setDashboardRecommendationTableKey: noop,
+      cancelDashboardActions: noop, cancelSourceViewActions: noop, setBusinessDashboardBusy: noop,
+      setDashboardDialogBusy: noop, setDashboardDeleteBusy: noop, setActiveModuleKey: noop, setActiveViewKey: noop,
+      dashboardDataRequest: { begin: () => (lease = { controller: new AbortController() }), isCurrent: l => l === lease, finish: noop },
+      ...next,
+    });
+    return { refresh, busy, revision };
+  };
+  const changed = [{ dashboardDirty: true }, { activeDashboardKey: 'other' }, { area: 'workflow' }, { payload: { ...original } }];
+  for (const next of changed) {
+    render().refresh();
+    assert.equal(render(next).busy, true);
+    fetch(original);
+    await Promise.resolve();
+    assert.equal(render(next).busy, false);
+    assert.equal(render(next).revision, 0);
+    assert.equal(loaded, 0);
+  }
+  assert.equal(warned, changed.length);
+  render().refresh();
+  const old = fetch;
+  render().refresh();
+  old(original);
+  await Promise.resolve();
+  assert.equal(loaded, 0);
+  assert.equal(render().busy, true);
+  fetch(original);
+  await Promise.resolve();
+  assert.equal(loaded, 1);
+  assert.notEqual(dashboardDataRevision(original), dashboardDataRevision(original, render().revision));
+  const key = (status, formulaText) => dashboardDataRevision({ ...original, config: {
+    importJobs: [{ jobKey: 'new', status: 'success' }, { jobKey: 'earlier', status }],
+    metricDefinitions: [{ metricKey: 'sales', updatedAt: 'same', formulaText }],
+  } });
+  assert.notEqual(key('pending', 'sum'), key('success', 'sum'));
+  assert.notEqual(key('success', 'sum'), key('success', 'avg'));
+  const model = revision => dashboardDataRevision({ ...original, config: { relationships: [{ relationshipRevision: revision }] } });
+  assert.notEqual(model('new'), model('old'), 'changed projections must expire a detail result even with identical counts');
+}
+await checkDashboardRefresh();
+
+// Editing A must survive changes to B. Replaying a lost copy response must use
+// the same identifiers and the server revision of B, not the editor's revision.
+async function checkDashboardPageActions() {
+  const ts = createRequire(import.meta.url)(path.join(projectRoot, 'frontend/node_modules/typescript/lib/typescript.js'));
+  const noop = () => {};
+  const slots = [], writes = [], errors = [], opened = [], metadata = [];
+  let cursor = 0, count = 0, current = true;
+  const scope = { userWorkspaceKey: 'owner', key: 'sandbox' };
+  const a = { key: 'a', name: '原件', templateRevision: 'rev-A' };
+  const b = { key: 'b', name: '其他', templateRevision: 'rev-B', templateWidgetCount: 3 };
+  const data = { workspace: scope, config: { dashboards: [a, b], dashboardModules: [] } };
+  const requestScope = { userWorkspaceKey: scope.userWorkspaceKey, workspaceKey: scope.key };
+  let response = data;
+  const draft = {
+    widgets: [{ id: 'q', type: 'text', title: '新内容', filters: [{ id: 'local' }] }],
+    layout: [{ i: 'q', x: 1, y: 2, w: 3, h: 4 }],
+    filters: [{ id: 'f', sourceWidgetId: 'q', targetWidgetIds: ['q'] }], canvasWidthMode: 'center',
+  };
+  const deps = {
+    './workspaceClient': { getPayloadRequestScope: () => requestScope },
+    react: { useRef: current => ({ current }), useCallback: f => f, useState(initial) {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = initial;
+      return [slots[i], next => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }];
+    } },
+    '@douyinfe/semi-ui/lib/es/toast': { __esModule: true, default: { success: noop, warning: assert.fail, error: e => errors.push(e) } },
+    './operationApi': { createOperationKey: () => 'dashboard-test-' + (++count) },
+    './dashboardModel': { restoreDashboardState: (_data, key) => {
+      assert.equal(key, 'b');
+      return { ...draft, widgets: [{ ...draft.widgets[0], title: '其他内容' }] };
+    } },
+    './dashboardApi': {
+      fetchDashboardData: async () => response,
+      updateDashboard: async (key, body) => { writes.push({ key, ...body }); return data; },
+      saveDashboardModules: async body => {
+        writes.push(body);
+        if (writes.length === 1) throw new Error('丢失回执');
+        return { ...data, config: { ...data.config, dashboards: [a, b, { key: body.dashboardKey }] },
+          savedDashboardKey: body.dashboardKey };
+      },
+    },
+  };
+  function loadModule(source) {
+    const exports = {};
+    new Function('require', 'exports', ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+    }).outputText)(id => deps[id] ?? {}, exports);
+    return exports;
+  }
+  deps['./dashboardCreateModel'] = loadModule(dashboardCreateModelText);
+  const { useDashboardPageActions } = loadModule(pageActionsText);
+  function render() {
+    cursor = 0;
+    return useDashboardPageActions({
+      payload: data, activeDashboardKey: 'a', dashboardDirty: true,
+      currentDraft: { ...draft, dashboardKey: 'a', signature: 'draft' }, getDashboardModuleCounts: () => new Map(),
+      latestDashboard: { current: ['a', 'draft'] }, requireDeleteNameConfirmation: true,
+      dashboardActionRequest: {
+        beginWrite: scope => {
+          assert.deepEqual(scope, requestScope);
+          return { options: { requestScope, signal: new AbortController().signal } };
+        },
+        finish: noop, canPublish: () => current,
+      },
+      setBusinessDashboardBusy: noop, setArea: noop, setEditMode: noop,
+      setPayload: d => metadata.push(d), loadDashboardFromPayload: (_, key) => opened.push(key),
+      requestDiscardDashboardChanges: assert.fail,
+    });
+  }
+  render().duplicateDashboard('b');
+  await render().dashboardForm.onSubmit();
+  assert.deepEqual(errors, ['丢失回执']);
+  await render().dashboardForm.onSubmit();
+  assert.deepEqual(writes[0], writes[1]);
+  assert.equal(count, 1);
+  const copy = writes[0], id = copy.widgets[0].id;
+  assert.deepEqual(copy.copyIntent, { mode: 'saved', sourceKey: 'b', revision: 'rev-B', userWorkspaceKey: 'owner', workspaceKey: 'sandbox' });
+  assert.equal(copy.widgets[0].title, '其他内容');
+  assert.notEqual(id, 'q');
+  assert.notEqual(copy.widgets[0].filters[0].id, 'local');
+  assert.equal(copy.layout[0].i, id);
+  assert.equal(copy.filters[0].sourceWidgetId, id);
+  assert.deepEqual(copy.filters[0].targetWidgetIds, [id]);
+  render().renameDashboard('b');
+  render().dashboardForm.onChange({ name: '改名' });
+  await render().dashboardForm.onSubmit();
+  render().deleteDashboard('b');
+  assert.equal(render().dashboardDelete.widgetCount, 3);
+  render().dashboardDelete.onChange('其他');
+  await render().dashboardDelete.onConfirm();
+  assert.deepEqual(writes.slice(2), [
+    { key: 'b', action: 'update', name: '改名', expectedDashboardRevision: 'rev-B' },
+    { key: 'b', action: 'delete', expectedDashboardRevision: 'rev-B' },
+  ]);
+  assert.equal(metadata.length, 3);
+  assert.deepEqual(opened, []);
+  const recovery = { mode: 'recover', scope: requestScope, name: '草稿副本', copyKey: 'dashboard-local', draft: { key: 'a', title: '原件' } };
+  render().setDashboardDialog(recovery);
+  response = { ...data, workspace: { ...scope, key: 'wrong' } };
+  await render().dashboardForm.onReload();
+  assert.match(errors.at(-1), /工作区/);
+  assert.deepEqual(opened, []);
+  response = data;
+  current = false;
+  await render().dashboardForm.onReload();
+  assert.deepEqual(opened, []);
+  current = true;
+  await render().dashboardForm.onSubmit();
+  assert.equal(writes.at(-1).copyIntent.mode, 'draft');
+  assert.equal(writes.at(-1).widgets[0].title, '新内容');
+  assert.deepEqual(opened, ['dashboard-local']);
+  assert.equal(render().dashboardForm.state, null);
+}
+await checkDashboardPageActions();
+
+function loadDashboardRecommendationRuntime(stubs = {}) {
   const requireFromRegression = createRequire(import.meta.url);
   const typescript = requireFromRegression(path.join(projectRoot, 'frontend/node_modules/typescript/lib/typescript.js'));
   const modulePaths = {
     './chartCapabilities': path.join(projectRoot, 'frontend/src/chartCapabilities.ts'),
+    './BusinessDashboardTemplateDialog': businessDialogPath,
+    './businessDashboardTemplates': businessTemplatePath,
+    './dashboardCreateModel': dashboardCreateModelPath,
+    './dashboardRollingDates': path.join(projectRoot, 'frontend/src/dashboardRollingDates.ts'),
     './dashboardLayout': dashboardLayoutPath,
+    './DashboardWidgetCard': dashboardWidgetCardPath,
+    './DashboardWidgetMiniTable': path.join(projectRoot, 'frontend/src/DashboardWidgetMiniTable.tsx'),
+    './dashboardMetricValue': path.join(projectRoot, 'frontend/src/dashboardMetricValue.ts'),
     './dashboardModel': dashboardModelPath,
     './dashboardRecommendations': dashboardRecommendationsPath,
     './dashboardWidgetModel': dashboardWidgetModelPath,
@@ -133,12 +339,15 @@ function loadDashboardRecommendationRuntime() {
   };
   const moduleCache = new Map();
   function loadModule(request) {
+    if (Object.hasOwn(stubs, request)) return stubs[request];
     if (moduleCache.has(request)) return moduleCache.get(request).exports;
     const sourcePath = modulePaths[request];
     if (!sourcePath) throw new Error(`Unexpected dashboard recommendation dependency: ${request}`);
     const source = fs.readFileSync(sourcePath, 'utf8');
     const output = typescript.transpileModule(source, {
+      fileName: sourcePath,
       compilerOptions: {
+        jsx: typescript.JsxEmit.ReactJSX,
         target: typescript.ScriptTarget.ES2020,
         module: typescript.ModuleKind.CommonJS,
       },
@@ -154,6 +363,7 @@ function loadDashboardRecommendationRuntime() {
   const tableFilterModel = loadModule('./tableFilterModel');
   const viewModel = loadModule('./viewModel');
   return {
+    loadModule,
     ...loadModule('./dashboardRecommendations'),
     ...loadModule('./dashboardWidgetModel'),
     createDashboardStateSignature: dashboardLayout.createDashboardStateSignature,
@@ -201,10 +411,277 @@ try {
 } catch (error) {
   findings.push({ rule: 'dashboard-filter-field-defaults-regressed', detail: String(error) });
 }
+function checkScatterCoordinates() {
+  const jsx = (type, props) => ({ type, props });
+  const result = { mode: 'aggregate', metricNames: ['X', 'Y'], rows: [
+    { channel: 'missing-x', X: '', Y: 2 }, { channel: 'missing-y', X: 1, Y: null },
+    { channel: 'invalid', X: 'NaN', Y: 3 }, { channel: 'zero', X: 0, Y: '0' },
+    { channel: 'valid', X: -1.5, Y: '4.25' },
+  ] };
+  let points;
+  const { loadModule } = loadDashboardRecommendationRuntime({
+    react: { useMemo: f => f(), useCallback: f => f },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    '@douyinfe/semi-ui/lib/es/empty': {}, './OperationFeedback': {}, './DashboardRelationshipWidgetCard': {},
+    './DashboardPivotWidgetCard': {}, './DashboardSlicerControls': {},
+    './DashboardWidgetCardChrome': { getWidgetCardClassName: () => '' },
+    './dashboardWidgetPresentation': { getWidgetCardInteractionProps: () => ({}) },
+    './useNearViewport': { useNearViewport: () => ({ ready: true }) },
+    './useTableQueryResult': { useTableQueryResult: () => ({ status: 'succeeded', result }) },
+    './charting': { buildChartOption: (_, rows) => { points = rows; return {}; } },
+  });
+  const card = loadModule('./DashboardWidgetCard').WidgetCard({
+    widget: { type: 'scatter', tableKey: 'sales', dimension: 'channel', measure: 'price', secondaryMeasure: 'cost' },
+    filters: [], payload: { tableColumns: { sales: ['channel', 'price', 'cost'] }, tableData: { sales: [] },
+      config: { navigation: [{ tableKey: 'sales', type: 'table' }], tableFields: [], calculatedFields: [] } },
+  });
+  card.type(card.props);
+  assert.deepEqual(points.map(({ name, x, y, value }) => [name, x, y, value]),
+    [['zero', 0, 0, 0], ['valid', -1.5, 4.25, 4.25]]);
+}
+checkScatterCoordinates();
+
+// Run the real template model, dialog event handlers and atomic save flow without a browser or network.
+async function checkBusinessTemplateFlow() {
+  const ts = createRequire(import.meta.url)(path.join(projectRoot, 'frontend/node_modules/typescript/lib/typescript.js'));
+  const rows = [
+    { 订单编号: '88', 付款日期: '2026-05-01', 发货时间: '2026-05-02 10:00:00', 月份: '2026-05', sku: 'a', 渠道: '直营', 金额: 0, 净额: 30, 转化率: 0.2 },
+    { 订单编号: '99', 付款日期: '2026-05-02', 发货时间: '2026-05-04 12:00:00', 月份: '2026-05', sku: 'b', 渠道: '代理', 金额: 0, 净额: 20, 转化率: 0.3 },
+  ];
+  const payload = {
+    workspace: { userWorkspaceKey: 'alice', key: 'local', name: '测试沙盒' },
+    tableColumns: { sales: Object.keys(rows[0]), other: ['region', 'value'], text: ['备注'] },
+    tableData: { sales: rows, other: [{ region: 'east', value: 10 }], text: [{ 备注: 'n/a' }] },
+    config: {
+      navigation: ['sales', 'other', 'text'].map((tableKey, index) => ({
+        id: index + 1, moduleKey: 'nav-' + tableKey, tableKey, name: tableKey, type: 'table', formulaRevision: index ? undefined : 'f1',
+      })),
+      dashboards: [{ key: 'active', name: '测试看板', filters: [{ id: 'old' }], templateRevision: 'v1', templateWidgetCount: 3, canvasWidthMode: 'center' }],
+      dashboardModules: [{ dashboardKey: 'active' }],
+      tableFields: [], calculatedFields: [],
+    },
+  };
+  const context = { payload, tableKey: 'sales', dashboardKey: 'active', signature: 'initial', workspaceKey: 'local', userKey: 'alice' };
+  let cursor = 0, applied;
+  const slots = [];
+  const jsx = (type, props) => ({ type, props });
+  const { loadModule } = loadDashboardRecommendationRuntime({
+    react: {
+      useMemo: compute => compute(),
+      useState(initial) {
+        const index = cursor++;
+        if (!(index in slots)) slots[index] = initial;
+        return [slots[index], value => { slots[index] = value; }];
+      },
+    },
+    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
+    './AppDialogFrame': { AppDialogFrame: 'dialog' },
+    './Button': { __esModule: true, default: 'button' },
+    './styles-business-dashboard.css': {},
+  });
+  const { buildTemplatePreview, templateFields } = loadModule('./businessDashboardTemplates');
+  const { BusinessDashboardChoiceDialog } = loadModule('./BusinessDashboardTemplateDialog');
+  const preview = (template, tableKey = 'sales', extra = {}) =>
+    buildTemplatePreview(payload, templateFields(payload, tableKey), { template, tableKey, ...extra });
+  assert.equal(new Set(preview('overview', '').widgets.flatMap(item => item.tableKey ? [item.tableKey] : [])).size, 3);
+  assert.deepEqual(preview('overview', '').sources.map(item => item.tableKey), ['sales', 'other', 'text']);
+  assert.deepEqual(templateFields(payload, 'sales').measures.map(item => item.field), ['金额', '净额']);
+  for (const template of ['trend', 'product', 'channel']) {
+    const board = preview(template);
+    assert.equal(board.widgets.length, 7);
+    assert.equal(board.widgets[0].measure, '金额', 'true zero is an eligible amount');
+    assert.equal(board.filters.length, 0, 'rolling scope must be explicitly chosen');
+    assert.ok(board.widgets.every(item => item.tableKey === 'sales'));
+    const cells = new Set();
+    for (const [index, item] of board.layout.entries()) {
+      assert.equal(item.i, board.widgets[index].id);
+      assert.equal(board.widgets[index].title, board.recommendations[index].title);
+      assert.ok(item.x >= 0 && item.x + item.w <= 12);
+      for (let x = item.x; x < item.x + item.w; x++) for (let y = item.y; y < item.y + item.h; y++) {
+        const cell = x + '/' + y;
+        assert.ok(!cells.has(cell), 'template layout must not overlap');
+        cells.add(cell);
+      }
+    }
+  }
+  assert.deepEqual(preview('product').widgets.slice(4, 6).map(item => [item.dimension, item.rankingMode, item.aggregation]),
+    [['sku', 'ranked', 'sum'], ['sku', 'ranked', 'count']]);
+  assert.deepEqual(preview('channel').widgets.slice(4, 6).map(item => [item.dimension, item.sortBy, item.aggregation]),
+    [['渠道', 'dimension', 'sum'], ['渠道', 'dimension', 'avg']]);
+  const mixedColumns = { ...payload, tableColumns: { ...payload.tableColumns, sales: ['shop_sku_id', '店铺商品名称', '金额'] } };
+  assert.ok(buildTemplatePreview(mixedColumns, templateFields(mixedColumns, 'sales'),
+    { template: 'channel', tableKey: 'sales' }).missing.some(gap => gap.includes('渠道字段')));
+  const manual = preview('channel', 'other', { measure: 'value', dimension: 'region' });
+  assert.equal(manual.widgets[4].measure, 'value');
+  assert.equal(manual.widgets[4].dimension, 'region');
+  const withDates = {
+    ...payload,
+    tableColumns: { ...payload.tableColumns, sales: [...payload.tableColumns.sales, '空白日期', 'update_time', '自定义列'] },
+    tableData: { ...payload.tableData, sales: rows.map(row => ({ ...row, 空白日期: '', update_time: '2026-02-30', 自定义列: '2026-05-01' })) },
+    config: { ...payload.config, calculatedFields: [
+      { tableKey: 'sales', name: '发货日', valueType: 'date', enabled: true },
+      { tableKey: 'sales', name: '停用日期', valueType: 'date', enabled: false },
+    ] },
+    fieldProfiles: { sales: [{ field: '发货日', samples: ['2026-01-02', '2026-01-04'] }] },
+  };
+  const dateFields = templateFields(withDates, 'sales');
+  assert.deepEqual(dateFields.rollingDates, ['付款日期', '发货时间', '发货日']);
+  const calculated = buildTemplatePreview(withDates, dateFields, { template: 'trend', tableKey: 'sales', dimension: '发货日', rollingDays: 30 });
+  assert.equal(calculated.filters[0].field, '发货日');
+  assert.equal(calculated.sources[0].formulaRevision, 'f1');
+  assert.ok(!calculated.sources[0].columns.includes('发货日'), 'only raw source columns belong in the schema check');
+  for (const invalid of [preview('trend', 'text'), preview('overview', 'deleted'), preview('product', 'other'),
+    preview('product', 'sales', { measure: '转化率' }), preview('channel', 'sales', { measure: '订单编号' }),
+    preview('trend', 'sales', { dimension: '月份', rollingDays: 1 }), preview('trend', 'sales', { dimension: 'gone' })]) {
+    assert.ok(invalid.missing.length);
+    assert.equal(invalid.widgets.length, 0);
+    assert.equal(invalid.filters.length, 0);
+  }
+
+  function render(extra = {}) {
+    cursor = 0;
+    const wrapper = BusinessDashboardChoiceDialog({ open: true, context, onChoose: (mode, draft) => { applied = { mode, draft }; }, ...extra });
+    const frame = wrapper.type(wrapper.props);
+    if (!frame) return null;
+    const nodes = [];
+    function collect(value) {
+      if (Array.isArray(value)) return value.map(collect).join('');
+      if (!value?.props) return String(value ?? '');
+      const label = collect(value.props.children);
+      nodes.push({ ...value.props, type: value.type, label });
+      return label;
+    }
+    const body = collect(frame.props.children);
+    collect(frame.props.actions);
+    const controls = nodes.filter(node => node.type === 'select');
+    const button = label => nodes.find(node => node.type === 'button' && node.label.startsWith(label));
+    return { body, controls, button };
+  }
+  const select = (index, value) => render().controls[index].onChange({ target: { value } });
+  const oldContext = { ...context, payload: { ...payload, config: { ...payload.config, dashboards: [{ key: 'active' }] } } };
+  assert.ok(render({ context: oldContext }).button('覆盖当前看板').disabled);
+  assert.equal(render({ context: oldContext }).button('新建看板').disabled, false);
+  render().button('销售趋势').onClick();
+  assert.equal(render().controls[3].value, 'day', 'a single sample month should not collapse daily activity to one point');
+  assert.equal(render().controls[4].value, '');
+  select(4, '7');
+  assert.match(render().body, /付款日期.*近 7 天.*上海/);
+  select(2, '发货时间');
+  assert.equal(render().controls[4].value, '', 'changing dates clears rolling scope');
+  select(4, '30');
+  select(0, 'other');
+  assert.ok(render().button('新建看板').disabled);
+  select(0, 'sales');
+  assert.equal(render().controls[4].value, '', 'switching back to a table cannot reuse its previous scope');
+  select(2, '月份');
+  assert.equal(render().controls.length, 4, 'monthly fields cannot enable a daily filter');
+  select(2, '付款日期');
+  select(1, '净额');
+  select(3, 'day');
+  select(4, '7');
+  assert.ok(render({ stale: true }).button('新建看板').disabled);
+  render().button('覆盖当前看板').onClick();
+  assert.equal(applied, undefined);
+  assert.match(render().body, /测试沙盒.*local.*测试看板.*active.*全部 3 个组件（含停用）及布局.*1 条原有全局筛选.*写入 7 个组件和 1 条全局筛选/);
+  const fallback = { ...payload.config.dashboards[0], templateWidgetCount: undefined };
+  const unknownCount = { ...context, payload: { ...payload, config: { ...payload.config, dashboards: [fallback] } } };
+  assert.match(render({ context: unknownCount }).body, /全部组件（含停用，当前显示 1 个）/);
+  render().button('返回调整').onClick();
+  assert.equal(render({ open: false }), null);
+  assert.equal(render().controls[4].value, 7);
+  render().button('新建看板').onClick();
+  assert.equal(applied.mode, 'create');
+  const draft = applied.draft;
+  assert.equal(draft.widgets[4].timeGrain, 'day');
+  assert.equal(draft.widgets[4].measure, '净额');
+  assert.deepEqual(draft.filters.map(item => [item.sourceTableKey, item.field, item.rollingDays]), [['sales', '付款日期', 7]]);
+  render().button('覆盖当前看板').onClick();
+  render().button('确认覆盖').onClick();
+  assert.equal(applied.mode, 'overwrite');
+
+  const noop = () => {};
+  const actions = appText.slice(appText.indexOf('  function createBusinessDashboard('), appText.indexOf('  if (loading) {'));
+  const compiled = ts.transpileModule(actions, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  const created = { ...payload, savedDashboardKey: 'new',
+    config: { ...payload.config, dashboards: [...payload.config.dashboards, { key: 'new', name: draft.name }] } };
+  function harness(overrides = {}) {
+    const writes = [], errors = [], loaded = [];
+    let discard;
+    const env = {
+      payload, templateTarget: { current: payload }, latestDashboard: { current: ['active', 'initial'] },
+      businessDashboardDraft: context, businessDashboardBusy: false, activeDashboardKey: 'active', activeDashboard: payload.config.dashboards[0],
+      getActiveUserWorkspaceKey: () => 'alice', getActiveWorkspaceKey: () => 'local',
+      setBusinessDashboardDraft: noop, setBusinessDashboardBusy: noop, dashboardDirty: false,
+      setDashboardDiscardDialog: state => { discard = state; },
+      payloadScope: { userWorkspaceKey: 'alice', workspaceKey: 'local' },
+      getPayloadRequestScope: source => ({ userWorkspaceKey: source.workspace.userWorkspaceKey, workspaceKey: source.workspace.key }),
+      beginDashboardWrite: (requestScope, kind) => {
+        assert.equal(kind, 'business');
+        assert.deepEqual(requestScope, { userWorkspaceKey: 'alice', workspaceKey: 'local' });
+        return { options: { requestScope, signal: new AbortController().signal } };
+      },
+      canPublishDashboardAction: () => true,
+      isCurrentDashboardActionRequest: () => true, finishDashboardActionRequest: noop,
+      createOperationKey: kind => { assert.equal(kind, 'dashboard'); return 'new'; },
+      saveDashboardModules: async input => { writes.push(input); return { ...created, savedDashboardKey: input.dashboardKey }; },
+      loadDashboardFromPayload: (_, key) => loaded.push(key),
+      Toast: { success: noop, warning: noop, error: message => errors.push(message) }, ...overrides,
+    };
+    const run = new Function(...Object.keys(env), compiled + '\nreturn runBusinessDashboardAction;')(...Object.values(env));
+    return { run, writes, errors, loaded, env, get discard() { return discard; } };
+  }
+  for (const mode of ['create', 'overwrite']) {
+    const app = harness();
+    await app.run(mode, draft);
+    assert.deepEqual(app.errors, []);
+    assert.equal(app.writes.length, 1);
+    const [saved] = app.writes;
+    assert.equal(saved.dashboardKey, mode === 'create' ? 'new' : 'active');
+    assert.equal(saved.dashboardName, mode === 'create' ? draft.name : '测试看板');
+    assert.equal(saved.canvasWidthMode, mode === 'create' ? 'stretch' : 'center');
+    assert.equal(saved.widgets, draft.widgets);
+    assert.deepEqual(saved.filters, draft.filters);
+    assert.deepEqual(saved.templateIntent, {
+      mode, userWorkspaceKey: 'alice', workspaceKey: 'local', revision: mode === 'create' ? '' : 'v1',
+      sources: [{ id: 1, moduleKey: 'nav-sales', tableKey: 'sales', name: 'sales', formulaRevision: 'f1', columns: payload.tableColumns.sales }],
+    });
+    assert.deepEqual(app.loaded, [saved.dashboardKey]);
+    for (const override of [{ templateTarget: { current: null } }, { templateTarget: { current: { ...payload } } },
+      { latestDashboard: { current: ['other', 'initial'] } }, { latestDashboard: { current: ['active', 'changed'] } },
+      { getActiveUserWorkspaceKey: () => 'bob' }, { getActiveWorkspaceKey: () => 'other' }]) {
+      const blocked = harness(override);
+      await blocked.run(mode, draft);
+      assert.equal(blocked.writes.length, 0);
+    }
+  }
+  const old = harness({ businessDashboardDraft: oldContext, templateTarget: { current: oldContext.payload } });
+  await old.run('overwrite', draft);
+  assert.equal(old.writes.length, 0, 'missing server revision must block overwrite');
+  for (const response of [{ ...created, savedDashboardKey: 'wrong' }, { ...created, config: payload.config }]) {
+    const mismatch = harness({ saveDashboardModules: async () => response });
+    await mismatch.run('create', draft);
+    assert.equal(mismatch.loaded.length, 0, 'a mismatched response must not load a fallback dashboard');
+    assert.match(mismatch.errors[0], /回执/);
+  }
+  const dirty = harness({ dashboardDirty: true });
+  await dirty.run('overwrite', draft);
+  assert.equal(dirty.writes.length, 0);
+  dirty.env.latestDashboard.current[1] = 'newer';
+  assert.equal(dirty.discard.canDiscard(), false);
+  dirty.discard.onDiscard();
+  assert.equal(dirty.writes.length, 0);
+  const moved = harness();
+  const pending = moved.run('create', draft);
+  moved.env.templateTarget.current = null;
+  await pending;
+  assert.equal(moved.writes.length, 1);
+  assert.equal(moved.loaded.length, 0);
+}
+await checkBusinessTemplateFlow();
 
 requirePattern(
   dashboardModelText,
-  /aggregation === 'count-distinct'[\s\S]*?new Set[\s\S]*?configuredAggregation !== 'count-distinct'/,
+  /aggregation === 'count-distinct'[\s\S]*?new Set[\s\S]*?const measure = asString\(config\.measure\) \|\|/,
   'dashboard-count-distinct-model-incomplete',
   'Dashboard restore and sample aggregation must preserve identifier fields and calculate distinct counts.',
 );
@@ -222,13 +699,13 @@ requirePattern(
 );
 
 requirePattern(
-  appText,
-  /import \{ buildBusinessDashboardDraft, cloneDashboardStateForCopy, type DashboardCreatePreset \} from '\.\/dashboardCreateModel';/,
+  `${appText}\n${pageActionsText}`,
+  /import type \{ DashboardCreatePreset \} from '\.\/dashboardCreateModel';[\s\S]*?import type \{ BusinessDashboardContext, BusinessDashboardPreview \} from '\.\/businessDashboardTemplates';[\s\S]*?useDashboardPageActions\(\{[\s\S]*?import \{ cloneDashboardStateForCopy \} from '\.\/dashboardCreateModel';/,
   'dashboard-create-model-import-missing',
-  'App should delegate pure dashboard draft and copy construction to dashboardCreateModel.',
+  'App should keep template construction in the lazy dialog and delegate copy construction to dashboardCreateModel.',
 );
 forbidPattern(
-  appText,
+  `${appText}\n${pageActionsText}`,
   /function (?:cloneDashboardStateForCopy|buildBusinessDashboardDraft)\(/,
   'dashboard-create-model-reinlined',
   'Pure dashboard construction must not return to App.',
@@ -364,6 +841,7 @@ try {
   assert.deepEqual(getDashboardWidgetTableKeys(filterPayload, relationshipWidget), ['orders', 'funds']);
   assert.deepEqual(getDashboardWidgetTableKeys(filterPayload, { ...orderWidget, type: 'text' }), []);
   const widgets = [orderWidget, fundsWidget, relationshipWidget];
+  assert.deepEqual(getDashboardWidgetTableKeys(filterPayload, relationshipWidget), ['orders', 'funds']);
   const orderMatches = applicableFilters(filterPayload, orderWidget, [sourceBoundFilter]);
   const fundsMatches = applicableFilters(filterPayload, fundsWidget, [sourceBoundFilter]);
   const relationshipMatches = applicableFilters(filterPayload, relationshipWidget, [sourceBoundFilter]);
@@ -463,6 +941,7 @@ try {
     clearDashboardFieldControlFilter: clearFieldControlFilter,
     getDashboardFieldControlFilter: getFieldControlFilter,
     upsertDashboardFieldControlFilter: upsertFieldControlFilter,
+    histogramFilters, replaceChartFilters,
   } = loadDashboardRecommendationRuntime();
   const slicerPayload = {
     tableColumns: { orders: ['区域'], funds: ['区域'] },
@@ -490,8 +969,38 @@ try {
     targetMode: 'compatible',
     targetWidgetIds: undefined,
   };
+  const middle = histogramFilters('区域', -1, 0, false);
+  assert.deepEqual(middle.map(r => [r.operator, r.value]), [['gte', '-1'], ['lt', '0']]);
+  const last = histogramFilters('区域', 0, 0.2, true);
+  assert.deepEqual(last.map(r => [r.operator, r.value]), [['gte', '0'], ['lte', '0.2']]);
+  const firstBin = replaceChartFilters([selectedForB, otherSource], slicerA, middle, 'orders');
+  const replaced = replaceChartFilters(firstBin, slicerA, last, 'orders');
+  assert.deepEqual(replaced.slice(0, 2), [selectedForB, otherSource]);
+  assert.deepEqual(replaced.slice(2).map(r => r.id), last.map(r => r.id));
+  assert.ok(replaced.slice(2).every(r => r.sourceTableKey === 'orders' && r.sourceWidgetId === slicerA.id));
+  const emptyFilter = upsertFieldControlFilter(slicerPayload, slicerA, [], '区域', 'empty', '');
+  assert.equal(emptyFilter[0].operator, 'empty');
+  assert.equal(emptyFilter[0].sourceTableKey, 'orders');
+  const { formatSlicerSummary } = loadDashboardRecommendationRuntime();
+  assert.equal(formatSlicerSummary(emptyFilter[0]), '当前：为空');
+  assert.equal(formatSlicerSummary({ ...emptyFilter[0], operator: 'notEmpty' }), '当前：非空');
+  assert.deepEqual(clearFieldControlFilter(slicerPayload, slicerA, emptyFilter, '区域'), []);
   const activeForA = getFieldControlFilter(slicerPayload, slicerA, [selectedForB, otherSource], '区域');
   const activeForB = getFieldControlFilter(slicerPayload, slicerB, [selectedForB, otherSource], '区域');
+  const emptied = upsertFieldControlFilter(slicerPayload, slicerB, [selectedForB], '区域', 'empty', '', activeForB.id);
+  const activeEmpty = getFieldControlFilter(slicerPayload, slicerB, emptied, '区域');
+  assert.equal(activeEmpty?.id, selectedForB.id);
+  assert.deepEqual(upsertFieldControlFilter(slicerPayload, slicerB, emptied, '区域', 'equals', '华北', activeEmpty.id),
+    [{ ...selectedForB, rollingDays: undefined }]);
+  const dates = { ...slicerPayload, tableColumns: { orders: ['日期'] } };
+  const line = { ...slicerB, id: 'trend', type: 'line', dimension: '日期', timeGrain: 'month' };
+  const restricted = upsertFieldControlFilter(dates, { ...slicerA, dimension: '日期' }, [], '日期',
+    'between', '["2026-05-15","2026-05-31"]');
+  const linked = replaceChartFilters(restricted, line, [{ ...restricted[0], id: 'may', value: '["2026-05-01","2026-05-31"]' }], 'orders');
+  assert.deepEqual(linked.slice(0, 1), restricted, 'a chart click must not widen another widget’s date range');
+  assert.equal(linked.length, 2);
+  assert.equal(linked[1].sourceWidgetId, line.id);
+  assert.deepEqual(clearFieldControlFilter(dates, line, linked, '日期'), restricted);
   const afterA = upsertFieldControlFilter(
     slicerPayload,
     slicerA,
@@ -577,6 +1086,15 @@ try {
     valueType: 'date',
     enabled: true,
   }];
+  const namedFields = [{ name: 'time_count', valueType: 'number' }, { name: '日期备注', valueType: 'text' }];
+  if (namedFields.some(({ name }) => isDateField(name, namedFields))
+    || getDefaultOperator('日期备注', [], [], namedFields) !== 'contains'
+    || getDefaultOperator('time_count', [], [], namedFields) !== 'between') {
+    findings.push({
+      rule: 'dashboard-calculated-filter-value-type-regressed',
+      detail: 'Declared calculated-field types must take precedence over date-like names.',
+    });
+  }
   if (!isDateField('账期', calculatedDateConfigs)
     || getDefaultOperator('账期', [], ['账期'], calculatedDateConfigs) !== 'between') {
     findings.push({
@@ -920,7 +1438,7 @@ forbidPattern(
 );
 requirePattern(
   dashboardWidgetDisplayText,
-  /label: '日期\/数值范围'[\s\S]*?disabled=\{option\.value === 'range' && !slicerRangeSupported\}[\s\S]*?高基数标识/,
+  /label: '日期\/数值范围'[\s\S]*?disabled=\{option\.value === 'range' && !slicerRangeSupported\}[\s\S]*?isIdentifierColumn\(selectedWidget\.dimension\)[\s\S]*?可能是编号，取值很多/,
   'dashboard-slicer-field-safety-missing',
   'Interactive filters should restrict range mode to numeric/date fields and warn for high-cardinality identifiers.',
 );
@@ -1022,7 +1540,7 @@ forbidPattern(
 );
 requirePattern(
   filterPanelText,
-  /widgets = \[\][\s\S]*?getDashboardWidgetTableKeys\(payload, widget\)[\s\S]*?sourceTableKey[\s\S]*?targetMode[\s\S]*?筛选中心管理当前看板/,
+  /widgets = \[\][\s\S]*?widgets\.flatMap[\s\S]*?getDashboardWidgetTableKeys\(payload, widget\)[\s\S]*?sourceTableKey[\s\S]*?targetMode[\s\S]*?筛选中心管理当前看板/,
   'dashboard-multi-source-filter-scope-missing',
   'Advanced dashboard filters should derive their field scope from the data sources used by current widgets.',
 );
@@ -1039,7 +1557,7 @@ requirePattern(
   'Quick date replacement must preserve selected-scope rules for the same source and field.',
 );
 forbidPattern(
-  `${appText}\n${dashboardApiText}\n${dashboardCreateModelText}\n${dashboardDialogsText}\n${dashboardEditorText}\n${dashboardInspectorText}\n${agentDashboardExecutorText}`,
+  `${appText}\n${pageActionsText}\n${dashboardApiText}\n${dashboardCreateModelText}\n${dashboardDialogsText}\n${businessDialogText}\n${dashboardEditorText}\n${dashboardInspectorText}\n${agentDashboardExecutorText}`,
   /defaultTableKey|默认数据源|资金优先|set-dashboard-source/,
   'dashboard-default-source-model-returned',
   'Dashboard runtime, dialogs, recommendations, and agent actions must not depend on a dashboard-level default source.',
@@ -1064,7 +1582,7 @@ requirePattern(
 );
 requirePattern(
   dashboardInspectorText,
-  /disabled=\{!tableModules\.some\(\(\{ tableKey \}\) => getRecommendationColumns\(payload, tableKey\)\?\.length\)\}[\s\S]*?onClick=\{onCreateBusinessDashboard\}/,
+  /disabled=\{!tableModules\.some\(\(\{ tableKey \}\) => getRecommendationColumns\(payload, tableKey\)\?\.length\)\}[\s\S]*?onClick=\{\(\) => onCreateBusinessDashboard\(effectiveRecommendationTableKey\)\}/,
   'dashboard-business-template-eligibility-missing',
   'Dashboard Add should check source eligibility and defer template generation to the create action.',
 );
@@ -1087,7 +1605,7 @@ requirePattern(
   'Recommendation cards should show source-backed dimension, measure, aggregation, and confidence evidence.',
 );
 requirePattern(
-  `${dashboardEditorText}\n${dashboardDialogsText}`,
+  `${dashboardEditorText}\n${businessDialogText}`,
   /getAggregationLabel\(recommendation\.evidence\.aggregation\)[\s\S]*?'不聚合'[\s\S]*?getAggregationLabel\(evidence\.aggregation\)[\s\S]*?'不聚合'/,
   'dashboard-recommendation-aggregation-labels-diverged',
   'Empty-canvas and frozen-preview recommendation evidence should distinguish averages, counts, and non-aggregating text components.',
@@ -1179,7 +1697,7 @@ requirePattern(
 );
 requirePattern(
   dashboardVersionHistoryText,
-  /useLayoutEffect\(\(\) => channel\.cancel, \[channel\.cancel\]\)[\s\S]*?channel\.run\(\s*requestScope, \(options\) => fetchDashboardVersions\(dashboardKey, options\)[\s\S]*?channel\.run\(\s*requestScope, \(options\) => restoreDashboardVersion\(dashboardKey, version\.id, options\)/,
+  /useLayoutEffect\(\(\) => channel\.cancel, \[channel\.cancel\]\)[\s\S]*?channel\.run\(\s*requestScope, \(options\) => fetchDashboardVersions\(dashboardKey, options\)[\s\S]*?channel\.run\(\s*requestScope, \(options\) => previewDashboardRestore\(dashboardKey, version\.id, options\)[\s\S]*?channel\.run\(\s*requestScope, \(options\) => restoreDashboardVersion\(dashboardKey, plan\.versionId, plan\.currentSignature, options\)/,
   'dashboard-version-requests-not-scoped',
   'Version reads and writes should share the displayed scope and retire requests when the panel unmounts.',
 );
@@ -1187,8 +1705,8 @@ requirePattern(
   const ts = createRequire(path.join(projectRoot, 'frontend/package.json'))('typescript');
   const apiSource = ts.createSourceFile(dashboardApiPath, dashboardApiText, ts.ScriptTarget.ES2020, true);
   const methods = apiSource.statements.filter((statement) => ts.isFunctionDeclaration(statement)
-    && ['fetchDashboardVersions', 'restoreDashboardVersion'].includes(statement.name?.text));
-  assert.equal(methods.length, 2);
+    && ['fetchDashboardVersions', 'previewDashboardRestore', 'restoreDashboardVersion'].includes(statement.name?.text));
+  assert.equal(methods.length, 3);
   const evaluate = compileTypeScriptFixture(ts, methods.map((method) => method.getText(apiSource)).join('\n'));
   const { signal } = new AbortController();
   const requestScope = { userWorkspaceKey: 'user-a', workspaceKey: 'sandbox-b' };
@@ -1206,10 +1724,13 @@ requirePattern(
     },
   });
   await api.fetchDashboardVersions('scope test', options);
-  await api.restoreDashboardVersion('scope test', 7, options);
+  const expectedCurrentSignature = 'a'.repeat(64);
+  await api.previewDashboardRestore('scope test', 7, options);
+  await api.restoreDashboardVersion('scope test', 7, expectedCurrentSignature, options);
   assert.deepEqual(calls, [
     ['/api/dashboard-versions?dashboardKey=scope%20test', signal, requestScope],
-    ['/api/dashboard-versions/restore', { dashboardKey: 'scope test', versionId: 7 }, options],
+    ['/api/dashboard-versions?dashboardKey=scope%20test&previewVersionId=7', signal, requestScope],
+    ['/api/dashboard-versions/restore', { dashboardKey: 'scope test', versionId: 7, expectedCurrentSignature }, options],
   ]);
 }
 requirePattern(
@@ -1232,7 +1753,7 @@ requirePattern(
 );
 requirePattern(
   dashboardControllerText,
-  /exportWidget[\s\S]*?getDashboardWidgetSourceSummary\(payload, exportWidget\)[\s\S]*?exportSummary\.exportTableKey[\s\S]*?getWidgetView\(payload, exportWidget\)[\s\S]*?tableKey: exportTableKey/,
+  /exportWidget[\s\S]*?dashboardExportSource\(payload, exportWidget\)[\s\S]*?exportSummary\.exportTableKey[\s\S]*?getWidgetView\(payload, exportWidget\)[\s\S]*?tableKey: exportTableKey/,
   'dashboard-selected-widget-export-scope-missing',
   'Dashboard export must use the explicitly selected exportable widget, including its saved-view context, instead of an implicit first widget or dashboard source.',
 );
@@ -1252,10 +1773,10 @@ requirePattern(
 );
 
 for (const functionName of ['saveDashboardModules', 'createDashboard', 'updateDashboard']) {
-  const functionText = dashboardApiText.split(`export async function ${functionName}(`)[1]?.split('\nexport ')[0] ?? '';
+  const functionText = dashboardApiText.split(`export function ${functionName}(`)[1]?.split('\nexport ')[0] ?? '';
   requirePattern(
     functionText,
-    /options:\s*[^=\n]+ = \{\}[\s\S]*?postJson\([\s\S]*?, options\b/,
+    /options:\s*[^=\n]+ = \{\}[\s\S]*?postJson\([\s\S]*?, (?:\{\s*\.\.\.)?options\b/,
     `${functionName}-api-missing-write-options`,
     `${functionName} should pass its AbortSignal and workspace scope through postJson().`,
   );
@@ -1263,13 +1784,13 @@ for (const functionName of ['saveDashboardModules', 'createDashboard', 'updateDa
 
 requirePattern(
   appText,
-  /const dashboardDataRequest = useLatestRequest\(\)[\s\S]*?cancel: cancelDashboardActions,[\s\S]*?isCurrent: isCurrentDashboardActionRequest,[\s\S]*?finish: finishDashboardActionRequest,[\s\S]*?= useDashboardActionRequest\(\(\) => getPayloadRequestScope\(viewNavigationPayloadRef\.current\)\)[\s\S]*?\] = useMetadataActions\(\{[\s\S]*?dashboardDataRequest,\s*cancelDashboardActions,/,
+  /const dashboardDataRequest = useLatestRequest\(\)[\s\S]*?const dashboardActionRequest = useDashboardActionRequest\(\(\) => getPayloadRequestScope\(viewNavigationPayloadRef\.current\)\)[\s\S]*?cancel: cancelDashboardActions,[\s\S]*?isCurrent: isCurrentDashboardActionRequest,[\s\S]*?finish: finishDashboardActionRequest,[\s\S]*?= dashboardActionRequest;[\s\S]*?\] = useMetadataActions\(\{[\s\S]*?dashboardDataRequest,\s*cancelDashboardActions,/,
   'dashboard-action-request-owner-missing',
   'App should keep data and action leases separate and pass the action owner cancellation to metadata refresh.',
 );
 requirePattern(
-  appText,
-  /const dashboardDialogBusy = busyAction === 'form';\s*const businessDashboardBusy = busyAction === 'business';\s*const dashboardDeleteBusy = busyAction === 'delete';/,
+  appText + pageActionsText,
+  /const businessDashboardBusy = busyAction === 'business';[\s\S]*?busyAction \} = dashboardActionRequest;[\s\S]*?const dashboardDialogBusy = busyAction === 'form';\s*const dashboardDeleteBusy = busyAction === 'delete';/,
   'dashboard-action-busy-consumers-disconnected',
   'Dashboard dialogs should derive their busy flags from the active action.',
 );
@@ -1302,7 +1823,23 @@ function createDashboardHookRuntime() {
       if (key === 'biActiveWorkspaceKey') return scope.workspaceKey;
       return null;
     } };
-    return loadModule(fs.readFileSync(path.join(projectRoot, 'frontend/src/workspaceClient.ts'), 'utf8'), {}, { window: { localStorage, sessionStorage } });
+    // Switching pages instantiates a new client. A storage update alone cannot retarget an open document.
+    const source = fs.readFileSync(path.join(projectRoot, 'frontend/src/workspaceClient.ts'), 'utf8');
+    const evaluate = compileTypeScriptFixture(ts, source);
+    const history = { state: {}, replaceState(state) { this.state = state; } };
+    const open = () => evaluate({}, { window: { localStorage, sessionStorage, history } });
+    const client = open();
+    const current = () => {
+      const scope = readScope();
+      history.state = { biScope: [scope.userWorkspaceKey, scope.workspaceKey] };
+      return open();
+    };
+    return { ...client,
+      getWorkspaceRequestScope: (input) => current().getWorkspaceRequestScope(input),
+      getActiveUserWorkspaceKey: () => current().getActiveUserWorkspaceKey(),
+      getActiveWorkspaceKey: () => current().getActiveWorkspaceKey(),
+      isCurrentWorkspaceRequestScope: scope => current().isCurrentWorkspaceRequestScope(scope),
+    };
   }
   function loadMetadataActionChannel(latestRequest, toast, workspaceClient) {
     return loadModule(
@@ -1448,8 +1985,9 @@ async function assertScopedMetadataWrites() {
   const toast = { success: (message) => feedback.push(message), error: (message) => feedback.push(message), warning: (message) => feedback.push(message) };
   const channel = loadMetadataActionChannel(latestRequest, toast, workspaceClient);
   const sourceApi = load('sourceApi', { './apiClient': apiClient });
-  const metadataImpact = load('metadataImpact');
+  const metadataImpact = load('metadataImpact', { './dashboardModel': loadDashboardRecommendationRuntime().loadModule('./dashboardModel') });
   const moduleDependencies = {
+    './apiErrors': apiErrors, './apiClient': apiClient,
     './workspaceNavigation': load('workspaceNavigation'),
     react, '@douyinfe/semi-ui/lib/es/toast': { __esModule: true, default: toast },
     './useMetadataActionChannel': channel, './workspaceClient': workspaceClient, './metadataImpact': metadataImpact,
@@ -1464,7 +2002,7 @@ async function assertScopedMetadataWrites() {
     ])),
     './dashboardApi': {},
   });
-  const module = { moduleKey: 'module-a', tableKey: 'table-a', name: 'source', type: 'table' };
+  const module = { moduleKey: 'module-a', tableKey: 'table-a', name: 'source', type: 'table', sourceRevision: 'synthetic-source-revision' };
   const view = { viewKey: 'view-a', tableKey: 'table-a', moduleKey: module.moduleKey, name: 'view', tagName: '', config: {} };
   const relation = { relationKey: 'relation-a', name: 'relationship', enabled: true,
     leftTableKey: 'table-a', rightTableKey: 'table-b', fieldMappings: [{ leftField: 'id=a', rightField: 'id-b' }], joinType: 'lookup' };
@@ -1508,12 +2046,12 @@ async function assertScopedMetadataWrites() {
   };
   const writeCases = [
     ['saveViewConfig', null, (actions) => actions.saveView(view, {}), '/api/table-views/view-a'],
-    ['createView', (actions) => actions.createView(), (actions) => actions.submitView(), '/api/table-views'],
+    ['createView', (actions) => actions.createView(), (actions) => actions.submitView(), '/api/table-views', true],
     ['renameView', (actions) => rename(actions, 'renameView', 'setViewDialog', view), (actions) => actions.submitView(), '/api/table-views/view-a'],
     ['deleteView', (actions) => actions.deleteView(view), (actions) => actions.confirmDeleteView(), '/api/table-views/view-a'],
     ['renameSource', (actions) => rename(actions, 'renameSource', 'setSourceRenameDialog', module), (actions) => actions.submitSourceRename(), '/api/navigation/module-a'],
     ['deleteSource', (actions) => actions.deleteSource(module), (actions) => actions.confirmDeleteSource(), '/api/navigation/module-a', true],
-    ['saveRelationship', null, (actions) => actions.saveRelationship(relation), '/api/relationships'],
+    ['saveRelationship', null, (actions) => actions.saveRelationship(relation), '/api/relationships', true],
     ['deleteRelationship', (actions) => actions.deleteRelationship(relation), (actions) => actions.confirmDeleteRelationship(), '/api/relationships/relation-a'],
     ['deleteImportJob', (actions) => actions.deleteImportJob(job), (actions) => actions.confirmDeleteImportJob(), '/api/import-jobs/job-a'],
     ['saveConnector', null, (actions) => actions.saveConnector(connector), '/api/connectors'],
@@ -1597,7 +2135,10 @@ async function assertScopedMetadataWrites() {
     const deleting = render().confirmDeleteRelationship();
     const request = pending.shift();
     assert.equal(request.url, '/api/relationships/relation-a');
-    assert.deepEqual(JSON.parse(request.init.body), { action: 'delete', force: true });
+    assert.deepEqual(JSON.parse(request.init.body), {
+      action: 'delete', force: true,
+      confirmedWidgets: updated.config.dashboardModules.map(({ dashboardKey, moduleKey }) => ({ dashboardKey, moduleKey })),
+    });
     assert.equal(request.init.headers.get('X-BI-User-Workspace-Key'), scope.userWorkspaceKey);
     assert.equal(request.init.headers.get('X-BI-Workspace-Key'), scope.workspaceKey);
     request.resolve(Response.json(updated));
@@ -1610,7 +2151,7 @@ async function assertScopedMetadataWrites() {
   const deleting = render().confirmDeleteRelationship();
   assert.equal(pending.length, 1, 'An equivalent same-scope refresh may use the existing confirmation.');
   const request = pending.shift();
-  assert.deepEqual(JSON.parse(request.init.body), { action: 'delete', force: false });
+  assert.deepEqual(JSON.parse(request.init.body), { action: 'delete', force: false, confirmedWidgets: [] });
   request.resolve(Response.json(payload));
   await deleting;
 
@@ -1659,6 +2200,7 @@ async function assertDashboardActionLifecycle() {
     error: (message) => toasts.push(['error', message]),
   };
   const { useMetadataActions } = loadModule(metadataActionsText, {
+    './apiErrors': loadModule(fs.readFileSync(path.join(projectRoot, 'frontend/src/apiErrors.ts'), 'utf8'), {}),
     './workspaceNavigation': loadModule(workspaceNavigationText, {}),
     react,
     '@douyinfe/semi-ui/lib/es/toast': toast,
@@ -1677,7 +2219,7 @@ async function assertDashboardActionLifecycle() {
     beginRender();
     const actions = useDashboardActionRequest();
     const dashboardDataRequest = latestRequest.useLatestRequest();
-    const [, [refreshingDashboard, beginDashboardDataRequest, isCurrentDashboardDataRequest, finishDashboardDataRequest, beginConfigActionRequest], , , [, , refreshDashboard, refreshDashboardDataOnly]] = useMetadataActions({
+    const [, [refreshingDashboard, , beginDashboardDataRequest, isCurrentDashboardDataRequest, finishDashboardDataRequest, beginConfigActionRequest], , , [, , refreshDashboard, refreshDashboardDataOnly]] = useMetadataActions({
       dashboardDataRequest,
       cancelDashboardActions: actions.cancel,
       cancelSourceViewActions: () => cancellations.push('source-view'),
@@ -2042,78 +2584,78 @@ async function assertScopedDashboardCreation() {
   const file = ts.createSourceFile(appPath, appText, ts.ScriptTarget.ES2020, true);
   const app = file.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === 'App');
   const declarations = app.body.statements.filter(ts.isFunctionDeclaration);
-  const names = ['createDashboard', 'renameDashboard', 'deleteDashboard', 'confirmDeleteDashboard',
-    'duplicateDashboard', 'submitDashboardDialog', 'createBusinessDashboard', 'runBusinessDashboardAction',
-    'createDashboardWithModules', 'canPublishDashboardAction'];
-  const flow = names.map((name) => declarations.find((statement) => statement.name?.text === name)?.getText(file)).filter(Boolean).join('\n');
+  const names = ['createDashboard', 'createBusinessDashboard', 'isTemplateCurrent', 'runBusinessDashboardAction'];
+  const flow = names.map((name) => declarations.find((statement) => statement.name?.text === name).getText(file)).join('\n');
   const { outputText } = ts.transpileModule(flow, { compilerOptions: { target: ts.ScriptTarget.ES2020 } });
+  const source = { key: 'source', name: 'Source', templateRevision: 'rev-source' };
   const payload = {
     generatedAt: 'synthetic', tableData: {}, tableColumns: {},
     workspace: { userWorkspaceKey: originalScope.userWorkspaceKey, key: originalScope.workspaceKey },
-    config: { navigation: [], tableViews: [], dashboards: [{ key: 'source', name: 'Source' }],
+    config: { navigation: [], tableViews: [], dashboards: [source],
       dashboardModules: [], tableFields: [], relationships: [], connectors: [], importJobs: [] },
   };
-  const contents = { widgets: [{ id: 'widget-a' }], layout: [{ i: 'widget-a' }], filters: [{ id: 'filter-a' }] };
+  const contents = { widgets: [{ id: 'widget-a' }], layout: [{ i: 'widget-a' }], filters: [{ id: 'filter-a' }], canvasWidthMode: 'stretch' };
+  const preview = { ...contents, name: 'Template', missing: [], sources: [{ tableKey: 'sales', revision: 'sales-rev' }] };
+  const createOperationKey = () => 'created-dashboard';
+  const events = [];
+  const Toast = Object.fromEntries(['success', 'warning', 'error'].map(name => [name, message => events.push([name, message])]));
+  const { useDashboardPageActions } = load('useDashboardPageActions', {
+    react, './workspaceClient': workspaceClient, './dashboardApi': dashboardApi, './operationApi': { createOperationKey },
+    './dashboardModel': { restoreDashboardState: () => contents }, './dashboardCreateModel': { cloneDashboardStateForCopy: () => contents },
+    '@douyinfe/semi-ui/lib/es/toast': { __esModule: true, default: Toast },
+  });
   function useAction(ref = { current: payload }) {
     beginRender();
     return useDashboardActionRequest(() => workspaceClient.getPayloadRequestScope(ref.current));
   }
   function setup(flow, { dirty = false } = {}) {
     selectedScope = originalScope;
-    const events = [];
-    const activeDashboard = payload.config.dashboards[0];
-    const viewNavigationPayloadRef = { current: payload };
-    const { begin, beginWrite, isCurrent, finish, canPublish } = useAction(viewNavigationPayloadRef);
+    events.length = 0;
+    const templateTarget = { current: payload };
+    const { beginWrite, isCurrent, finish, canPublish } = useAction(templateTarget);
     const deps = {
-      ...workspaceClient, payload, payloadScope: workspaceClient.getPayloadRequestScope(payload),
-      viewNavigationPayloadRef, activeDashboard, activeDashboardKey: 'source', dashboardDirty: dirty,
-      userPreferences: { requireDeleteNameConfirmation: true },
-      createDashboardConfig: dashboardApi.createDashboard, saveDashboardModules: dashboardApi.saveDashboardModules,
-      updateDashboardConfig: dashboardApi.updateDashboard,
-      beginDashboardActionRequest: begin, beginDashboardWrite: beginWrite,
+      ...workspaceClient, payload, payloadScope: workspaceClient.getPayloadRequestScope(payload), templateTarget,
+      activeUserWorkspace: { key: originalScope.userWorkspaceKey }, activeDashboardKey: 'source', dashboardDirty: dirty,
+      latestDashboard: { current: ['source', 'draft'] }, draftSignature: 'draft', businessDashboardBusy: false,
+      createOperationKey, saveDashboardModules: dashboardApi.saveDashboardModules,
+      beginDashboardWrite: beginWrite, canPublishDashboardAction: canPublish,
       isCurrentDashboardActionRequest: isCurrent, finishDashboardActionRequest: finish,
-      ...(canPublish && { canPublishDashboardAction: canPublish }),
       requestDiscardDashboardChanges: (_, action) => action(),
-      buildBusinessDashboardDraft: () => ({ widgets: contents.widgets, layout: contents.layout }),
-      restoreDashboardState: () => contents, cloneDashboardStateForCopy: () => contents,
-      setArea: (area) => events.push(['area', area]), setDashboardEditMode: (edit) => events.push(['edit', edit]),
+      setArea: (area) => events.push(['area', area]), setEditMode: (edit) => events.push(['edit', edit]),
       loadDashboardFromPayload: (_, key) => events.push(['payload', key]),
-      setPayload: () => events.push(['payload']),
-      Toast: { success: (message) => events.push(['success', message]), error: (message) => events.push(['error', message]),
-        warning: (message) => events.push(['warning', message]) },
+      setPayload: () => events.push(['payload']), Toast,
     };
+    const render = () => useDashboardPageActions({
+      ...deps, dashboardActionRequest: useAction(templateTarget), requireDeleteNameConfirmation: true,
+      getDashboardModuleCounts: () => new Map(), currentDraft: { ...contents, dashboardKey: 'source', signature: 'draft' },
+    });
+    render().dashboardForm.onClose();
+    render().dashboardDelete.onClose();
+    deps.setDashboardDialog = render().setDashboardDialog;
     const actions = new Function(...Object.keys(deps), [
-      'let dashboardDialog, businessDashboardDraft, dashboardDeleteDialog, dashboardDiscardDialog;',
-      'const setDashboardDialog = (state) => { dashboardDialog = state; };',
+      'let businessDashboardDraft, dashboardDiscardDialog;',
       'const setBusinessDashboardDraft = (state) => { businessDashboardDraft = state; };',
-      'const setDashboardDeleteDialog = (state) => { dashboardDeleteDialog = state; };',
       'const setDashboardDiscardDialog = (state) => { dashboardDiscardDialog = state; };',
       outputText,
-      'return { createDashboard, renameDashboard, deleteDashboard, confirmDeleteDashboard, duplicateDashboard,',
-      '  submitDashboardDialog, createBusinessDashboard, runBusinessDashboardAction,',
-      '  getDashboardDialog: () => dashboardDialog,',
+      'return { createDashboard, createBusinessDashboard, runBusinessDashboardAction,',
       '  getBusinessDraft: () => businessDashboardDraft,',
-      '  confirmBusinessDiscard: () => dashboardDiscardDialog.onDiscard(viewNavigationPayloadRef.current),',
-      '  allowRename: () => { dashboardDialog.name = "Renamed"; },',
-      '  allowDelete: () => { dashboardDeleteDialog.confirmName = activeDashboard.name; },',
-      '  setLatestPayload: (value) => { viewNavigationPayloadRef.current = value; },',
-      '  setVisiblePayload: (value) => { payload = value; viewNavigationPayloadRef.current = value; } };',
+      '  confirmBusinessDiscard: () => dashboardDiscardDialog.onDiscard() };',
     ].join('\n'))(...Object.values(deps));
     switch (flow) {
-      case 'duplicate': actions.duplicateDashboard('source'); break;
+      case 'duplicate': render().duplicateDashboard('source'); break;
       case 'create': actions.createDashboard(); break;
-      case 'rename': actions.renameDashboard('source'); actions.allowRename(); break;
-      case 'delete': actions.deleteDashboard('source'); actions.allowDelete(); break;
-      default: actions.createBusinessDashboard();
+      case 'rename': render().renameDashboard('source'); render().dashboardForm.onChange({ name: 'Renamed' }); break;
+      case 'delete': render().deleteDashboard('source'); render().dashboardDelete.onChange('Source'); break;
+      default: actions.createBusinessDashboard('sales');
     }
-    const run = flow === 'delete' ? actions.confirmDeleteDashboard
+    const run = flow === 'delete' ? () => render().dashboardDelete.onConfirm()
       : ['business', 'overwrite'].includes(flow)
-        ? () => actions.runBusinessDashboardAction(flow === 'business' ? 'create' : 'overwrite')
-        : actions.submitDashboardDialog;
-    return { run, events, setVisiblePayload: actions.setVisiblePayload,
+        ? () => actions.runBusinessDashboardAction(flow === 'business' ? 'create' : 'overwrite', preview)
+        : () => render().dashboardForm.onSubmit();
+    return { run, events, setVisiblePayload: value => { templateTarget.current = value; },
       replaceDialog: () => actions.createDashboard({ name: 'Replacement dialog' }),
-      getDashboardDialog: actions.getDashboardDialog, getBusinessDraft: actions.getBusinessDraft,
-      confirmBusinessDiscard: actions.confirmBusinessDiscard, setLatestPayload: actions.setLatestPayload };
+      getDashboardDialog: () => render().dashboardForm.state, getBusinessDraft: actions.getBusinessDraft,
+      confirmBusinessDiscard: actions.confirmBusinessDiscard };
   }
   function verifyScope(request, url) {
     assert.equal(request.url, url);
@@ -2122,33 +2664,30 @@ async function assertScopedDashboardCreation() {
     assert.equal(request.headers.get('X-BI-User-Workspace-Token'), 'test-token-for-user-a');
     assert.equal(request.headers.get('X-BI-Operation-Key'), null, 'Existing write identity and audit policy stay unchanged.');
   }
-  async function completeCreate() {
-    const first = pending.shift();
-    verifyScope(first, '/api/dashboards');
-    first.resolve(Response.json({ createdDashboardKey: 'created-dashboard' }));
-    await new Promise(setImmediate);
-    const second = pending.shift();
-    verifyScope(second, '/api/dashboard-modules');
-    assert.equal(second.signal, first.signal);
-    assert.equal(second.body.dashboardKey, 'created-dashboard');
-    return second;
-  }
-
   for (const [flow, url, body] of [
     ['create', '/api/dashboards', { name: '新建仪表盘 02' }],
-    ['rename', '/api/dashboards/source', { action: 'update', name: 'Renamed' }],
-    ['delete', '/api/dashboards/source', { action: 'delete' }],
-    ['overwrite', '/api/dashboard-modules', { dashboardKey: 'source', widgets: contents.widgets, layout: contents.layout, filters: [] }],
+    ['rename', '/api/dashboards/source', { action: 'update', name: 'Renamed', expectedDashboardRevision: source.templateRevision }],
+    ['delete', '/api/dashboards/source', { action: 'delete', expectedDashboardRevision: source.templateRevision }],
+    ['duplicate', '/api/dashboard-modules', { ...contents, dashboardKey: 'created-dashboard', dashboardName: 'Source - 副本',
+      copyIntent: { mode: 'saved', sourceKey: 'source', revision: source.templateRevision, ...originalScope } }],
+    ['business', '/api/dashboard-modules', { ...contents, dashboardKey: 'created-dashboard', dashboardName: preview.name,
+      templateIntent: { mode: 'create', ...originalScope, revision: '', sources: preview.sources } }],
+    ['overwrite', '/api/dashboard-modules', { ...contents, dashboardKey: 'source', dashboardName: source.name,
+      templateIntent: { mode: 'overwrite', ...originalScope, revision: source.templateRevision, sources: preview.sources } }],
   ]) {
-    const receipt = { ...payload, createdDashboardKey: 'created-dashboard' };
+    const nextKey = ['create', 'duplicate', 'business'].includes(flow) ? 'created-dashboard' : 'source';
+    const receipt = { ...payload, createdDashboardKey: 'created-dashboard', savedDashboardKey: nextKey,
+      config: { ...payload.config, dashboards: [source, { key: 'created-dashboard', name: 'New' }] } };
     const current = setup(flow);
     const saving = current.run();
     const request = pending.shift();
     verifyScope(request, url);
     assert.deepEqual(request.body, body, flow);
+    assert.equal(request.headers.get('X-BI-Request-Key'), flow === 'duplicate' ? nextKey : null);
     request.resolve(Response.json(receipt));
     await saving;
-    assert.ok(current.events.some(([event]) => event === 'payload'));
+    assert.equal(pending.length, 0, 'The write must be atomic.');
+    assert.ok(current.events.some(([event, key]) => event === 'payload' && key === nextKey));
     assert.ok(current.events.some(([event]) => event === 'success'));
     assert.equal(useAction().busyAction, null);
     for (const selector of Object.keys(originalScope)) {
@@ -2159,9 +2698,13 @@ async function assertScopedDashboardCreation() {
         const request = pending.shift();
         verifyScope(request, url);
         selectedScope = other;
+        stale.replaceDialog();
+        const replacement = stale.getDashboardDialog();
+        assert.equal(replacement.name, 'Replacement dialog');
         request.resolve(fail ? Response.json({ error: 'fixture error' }, { status: 409 }) : Response.json(receipt));
         await running;
         assert.deepEqual(stale.events, [], flow + ' must suppress results from the old selection');
+        assert.equal(stale.getDashboardDialog(), replacement, 'A stale result must leave the replacement dialog open.');
         assert.equal(useAction().busyAction, null);
       }
       const retained = setup(flow);
@@ -2175,105 +2718,51 @@ async function assertScopedDashboardCreation() {
       assert.equal(pending.length, 0, flow + ' cannot mix its prepared scope with a different visible payload');
       await foreignPayload;
     }
-  }
 
-  const afterRefresh = (dashboards) => ({ ...payload, config: { ...payload.config, dashboards } });
-  const removedTarget = setup('overwrite', { dirty: true });
-  const frozenDraft = removedTarget.getBusinessDraft();
-  await removedTarget.run();
-  assert.equal(pending.length, 0, 'A dirty dashboard requires confirmation before overwriting.');
-  assert.strictEqual(removedTarget.getBusinessDraft(), frozenDraft, 'Opening confirmation preserves the frozen template preview.');
-  removedTarget.setLatestPayload(afterRefresh([{ key: 'other', name: 'Another dashboard' }]));
-  removedTarget.confirmBusinessDiscard();
-  assert.equal(pending.length, 0, 'Confirmation cannot save modules into a removed dashboard.');
-  assert.strictEqual(removedTarget.getBusinessDraft(), frozenDraft, 'An unavailable overwrite target keeps the original template preview.');
-  assert.match(removedTarget.events[0][1], /已不存在/);
-  assert.equal(useAction().busyAction, null);
-
-  const renamedTarget = setup('overwrite', { dirty: true });
-  await renamedTarget.run();
-  const renamedPayload = afterRefresh([{ key: 'source', name: 'Renamed independently' }]);
-  renamedTarget.setLatestPayload(renamedPayload);
-  renamedTarget.confirmBusinessDiscard();
-  const overwrite = pending.shift();
-  verifyScope(overwrite, '/api/dashboard-modules');
-  assert.equal(overwrite.body.dashboardKey, 'source');
-  assert.equal(Object.hasOwn(overwrite.body, 'dashboardName'), false, 'Overwriting components should not rename a dashboard.');
-  assert.deepEqual(overwrite.body.widgets, contents.widgets);
-  overwrite.resolve(Response.json(renamedPayload));
-  await new Promise(setImmediate);
-  assert.ok(renamedTarget.events.some(([kind, text]) => kind === 'success' && text.includes('Renamed independently')));
-
-  const naming = setup('business', { dirty: true });
-  await naming.run();
-  const dateName = '经营分析看板 ' + new Date().toISOString().slice(0, 10);
-  naming.setLatestPayload(afterRefresh([{ key: 'another-business-dashboard', name: dateName }]));
-  naming.confirmBusinessDiscard();
-  assert.equal(pending[0].body.name, dateName + ' 2');
-  const nextBusinessSave = await completeCreate();
-  assert.deepEqual(nextBusinessSave.body.widgets, contents.widgets);
-  nextBusinessSave.resolve(Response.json(payload));
-  await new Promise(setImmediate);
-
-  for (const flow of ['duplicate', 'business']) {
-    const normal = setup(flow);
-    const completing = normal.run();
-    const second = await completeCreate();
-    assert.deepEqual(second.body.layout, contents.layout);
-    assert.deepEqual(second.body.filters, flow === 'duplicate' ? contents.filters : []);
-    second.resolve(Response.json(payload));
-    await completing;
-    assert.ok(normal.events.some(([kind, key]) => kind === 'payload' && key === 'created-dashboard'));
-    assert.ok(normal.events.some(([kind]) => kind === 'success'));
-    assert.equal(useAction().busyAction, null);
-
-    for (const key of Object.keys(originalScope)) {
-      for (const denied of [false, true]) {
-        const foreign = setup(flow);
-        const finishing = foreign.run();
-        selectedScope = { ...selectedScope, [key]: 'changed' };
-        const save = await completeCreate();
-        foreign.replaceDialog();
-        const replacement = foreign.getDashboardDialog();
-        assert.equal(replacement.name, 'Replacement dialog');
-        save.resolve(denied ? Response.json({ error: 'synthetic write denied' }, { status: 403 }) : Response.json(payload));
-        await finishing;
-        assert.deepEqual(foreign.events, [], 'An old scope can finish its write without publishing UI or errors.');
-        assert.equal(foreign.getDashboardDialog(), replacement, 'A stale second-step result must leave the replacement dialog open.');
-        assert.equal(useAction().busyAction, null);
+    if (url === '/api/dashboard-modules') {
+      for (const wrong of [{ savedDashboardKey: undefined }, { savedDashboardKey: 'different' }, { config: { ...payload.config, dashboards: [] } }]) {
+        const noId = setup(flow);
+        const missingId = noId.run();
+        pending.shift().resolve(Response.json({ ...receipt, ...wrong }));
+        await missingId;
+        assert.equal(pending.length, 0, 'An invalid receipt cannot trigger a second write.');
+        assert.deepEqual(noId.events.map(([event]) => event), ['error']);
       }
-      const retained = setup(flow);
-      selectedScope = { ...selectedScope, [key]: 'changed' };
-      await retained.run();
-      assert.equal(pending.length, 0, 'A retained confirmation cannot start a write after changing ' + key);
     }
-
-    const noId = setup(flow);
-    const missingId = noId.run();
-    pending.shift().resolve(Response.json({ config: payload.config }));
-    await missingId;
-    assert.equal(pending.length, 0, 'An otherwise successful create without a returned key cannot trigger save.');
-    assert.match(noId.events[0][1], /ID/);
-
     const canceled = setup(flow);
     const superseded = canceled.run();
     const first = pending.shift();
     const replacementOwner = useAction();
     const replacement = replacementOwner.begin('delete');
     assert.equal(first.signal.aborted, true);
-    first.resolve(Response.json({ createdDashboardKey: 'created-dashboard' }));
+    first.resolve(Response.json(receipt));
     await superseded;
     assert.equal(pending.length, 0);
     assert.deepEqual(canceled.events, []);
     assert.equal(useAction().busyAction, 'delete', 'An old finally may not clear the replacement busy indicator.');
     replacementOwner.finish(replacement);
   }
+
+  for (const flow of ['business', 'overwrite']) {
+    for (const dashboards of [[{ key: 'other', name: 'Another dashboard' }], [{ ...source, name: 'Renamed independently' }]]) {
+      const target = setup(flow, { dirty: true });
+      const frozenDraft = target.getBusinessDraft();
+      await target.run();
+      assert.equal(pending.length, 0, 'A dirty dashboard requires confirmation before saving.');
+      assert.strictEqual(target.getBusinessDraft(), frozenDraft, 'Opening confirmation preserves the frozen template preview.');
+      target.setVisiblePayload({ ...payload, config: { ...payload.config, dashboards } });
+      target.confirmBusinessDiscard();
+      assert.equal(pending.length, 0, 'A removed or renamed dashboard invalidates the prior preview.');
+      assert.strictEqual(target.getBusinessDraft(), frozenDraft);
+      assert.equal(useAction().busyAction, null);
+    }
+  }
 }
 
 try {
   await assertScopedDashboardCreation();
 } catch (error) {
-  findings.push({ rule: 'dashboard-two-step-workspace-scope', detail: String(error) });
+  findings.push({ rule: 'dashboard-atomic-write-workspace-scope', detail: String(error) });
 }
 
 async function assertDashboardRefreshNavigation() {
@@ -2300,6 +2789,7 @@ async function assertDashboardRefreshNavigation() {
     error: (message) => assert.fail(message),
   };
   const { useMetadataActions } = loadModule(metadataActionsText, {
+    './apiErrors': loadModule(fs.readFileSync(path.join(projectRoot, 'frontend/src/apiErrors.ts'), 'utf8'), {}),
     './workspaceNavigation': loadModule(workspaceNavigationText, {}),
     react,
     '@douyinfe/semi-ui/lib/es/toast': toast,
@@ -2368,25 +2858,29 @@ async function assertDashboardRefreshNavigation() {
   assert.deepEqual(selection(), ['a', 'module-a', 'view-a']);
   assert.equal(outcomes.at(-1), 'applied');
 
-  // Reconcile the current selection even when the original dashboard still exists.
-  select('a');
+  // A delayed refresh for A must never replace a newer selection B. A fresh request
+  // from B can reconcile its own catalog, including fallback when B is gone.
+  for (const keys of [['a', 'c', 'b'], ['c', 'b'], ['a', 'c']]) {
+    select('a');
+    render().refreshDashboard();
+    select('b');
+    const previous = payload;
+    const dispatchCount = outcomes.length;
+    await complete(keys);
+    assert.equal(payload, previous);
+    assert.equal(outcomes.length, dispatchCount);
+    assert.deepEqual(selection(), ['b', 'module-b', 'view-b']);
+  }
+  assert.equal(warnings.length, 3);
+  warnings.length = 0;
   render().refreshDashboard();
-  select('b');
   assert.equal(await complete(['a', 'c', 'b']), payload);
   assert.deepEqual(selection(), ['b', 'module-b', 'view-b']);
   assert.equal(outcomes.at(-1), 'applied');
-
-  // A removed dispatch-time target does not supersede a surviving newer target.
-  select('a');
   render().refreshDashboard();
-  select('b');
   assert.equal(await complete(['c', 'b']), payload);
   assert.deepEqual(selection(), ['b', 'module-b', 'view-b']);
-
-  // If the newer target was removed, choose the existing first-item fallback, not the original.
-  select('c');
   render().refreshDashboard();
-  select('b');
   assert.equal(await complete(['a', 'c']), payload);
   assert.deepEqual(selection(), ['a', 'module-a', 'view-a']);
 
@@ -2441,6 +2935,7 @@ async function assertViewSaveKeepsCurrentNavigation() {
       './workspaceNavigation': loadModule(workspaceNavigationText, {}),
       react,
       '@douyinfe/semi-ui/lib/es/toast': { __esModule: true, default: toast },
+      './apiClient': { ApiResponseError: Error },
       './sourceApi': { updateTableView: (view, body, { signal }) => new Promise((resolve) => {
         pending.push({ view, body, signal, resolve });
       }) },
@@ -2504,7 +2999,7 @@ async function assertSavedViewNavigation() {
     ...(selection ? ['const ' + selection.getText(appFile)] : []),
     'const bootstrap = ' + bootstrap.initializer.arguments[0].getText(appFile),
     'const history = ' + history.initializer.getText(appFile),
-    ...['selectDashboard', 'openRelationshipUsage', 'selectView', 'requestDiscardDashboardChanges', 'confirmDiscardDashboardDraft'].map((name) => statements.find(
+    ...['canSwitchPanel', 'selectDashboard', 'openDashboardWidget', 'selectView', 'requestDiscardDashboardChanges', 'confirmDiscardDashboardDraft'].map((name) => statements.find(
       (statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name,
     ).getText(appFile)),
   ].join('\n');
@@ -2514,11 +3009,11 @@ async function assertSavedViewNavigation() {
     '  setArea, setPanel, setEditMode, setSelectedWidgetId, setActiveViewKey, setActiveModuleKey, setActiveTableContextKey, loadDashboardFromPayload,',
     '  isWorkspaceTableModule, readAppRoute, beginDashboardDataRequest, finishDashboardDataRequest, isCurrentDashboardDataRequest, fetchAppBootstrap,',
     '  setLoading, setLoadError, setWorkspaceAuthRequired, setWorkspaceSession, setUserWorkspaces, getActiveUserWorkspaceKey,',
-    '  getActiveWorkspaceKey, getWorkspaceRequestScope, isCurrentWorkspaceRequestScope, hasSameScope, getPayloadRequestScope, WorkspaceSelectorError, setWorkspaces, setPayload, restoreDashboardState, applyDashboardState, persistDashboardDraft } = dependencies;',
+    '  acceptWorkspaceScope, getActiveWorkspaceKey, getWorkspaceRequestScope, isCurrentWorkspaceRequestScope, hasSameScope, getPayloadRequestScope, WorkspaceSelectorError, setWorkspaces, setPayload, restoreDashboardState, applyDashboardState, persistDashboardDraft } = dependencies;',
     'let dashboardDiscardDialog = null;',
     'const setDashboardDiscardDialog = (dialog) => { dashboardDiscardDialog = dialog; };',
     outputText,
-    'return { bootstrap, history, selectDashboard, openRelationshipUsage, selectView, requestDiscardDashboardChanges, confirmDiscardDashboardDraft };',
+    'return { bootstrap, history, selectDashboard, openDashboardWidget, selectView, requestDiscardDashboardChanges, confirmDiscardDashboardDraft };',
   ].join('\n'));
 
   const table = (key) => ({ type: 'table', tableKey: 'table-' + key, moduleKey: 'module-' + key });
@@ -2527,7 +3022,7 @@ async function assertSavedViewNavigation() {
   const viewMoved = { ...table('c'), viewKey: 'view-b' };
   const workspace = { userWorkspaceKey: 'user-a', key: 'workspace-a' };
   const scope = { userWorkspaceKey: workspace.userWorkspaceKey, workspaceKey: workspace.key };
-  const payload = { workspace, config: { navigation: [table('a'), table('b')], tableViews: [viewA, viewB], dashboards: [] } };
+  const payload = { workspace, config: { navigation: [table('a'), table('b')], tableViews: [viewA, viewB], dashboards: [], dashboardModules: [] } };
   const movedPayload = { config: { ...payload.config, preferenceSettings: { context: scope }, tableViews: [viewA, viewMoved], navigation: [
     table('a'), { ...table('c'), moduleKey: 'same-table-module' }, table('c'),
   ] } };
@@ -2613,7 +3108,8 @@ async function assertSavedViewNavigation() {
   assert.equal(importPending.state.panel, 'tableImport');
   assert.equal(importPending.warnings.length, 1);
   importPending.actions.history(route('area=views&view=view-b&panel=tableImport'));
-  assert.deepEqual(importPending.selection(), selectedViewB, 'History can still select a view while retaining the busy import panel.');
+  assert.deepEqual(importPending.selection(), ['views', 'view-a', 'module-a', 'table-a'], 'History cannot retarget a busy import by retaining its panel.');
+  assert.equal(importPending.warnings.length, 2);
 
   const saveAndSwitch = setup({ area: 'dashboards', dirty: true, autoSave: true });
   saveAndSwitch.actions.selectView(viewB);
@@ -2637,7 +3133,7 @@ async function assertSavedViewNavigation() {
   assert.deepEqual(discardAndSwitch.selection(), movedViewB, 'Discard confirmation resolves the view in the current config.');
 
   const dashboard = { key: 'dashboard-b', name: 'Old dashboard title' };
-  const initialDashboards = { ...payload, config: { ...payload.config, dashboards: [dashboard] } };
+  const initialDashboards = { ...payload, config: { ...payload.config, dashboards: [dashboard], dashboardModules: [{ dashboardKey: dashboard.key, moduleKey: 'widget', title: 'Widget' }] } };
   const updatedDashboards = { ...initialDashboards, config: { ...initialDashboards.config,
     dashboards: [{ ...dashboard, name: 'Fresh dashboard title' }],
   } };
@@ -2651,14 +3147,14 @@ async function assertSavedViewNavigation() {
 
   const usage = { dashboardKey: dashboard.key, dashboardName: dashboard.name, moduleKey: 'widget', title: 'Relationship widget' };
   const discardAndLocateUsage = setup({ area: 'dashboards', dirty: true, data: initialDashboards });
-  discardAndLocateUsage.actions.openRelationshipUsage(usage);
+  discardAndLocateUsage.actions.openDashboardWidget(usage);
   discardAndLocateUsage.ref.current = updatedDashboards;
   discardAndLocateUsage.actions.confirmDiscardDashboardDraft();
   assert.strictEqual(discardAndLocateUsage.state.loadedDashboard.data, updatedDashboards);
   assert.equal(discardAndLocateUsage.state.selectedWidget, usage.moduleKey);
 
   const discardAndLocateRemovedUsage = setup({ area: 'dashboards', dirty: true, data: initialDashboards });
-  discardAndLocateRemovedUsage.actions.openRelationshipUsage(usage);
+  discardAndLocateRemovedUsage.actions.openDashboardWidget(usage);
   discardAndLocateRemovedUsage.ref.current = payload;
   discardAndLocateRemovedUsage.actions.confirmDiscardDashboardDraft();
   assert.equal(discardAndLocateRemovedUsage.state.loadedDashboard, undefined, 'The old catalog cannot reopen a removed dashboard.');
@@ -3118,20 +3614,20 @@ requirePattern(
   'Dashboard dirty tracking must include normalized filter source, origin, and target scope metadata.',
 );
 requirePattern(
-  appText,
-  /async function createDashboardWithModules\([\s\S]*?const \{ options \} = lease;[\s\S]*?createDashboardConfig\(\{ name \}, options\)[\s\S]*?!isCurrentDashboardActionRequest\(lease\)[\s\S]*?saveDashboardModules\([\s\S]*?\}, options\)[\s\S]*?!canPublishDashboardAction\(lease\)[\s\S]*?loadDashboardFromPayload\([\s\S]*?onCreated\(\)/,
+  pageActionsText,
+  /beginWrite\(dashboardDialog\?\.scope, 'form'\)[\s\S]*?saveDashboardModules\(\{[\s\S]*?copyIntent: \{[\s\S]*?userWorkspaceKey: scope\.userWorkspaceKey, workspaceKey: scope\.key,[\s\S]*?\}, lease\.options\);[\s\S]*?if \(!canPublish\(lease\)\) return;/,
   'dashboard-create-and-save-missing-pinned-scope',
-  'Both steps use one captured scope and abort lease, with ownership checked before saving modules.',
+  'Atomic dashboard copies use one captured scope and abort lease and recheck ownership before publication.',
 );
 requirePattern(
   appText,
-  /async function runBusinessDashboardAction\(mode: BusinessDashboardAction\)[\s\S]*?beginDashboardWrite\(draft\.scope, 'business'\)[\s\S]*?createDashboardWithModules\([\s\S]*?\}, lease, \(\) => \{[\s\S]*?saveDashboardModules\([\s\S]*?\}, lease\.options\)[\s\S]*?catch \(error\) \{[\s\S]*?canPublishDashboardAction\(lease\)[\s\S]*?Toast\.error[\s\S]*?finally \{[\s\S]*?finishDashboardActionRequest\(lease\)/,
+  /async function runBusinessDashboardAction\([\s\S]*?beginDashboardWrite\(getPayloadRequestScope\(target\.payload\), 'business'\)[\s\S]*?saveDashboardModules\([\s\S]*?templateIntent: \{[\s\S]*?\}, lease\.options\)[\s\S]*?!canPublishDashboardAction\(lease\) \|\| !isTemplateCurrent\(false\)[\s\S]*?catch \(error\) \{[\s\S]*?canPublishDashboardAction\(lease\)[\s\S]*?Toast\.error[\s\S]*?finally \{[\s\S]*?finishDashboardActionRequest\(lease\)/,
   'business-dashboard-action-missing-stale-guard',
   'Business dashboard create/overwrite should use one dashboard action lifecycle across create and save requests.',
 );
 requirePattern(
   appText,
-  /businessDashboard=\{\{ open: Boolean\(businessDashboardDraft\) && !dashboardDiscardDialog/,
+  /const target = businessDashboardDraft;[\s\S]*?const action = async \(\) => \{\s*if \(!isTemplateCurrent\(\)\) return;[\s\S]*?finally \{[\s\S]*?setBusinessDashboardDraft\(null\);[\s\S]*?if \(dashboardDirty\) \{\s*setDashboardDiscardDialog\([\s\S]*?businessDashboard=\{\{ open: Boolean\(businessDashboardDraft\) && !dashboardDiscardDialog/,
   'business-dashboard-frozen-preview-cancel-restore-missing',
   'A dirty-dashboard confirmation should temporarily hide, not destroy, the frozen business-dashboard preview; only the confirmed action may clear it.',
 );
@@ -3142,18 +3638,30 @@ forbidPattern(
   'Opening the discard confirmation must preserve the frozen business-dashboard draft so cancel can restore the same preview.',
 );
 requirePattern(
-  appText,
-  /async function submitDashboardDialog\(\)[\s\S]*?beginDashboardWrite\(scope, 'form'\)[\s\S]*?createDashboardConfig\([\s\S]*?\}, lease\.options\)[\s\S]*?createDashboardWithModules\(name, clonedState, lease, \(\) => \{[\s\S]*?updateDashboardConfig\(dashboard\.key, \{ action: 'update', name \}, lease\.options\)[\s\S]*?catch \(error\) \{[\s\S]*?canPublishDashboardAction\(lease\)[\s\S]*?finally \{[\s\S]*?finishDashboardActionRequest\(lease\)/,
+  pageActionsText,
+  /async function submitDashboardDialog\(\)[\s\S]*?beginWrite\(dashboardDialog\?\.scope, 'form'\)[\s\S]*?createDashboardConfig\([\s\S]*?\}, lease\.options\)[\s\S]*?saveDashboardModules\([\s\S]*?copyIntent:[\s\S]*?\}, lease\.options\)[\s\S]*?updateDashboardConfig\(dashboard\.key, \{ action: 'update', name, expectedDashboardRevision:[^\n]*lease\.options\)[\s\S]*?catch \(error\) \{[\s\S]*?canPublish\(lease\)[\s\S]*?finally \{[\s\S]*?finish\(lease\)/,
   'dashboard-dialog-action-missing-stale-guard',
   'Dashboard create/duplicate/rename dialog should use the dashboard action lifecycle and ignore stale responses.',
 );
 requirePattern(
-  appText,
-  /async function confirmDeleteDashboard\(\)[\s\S]*?beginDashboardWrite\(scope, 'delete'\)[\s\S]*?updateDashboardConfig\(dashboard\.key, \{ action: 'delete' \}, lease\.options\)[\s\S]*?canPublishDashboardAction\(lease\)[\s\S]*?loadDashboardFromPayload[\s\S]*?catch \(error\) \{[\s\S]*?canPublishDashboardAction\(lease\)[\s\S]*?finally \{[\s\S]*?finishDashboardActionRequest\(lease\)/,
+  pageActionsText,
+  /async function confirmDeleteDashboard\(\)[\s\S]*?beginWrite\(dashboardDeleteDialog\.scope, 'delete'\)[\s\S]*?updateDashboardConfig\(dashboard\.key, \{ action: 'delete', expectedDashboardRevision:[^\n]*lease\.options\)[\s\S]*?canPublish\(lease\)[\s\S]*?showDashboardAfterAction[\s\S]*?catch \(error\) \{[\s\S]*?canPublish\(lease\)[\s\S]*?finally \{[\s\S]*?finish\(lease\)/,
   'dashboard-delete-action-missing-stale-guard',
   'Dashboard delete should use the dashboard action lifecycle and ignore stale responses.',
 );
 
+requirePattern(
+  fs.readFileSync(path.join(projectRoot, 'frontend/src/useDashboardDraft.ts'), 'utf8') + appText,
+  /const activeDashboard = payload\.config\.dashboards\.find[\s\S]*?setSelection\(\{ dashboardKey: key, activeDashboard, scope:[\s\S]*?const acknowledgeDashboardSave[\s\S]*?setSelection\(current => current\.dashboardKey === key \? \{ \.\.\.current, activeDashboard \}[\s\S]*?expectedDashboardRevision: activeDashboard\?\.templateRevision \?\? ''[\s\S]*?error\.code === 'DASHBOARD_EDIT_CONFLICT' && error\.committed === false[\s\S]*?mode: 'recover'/,
+  'dashboard-revision-guard-missing',
+  'Ordinary saves must pin the editor revision independently of metadata refreshes and offer recovery on a confirmed 409.',
+);
+requirePattern(
+  dashboardDialogsText,
+  /discard \?[\s\S]*?onClick=\{onReload\}>放弃草稿并加载最新版本[\s\S]*?setDiscard\(true\)[\s\S]*?继续编辑[\s\S]*?另存为新看板/,
+  'dashboard-draft-choice-missing',
+  'Restoring the server copy needs a second confirmation and a choice to retain or copy the local draft.',
+);
 const payload = {
   ok: findings.length === 0,
   checked: {
@@ -3161,6 +3669,7 @@ const payload = {
     dashboardApi: 'frontend/src/dashboardApi.ts',
     dashboardActionRequest: 'frontend/src/useDashboardActionRequest.ts',
     dashboardDraft: 'frontend/src/useDashboardDraft.ts',
+    pageActions: 'frontend/src/useDashboardPageActions.ts',
     app: 'frontend/src/App.tsx',
     routeCodec: 'frontend/src/appRoute.ts',
     routeSync: 'frontend/src/useAppRouteSync.ts',

@@ -15,7 +15,7 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         manualChunks(id) {
-          if (/[\\/]src[\\/](apiClient|dashboardFilterPresentation|dashboardWidgetModel|dashboardWidgetPresentation|fieldSemantics|fileDownload|relationshipModel|relationshipValidation|useTableQueryResult)\.(ts|tsx)$/.test(id)) return 'app-shared';
+          if (/[\\/]src[\\/](apiClient|dashboardFilterPresentation|dashboardMetricValue|dashboardWidgetModel|dashboardWidgetPresentation|fieldSemantics|fileDownload|metadataImpact|relationshipModel|relationshipValidation|useTableQueryResult)\.(ts|tsx)$/.test(id)) return 'app-shared';
           if (!id.includes('node_modules')) return undefined;
           if (id.includes('react-grid-layout') || id.includes('react-resizable')) return 'vendor-grid';
           if (id.includes('zrender')) return 'vendor-zrender';

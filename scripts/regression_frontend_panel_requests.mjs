@@ -112,6 +112,8 @@ await assertPanelModulesLoadOnDemand();
 async function assertDashboardPanelsLoadOnDemand() {
   const noop = () => {};
   const panelDependencies = {
+    './InterfaceMode': { useStudio: () => false },
+    './dashboardMetricValue': { dashboardDataRevision: () => 'revision' },
     './workspaceNavigation': workspaceNavigation,
     './Button': 'button',
     '@douyinfe/semi-ui/lib/es/select': 'select',
@@ -121,7 +123,7 @@ async function assertDashboardPanelsLoadOnDemand() {
     './dashboardModel': { inferMeasureColumns: () => [], inferDimensionColumns: () => [], findTableModule: noop, isDateLikeColumn: noop, isIdentifierColumn: noop },
     './dashboardRecommendations': { buildWidgetRecommendations: () => [] },
   };
-  const payload = { config: { navigation: [] }, tableColumns: {}, tableData: {} };
+  const payload = { config: { navigation: [], dashboards: [] }, tableColumns: {}, tableData: {} };
   const layout = { widgets: [], payload };
   const readSource = (fileName) => fs.readFileSync(path.join(projectRoot, 'frontend/src', fileName), 'utf8');
   const drilldownModule = './DashboardDrilldownPanel';

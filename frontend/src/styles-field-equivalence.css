@@ -1,0 +1,26 @@
+.equivalence-page { overflow: auto; padding-bottom: 24px; }
+.equivalence-page h2 { font-size: 17px; margin: 0; overflow-wrap: anywhere; }
+.equivalence-page h3 { font-size: 14px; margin: 18px 0 4px; }
+.equivalence-page p, .equivalence-page small, .equivalence-nav small { color: var(--bi-muted-strong); }
+.equivalence-page p[role=alert] { color: var(--bi-danger, #b8402c); }
+.equivalence-card, .equivalence-progress { margin: 10px 0; padding: clamp(12px,2vw,24px); border: 1px solid var(--bi-border-soft); border-radius: 8px; background: var(--bi-panel); }
+.equivalence-card header, .equivalence-pair { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.equivalence-page button, .equivalence-nav button { padding: 6px 10px; color: var(--bi-text); border: 1px solid var(--bi-border-soft); border-radius: 5px; background: var(--bi-panel); cursor: pointer; }
+.equivalence-page button:disabled { opacity: .55; cursor: default; }
+.equivalence-nav .equivalence-pair { min-width: 0; width: 100%; text-align: left; padding: 10px 5px; border: 0; border-bottom: 1px solid var(--bi-border-soft); border-radius: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.equivalence-pair[aria-pressed=true], .equivalence-page button.primary { color: var(--bi-text); background: var(--bi-accent-soft); }
+.equivalence-score { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; font-size: 11px; color: hsl(var(--score-hue) 70% 29%); border-bottom: 3px solid hsl(var(--score-hue) 54% 44%); }
+html[data-bi-theme-mode="dark"] .equivalence-score { color: hsl(var(--score-hue) 75% 72%); }
+.equivalence-score b { font-size: 15px; font-variant-numeric: tabular-nums; }
+.equivalence-evidence, .equivalence-field, .equivalence-form { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(190px,100%),1fr)); gap: 12px; }
+.equivalence-evidence > div { display: grid; gap: 3px; padding: 12px; border-inline-start: 2px solid var(--bi-accent-border); background: var(--bi-accent-soft); }
+.equivalence-evidence strong { font-size: 24px; }
+.equivalence-evidence span, .equivalence-card label { font-size: 13px; }
+.equivalence-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+.equivalence-card label { display: grid; gap: 4px; margin-top: 8px; }
+.equivalence-card :is(input,select), .equivalence-nav input { min-width: 0; padding: 6px 8px; width: 100%; border: 1px solid var(--bi-border-soft); border-radius: 4px; background: var(--bi-panel); color: var(--bi-text); }
+.equivalence-rule { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--bi-border-soft); }
+.equivalence-progress summary { cursor: pointer; }
+
+
+.equivalence-workbench { min-width: 0; margin: 0; padding: 0; border: 0; }

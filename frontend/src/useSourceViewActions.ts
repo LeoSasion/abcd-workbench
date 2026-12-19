@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
+import { ApiResponseError } from './apiClient';
 import { createTableView, updateNavigationModule, updateTableView } from './sourceApi';
 import { buildSourceDeleteImpact } from './metadataImpact';
 import { useMetadataActionChannel, type ScopedMetadataDialog } from './useMetadataActionChannel';
@@ -14,7 +15,12 @@ import type {
 } from './ViewSourceDialogs';
 import { isWorkspaceTableModule, type Area } from './workspaceNavigation';
 import type { DashboardDataPayload, NavigationModule, TableViewConfig } from './types';
+function updatedView(payload: DashboardDataPayload, view: TableViewConfig) {
+  return payload.config.tableViews.find(v => v.viewKey === view.viewKey);
+}
+
 type UseSourceViewActionsOptions = {
+  viewDrafts?: import('./viewDrafts').ViewDrafts;
   payload: DashboardDataPayload | null;
   setPayload: Dispatch<SetStateAction<DashboardDataPayload | null>>;
   activeModuleKey: string;
@@ -27,7 +33,7 @@ type UseSourceViewActionsOptions = {
   setContextTableKey: Dispatch<SetStateAction<string>>;
 };
 export function useSourceViewActions({
-  payload,
+  payload, viewDrafts,
   setPayload,
   activeModuleKey,
   activeViewKey,
@@ -97,8 +103,8 @@ export function useSourceViewActions({
     openCreateView(module, 'pivot');
   }
 
-  function saveSourceView(module: NavigationModule, config: Record<string, unknown>) {
-    setViewDialog({ requestScope, mode: 'saveSource', module, name: `${module.name}视图`, tagName: '保存的筛选口径', config });
+  function saveSourceView(module: NavigationModule, config: Record<string, unknown>, summary?: string) {
+    setViewDialog({ requestScope, mode: 'saveSource', module, name: `${module.name}视图`, tagName: summary ? '明细筛选' : '默认字段', config, summary });
   }
 
   function saveDrilldownView(module: NavigationModule, config: Record<string, unknown>, name: string) {
@@ -113,25 +119,38 @@ export function useSourceViewActions({
     setViewDialog({ requestScope, mode: 'duplicate', view, name: `${view.name} - 副本`, tagName: view.tagName || '保存的筛选口径' });
   }
 
-  async function saveViewConfig(
-    view: TableViewConfig, config: Record<string, unknown>, onCommitted?: (views: TableViewConfig[]) => void,
-  ) {
-    await runSourceViewAction(
-      requestScope,
-      (options) => updateTableView(view, { action: 'update', config }, options),
-      (nextPayload) => {
-        onCommitted?.(nextPayload.config.tableViews);
-        setPayload(nextPayload);
-        Toast.success(`已保存视图“${view.name}”的配置`);
-      },
-      '保存视图配置失败',
-      undefined,
-      true,
-    );
+  async function saveViewConfig(view: TableViewConfig, config: Record<string, unknown>, onCommitted?: (views: TableViewConfig[]) => void) {
+    // Switching away and back remounts the editor. A reset to the old baseline
+    // during the write becomes an unsaved edit if the submitted version wins.
+    const draft = viewDrafts?.read(view);
+    if (draft) draft.saving = config;
+    try {
+      await runSourceViewAction(
+        requestScope,
+        (options) => updateTableView(view, { action: 'update', config }, options),
+        (nextPayload) => {
+          onCommitted?.(nextPayload.config.tableViews);
+          viewDrafts?.accepted(view, updatedView(nextPayload, view), config);
+          setPayload(nextPayload);
+          Toast.success(`已保存视图“${view.name}”的配置`);
+        },
+        '保存视图配置失败',
+        undefined,
+        true,
+      );
+    } catch (error) {
+      if (!(error instanceof ApiResponseError) || error.committed !== false) throw error;
+      if (draft?.saving === config && draft.reverted && viewDrafts?.read(view) === draft) viewDrafts.remember(view);
+      if (error.code !== 'VIEW_EDIT_CONFLICT') throw error;
+      const module = payload?.config.navigation.find(m => m.moduleKey === view.moduleKey && m.tableKey === view.tableKey);
+      if (module) setViewDialog({ requestScope, mode: 'recover', name: view.name + ' · 本页副本', module, view, tagName: view.tagName, config });
+    } finally {
+      if (draft?.saving === config) delete draft.saving;
+    }
   }
 
   function deleteView(view: TableViewConfig) {
-    setViewDeleteDialog({ requestScope, view });
+    setViewDeleteDialog({ requestScope, view, dirty: Boolean(viewDrafts?.read(view)) });
   }
 
   async function submitViewDialog() {
@@ -156,6 +175,7 @@ export function useSourceViewActions({
         viewDialog.requestScope,
         (options) => updateTableView(view, { action: 'update', name, tagName }, options),
         (nextPayload) => {
+          viewDrafts?.accepted(view, updatedView(nextPayload, view));
           setPayload(nextPayload);
           setActiveViewKey(nextPayload.updatedViewKey ?? view.viewKey);
           setArea('views');
@@ -181,9 +201,9 @@ export function useSourceViewActions({
     }
     const module = selectedCreateModule
       ?? viewDialog.module
-      ?? (view ? payload.config.navigation.find((item) => item.moduleKey === view.moduleKey || item.tableKey === view.tableKey) : undefined);
-    if (!module && !view) {
-      Toast.error('缺少视图来源数据表');
+      ?? (view ? payload.config.navigation.find((item) => item.moduleKey === view.moduleKey && item.tableKey === view.tableKey) : undefined);
+    if (!module?.sourceRevision) {
+      Toast.error('无法确认来源表，请刷新后重新选择');
       return;
     }
     const tableKey = view?.tableKey ?? module?.tableKey ?? '';
@@ -192,26 +212,23 @@ export function useSourceViewActions({
     const defaultConfig = viewDialog.mode === 'create' && viewDialog.analysisType === 'pivot'
       ? createDefaultPivotConfig(payload, tableKey)
       : { columns, filters: [], sort: {}, search: '', rowHeight: 'standard' };
+    const input = {
+      moduleKey, tableKey, name, tagName, expectedSourceRevision: module.sourceRevision,
+      config: viewDialog.mode === 'duplicate' && view ? view.config : viewDialog.config ?? defaultConfig,
+    };
     await runSourceViewAction(
       viewDialog.requestScope,
-      (options) => createTableView({
-        moduleKey,
-        tableKey,
-        name,
-        tagName,
-        config: viewDialog.mode === 'duplicate' && view
-          ? { ...view.config }
-          : viewDialog.config
-            ? { ...viewDialog.config }
-            : defaultConfig,
-      }, options),
+      (options) => createTableView(input, options),
       (nextPayload) => {
+        const key = nextPayload.createdViewKey;
+        if (!key || !nextPayload.config.tableViews.some(item => item.viewKey === key && item.tableKey === tableKey)) {
+          setViewDialog(null);
+          throw new Error('创建回执缺少视图，请刷新列表核对，避免重复提交');
+        }
+        if (view && viewDialog.mode === 'recover') viewDrafts?.accepted(view, undefined, viewDialog.config);
         setPayload(nextPayload);
-        setActiveViewKey(nextPayload.createdViewKey
-          ?? nextPayload.config.tableViews.find((item) => item.name === name && item.tableKey === tableKey)?.viewKey
-          ?? nextPayload.config.tableViews[0]?.viewKey
-          ?? '');
-        if (moduleKey) setActiveModuleKey(moduleKey);
+        setActiveViewKey(key);
+        setActiveModuleKey(moduleKey);
         setContextTableKey(tableKey);
         setArea('views');
         setViewDialog(null);
@@ -219,6 +236,7 @@ export function useSourceViewActions({
       },
       '保存视图失败',
       setViewDialogBusy,
+      false, 'view-create', JSON.stringify(input),
     );
   }
 
@@ -229,6 +247,7 @@ export function useSourceViewActions({
       viewDeleteDialog.requestScope,
       (options) => updateTableView(view, { action: 'delete' }, options),
       (nextPayload) => {
+        viewDrafts?.remember(view);
         setPayload(nextPayload);
         if (activeViewKey === view.viewKey) {
           const nextView = nextPayload.config.tableViews.find((item) => item.tableKey === view.tableKey);

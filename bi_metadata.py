@@ -39,6 +39,7 @@ from workspace_database import (
     engine_identity_column_sql,
     list_database_indexes,
 )
+from field_equivalence_store import TABLE as EQUIVALENCE_TABLE, EquivalenceStore, definitions_changed, field_pair_key
 from semantic_query_planner import relationship_candidate_evidence
 from semantic_vocabulary import (
     load_semantic_vocabulary,
@@ -925,6 +926,10 @@ def replace_table_field_configs(
     rows: list[tuple[Any, ...]],
 ) -> int:
     """Replace one table's field metadata while retaining stable rows and ids."""
+    if table_exists(connection, EQUIVALENCE_TABLE):
+        old = {key: (value["label"], value["type"]) for key, value in load_field_config_map(connection, table_key).items()}
+        new = {str(row[1]): (row[2], row[3]) for row in rows}
+        definitions_changed(connection, table_key, {key for key in old.keys() | new.keys() if old.get(key) != new.get(key)})
     _write_table_field_config_rows(connection, rows, replaced_table=table_key)
     field_names = [str(row[1]) for row in rows if len(row) > 1]
     if field_names:
@@ -1160,21 +1165,33 @@ def infer_table_semantics(connection: sqlite3.Connection, table_key: str) -> lis
 def upsert_semantics(connection: sqlite3.Connection, semantics: list[dict[str, Any]], overwrite_manual: bool = False) -> int:
     ensure_ai_metadata_tables(connection)
     timestamp = datetime.now().isoformat(timespec="seconds")
+    redefined = {}
     changed = 0
     profile_changes: list[tuple[str, str]] = []
+    previous = {}
     for item in semantics:
         table_key = str(item.get("tableKey") or "").strip()
         field = str(item.get("field") or "").strip()
         role = str(item.get("role") or "text").strip()
         if not table_key or not field or role not in VALID_FIELD_ROLES:
             continue
-        existing = connection.execute(
-            f"SELECT \"来源\", \"创建时间\", \"字段角色\" FROM {quote_identifier(SEMANTIC_FIELD_TABLE)} WHERE \"数据表键\" = ? AND \"字段名\" = ?",
-            (table_key, field),
-        ).fetchone()
+        if table_key not in previous:
+            previous[table_key] = {row["字段名"]: row for row in connection.execute(
+                f'SELECT * FROM {quote_identifier(SEMANTIC_FIELD_TABLE)} WHERE "数据表键" = ?', (table_key,)
+            ).fetchall()}
+        existing = previous[table_key].get(field)
         if existing and str(existing["来源"] or "") == "manual" and not overwrite_manual:
             continue
         created_at = existing["创建时间"] if existing else timestamp
+        attrs = {"字段角色": role, "语义标签JSON": dump_json(item.get("tags") if isinstance(item.get("tags"), list) else []),
+                 "分析用途JSON": dump_json(item.get("usage") if isinstance(item.get("usage"), dict) else {}),
+                 "置信度": float(item.get("confidence") or 0), "来源": str(item.get("source") or "auto"),
+                 "备注": str(item.get("note") or "")}
+        if existing and all(existing[key] == value for key, value in attrs.items()):
+            # The receipt counts accepted inputs, including idempotent overwrites.
+            changed += 1
+            continue
+        previous[table_key][field] = {**attrs, "创建时间": created_at}
         connection.execute(
             f"""
             INSERT INTO {quote_identifier(SEMANTIC_FIELD_TABLE)}
@@ -1190,23 +1207,15 @@ def upsert_semantics(connection: sqlite3.Connection, semantics: list[dict[str, A
                 "备注" = excluded."备注",
                 "更新时间" = excluded."更新时间"
             """,
-            (
-                table_key,
-                field,
-                role,
-                dump_json(item.get("tags") if isinstance(item.get("tags"), list) else []),
-                dump_json(item.get("usage") if isinstance(item.get("usage"), dict) else {}),
-                float(item.get("confidence") or 0),
-                str(item.get("source") or "auto"),
-                str(item.get("note") or ""),
-                created_at,
-                timestamp,
-            ),
+            (table_key, field, *attrs.values(), created_at, timestamp),
         )
         if not existing or str(existing["字段角色"] or "") != role:
             profile_changes.append((table_key, field))
+            redefined.setdefault(table_key, set()).add(field)
         changed += 1
     invalidate_field_profile_keys(connection, profile_changes)
+    for table_key, fields in redefined.items():
+        definitions_changed(connection, table_key, fields)
     return changed
 
 
@@ -2012,6 +2021,52 @@ def sample_field_values(connection: sqlite3.Connection, table_key: str, field: s
     return {str(row["value"]).strip() for row in rows if str(row["value"]).strip()}
 
 
+MIN_MATCH_DISTINCT = 12
+MIN_STRONG_COVERAGE = .70
+
+
+def field_value_overlap(left: set[str], right: set[str]) -> dict[str, Any]:
+    """Use the same two denominators for provisional samples and completed field scans."""
+    shared = len(left & right)
+    distinct = [len(left), len(right)]
+    return {
+        "shared": shared,
+        "distinct": distinct,
+        "coverage": [shared / count if count else 0.0 for count in distinct],
+    }
+
+
+def _relationship_evidence(
+    values: dict[str, Any], relevance: int, *, verified: bool,
+) -> dict[str, Any]:
+    overlap = min(values["coverage"])
+    evidence = relationship_candidate_evidence(relevance, overlap, samples_available=all(values["distinct"]))
+    if verified:
+        # A completed scan also measures type, grain and distinct support. Do not
+        # interpret high coverage of a tiny code list as a strong relationship.
+        confidence = values["confidence"] / 100
+        if overlap < MIN_STRONG_COVERAGE:
+            confidence = min(confidence, .89)
+        evidence["confidence"] = confidence
+        weak_support = min(values["distinct"]) < MIN_MATCH_DISTINCT or confidence < .70
+        if values["review"] or (weak_support and evidence["evidenceStatus"] in ("strong", "supported")):
+            evidence["evidenceStatus"] = "review-required"
+        elif evidence["evidenceStatus"] == "strong" and confidence < .90:
+            evidence["evidenceStatus"] = "supported"
+    else:
+        evidence["confidence"] = min(0.55, evidence["confidence"])
+        evidence["evidenceStatus"] = "unverified"
+    return {
+        **evidence,
+        "evidenceSource": "field-equivalence" if verified else "sample",
+        "coverage": values["coverage"],
+        "distinct": values["distinct"],
+        "shared": values["shared"],
+        "sampled": values.get("sampled", True),
+        "overlapRatio": round(overlap, 4),
+    }
+
+
 def saved_relationship_signatures(connection: sqlite3.Connection) -> set[tuple[str, str, str, str]]:
     signatures: set[tuple[str, str, str, str]] = set()
     if not table_exists(connection, RELATION_TABLE):
@@ -2100,6 +2155,22 @@ def recommend_relationships(connection: sqlite3.Connection, limit: int = 30) -> 
     first_position = {}
     for index, table_key in enumerate(table_keys):
         first_position.setdefault(table_key, index)
+    evidence_by_tables = {}
+    excluded = set()
+    if table_exists(connection, EQUIVALENCE_TABLE):
+        cache_store = EquivalenceStore(connection)
+        excluded = {k for k, row in cache_store.records("decision").items() if row["status"] == "不等价"}
+        order = {table: i for i, table in enumerate(module_by_table)}
+        for row in cache_store.records("result").values():
+            a, b = row["left"], row["right"]
+            if a["tableKey"] not in order or b["tableKey"] not in order:
+                continue
+            if order[a["tableKey"]] > order[b["tableKey"]]:
+                a, b = b, a
+                row = {**row, "coverage": row["coverage"][::-1], "distinct": row["distinct"][::-1],
+                           "nonempty": row.get("nonempty", [])[::-1]}
+            evidence_by_tables.setdefault((a["tableKey"], b["tableKey"]), {})[(a["field"], b["field"])] = row
+
     candidates_by_table = {
         table_key: relationship_candidate_fields(connection, table_key)
         for table_key in first_position
@@ -2142,6 +2213,9 @@ def recommend_relationships(connection: sqlite3.Connection, limit: int = 30) -> 
                         {"field": right_column, "usage": {"joinable": True}, "tags": ["exact-field-name"]},
                     ))
                     pair_fields.add((left_column, right_column))
+            known = evidence_by_tables.get((left_table, right_table), {})
+            for a, b in sorted(known.keys() - pair_fields):
+                candidate_pairs.append(({"field": a}, {"field": b}))
             for left_field_item, right_field_item in candidate_pairs:
                 left_field = str(left_field_item.get("field") or "")
                 right_field = str(right_field_item.get("field") or "")
@@ -2151,7 +2225,9 @@ def recommend_relationships(connection: sqlite3.Connection, limit: int = 30) -> 
                 if signature in seen or signature in saved_signatures:
                     continue
                 seen.add(signature)
-
+                if excluded and field_pair_key(left_table, left_field, right_table, right_field) in excluded:
+                    continue
+                cached = known.get((left_field, right_field))
                 score, name_reasons = name_score(left_field, right_field)
                 reasons = list(name_reasons)
                 left_usage = left_field_item.get("usage") if isinstance(left_field_item.get("usage"), dict) else {}
@@ -2169,25 +2245,42 @@ def recommend_relationships(connection: sqlite3.Connection, limit: int = 30) -> 
                 if tag_overlap:
                     score += min(18, 8 * len(tag_overlap))
                     reasons.append(f"语义标签一致：{'、'.join(tag_overlap)}")
-                if score < 55:
+                if cached:
+                    evidence = _relationship_evidence(cached, score, verified=True)
+                    reasons = ["复用字段等价覆盖证据", *cached["reasons"]]
+                    if cached["review"]:
+                        reasons.append("请先复核字段等价结果")
+                else:
+                    if score < 55:
+                        continue
+                    values = field_value_overlap(
+                        sampled_values(left_table, left_field), sampled_values(right_table, right_field),
+                    )
+                    score += round(min(values["coverage"]) * 38)
+                    if score < 70:
+                        continue
+                    evidence = _relationship_evidence(values, score, verified=False)
+                    reasons.insert(0, "字段等价待核验，当前仅有临时样本")
+                    if min(values["distinct"]) < MIN_MATCH_DISTINCT:
+                        reasons.append("非空不同值过少")
+                support = min(evidence["distinct"])
+                if support <= 1 or not evidence["shared"]:
+                    # Constants and pairs without a common value cannot locate a record.
                     continue
-
-                left_values = sampled_values(left_table, left_field)
-                right_values = sampled_values(right_table, right_field)
-                overlap = 0.0
-                if left_values and right_values:
-                    overlap = len(left_values & right_values) / max(1, min(len(left_values), len(right_values)))
-                    if overlap > 0:
-                        score += min(38, int(round(overlap * 38)))
-                        reasons.append(f"样本值重合 {round(overlap * 100)}%")
-
-                if score < 70:
-                    continue
-                evidence = relationship_candidate_evidence(
-                    score,
-                    overlap,
-                    samples_available=bool(left_values and right_values),
-                )
+                if support < MIN_MATCH_DISTINCT:
+                    evidence["confidence"] = min(.09, evidence["confidence"])
+                if cached and cached.get("nonempty") and not cached.get("sampled") and all(
+                    n > distinct for n, distinct in zip(cached["nonempty"], cached["distinct"])
+                ):
+                    reasons.insert(0, "两侧都有重复值，请先核对组合条件或汇总后行数")
+                    evidence["evidenceStatus"] = "review-required"
+                    evidence["confidence"] = min(.59, evidence["confidence"])
+                elif cached and cached.get("sampled"):
+                    # A truncated set is coverage evidence, never a uniqueness proof.
+                    reasons.insert(0, "仅能证明样本重合，请预览匹配键是否唯一、行数是否放大")
+                    evidence["evidenceStatus"] = "review-required"
+                    evidence["confidence"] = round(evidence["confidence"] * .69, 4)
+                score = round(evidence["confidence"] * 150)
                 left_name = module_by_table.get(left_table, {}).get("name", left_table)
                 right_name = module_by_table.get(right_table, {}).get("name", right_table)
                 map_arg = f"{left_field}:{right_field}"
@@ -2202,7 +2295,6 @@ def recommend_relationships(connection: sqlite3.Connection, limit: int = 30) -> 
                         "score": score,
                         "relevanceScore": score,
                         **evidence,
-                        "overlapRatio": round(overlap, 4),
                         "existing": False,
                         "reasons": reasons,
                         "previewCommand": (
@@ -2221,9 +2313,11 @@ def recommend_relationships(connection: sqlite3.Connection, limit: int = 30) -> 
             bool(item["existing"]),
             -float(item["confidence"]),
             -float(item["overlapRatio"]),
-            -int(item["relevanceScore"]),
+            -min(item["distinct"]),
             item["leftTableKey"],
             item["rightTableKey"],
+            item["fieldMappings"][0]["leftField"],
+            item["fieldMappings"][0]["rightField"],
         )
     )
     return recommendations[: max(0, int(limit))]

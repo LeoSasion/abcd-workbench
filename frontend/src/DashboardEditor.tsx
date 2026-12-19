@@ -1,3 +1,4 @@
+import { useStudio } from './InterfaceMode';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties, type Dispatch, type SetStateAction } from 'react';
 import Button from './Button';
 import Select from '@douyinfe/semi-ui/lib/es/select';
@@ -9,9 +10,10 @@ import {
   IconSetting,
   IconUpload,
 } from '@douyinfe/semi-icons';
-import { GridLayout, type Layout } from 'react-grid-layout';
+import { GridLayout, type EventCallback, type Layout } from 'react-grid-layout';
 import { noCompactor, transformStrategy } from 'react-grid-layout/core';
 import { WidgetCard } from './DashboardWidgetCard';
+import { dashboardDataRevision } from './dashboardMetricValue';
 import { DashboardLayoutSelectionToolbar } from './DashboardLayoutSelectionToolbar';
 import {
   DashboardCanvasHeader,
@@ -51,6 +53,10 @@ import type {
   TableViewConfig,
 } from './types';
 
+function sameGridCell(a: Layout[number], b?: Layout[number]) {
+  return b && a.i === b.i && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+}
+
 export function DashboardEditor({
   payload,
   widgets,
@@ -81,6 +87,7 @@ export function DashboardEditor({
   saveDashboard,
   dashboardDirty,
   refreshingDashboard,
+  refreshRevision,
   refreshDashboard,
   onSaveDrilldownView,
   openPanel,
@@ -107,7 +114,7 @@ export function DashboardEditor({
   setLayout: Dispatch<SetStateAction<Layout>>;
   addWidget: (type: DashboardWidget['type'], preset?: WidgetPreset) => void;
   addWidgetsFromRecommendations: (recommendations: WidgetRecommendation[]) => number;
-  onCreateBusinessDashboard: () => void;
+  onCreateBusinessDashboard: (tableKey: string) => void;
   businessDashboardBusy: boolean;
   duplicateWidget: (widget: DashboardWidget) => void;
   updateWidget: (widget: DashboardWidget) => void;
@@ -116,6 +123,7 @@ export function DashboardEditor({
   saveDashboard: () => void;
   dashboardDirty: boolean;
   refreshingDashboard: boolean;
+  refreshRevision: number;
   refreshDashboard: () => void;
   onSaveDrilldownView: (module: NavigationModule, config: Record<string, unknown>, name: string) => void;
   openPanel: (kind: Exclude<PanelKind, null>) => void;
@@ -123,10 +131,12 @@ export function DashboardEditor({
   onVersionRestored: (payload: DashboardDataPayload) => void;
 }) {
   const viewport = useViewportFloor();
+  const studio = useStudio();
   const effectiveEditMode = editMode && !readOnly;
   const setEffectiveEditMode = useCallback((value: boolean) => setEditMode(readOnly ? false : value), [readOnly, setEditMode]);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('components');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(studio && effectiveEditMode && selectedWidgetId ? 'properties' : 'components');
   const selectedWidget = widgets.find((widget) => widget.id === selectedWidgetId);
+  const dataRevision = useMemo(() => dashboardDataRevision(payload, refreshRevision), [payload, refreshRevision]);
   const tableModules = payload.config.navigation.filter(isWorkspaceTableModule);
   const tableModuleSignature = tableModules.map((module) => `${module.tableKey}:${module.name}`).join('|');
   const widgetSourceKeys = [...new Set(widgets.flatMap((widget) => getDashboardWidgetSourceSummary(payload, widget).tableKeys)
@@ -144,11 +154,11 @@ export function DashboardEditor({
   }, [initialRecommendationTableKey, tableModuleSignature]);
   const {
     exportSummary: selectedSourceSummary, exportFilteredCount, exportRequest: dashboardExportRequest, exportFilteredRows,
-    dropActive, zoom, setZoom, effectiveLayout, autoSizeLayout, autoArrangeLayout, onLayoutCommit,
+    dropActive, zoom, setZoom, effectiveLayout, autoSizeLayout, autoArrangeLayout, onLayoutCommit: commitGridLayout, retryCount, hasColumns,
     onCanvasDragOver, onCanvasDragLeave, onCanvasDrop,
     drilldown, setDrilldown, openWidgetDrilldown, setFieldFilter, clearFieldFilter, applyChartCrossFilter,
   } = useDashboardEditorController({
-    payload, widgets, exportWidget: selectedWidget, filters, setFilters, layout, setLayout, editMode: effectiveEditMode,
+    payload, dataRevision, widgets, exportWidget: selectedWidget, filters, setFilters, layout, setLayout, editMode: effectiveEditMode,
     setEditMode: setEffectiveEditMode, addWidget,
   });
   const gridPositionStrategy = useMemo(
@@ -202,6 +212,17 @@ export function DashboardEditor({
     () => new Map(effectiveLayout.map((item) => [String(item.i), item])),
     [effectiveLayout],
   );
+  const [gridRevision, setGridRevision] = useState(0);
+  const onLayoutCommit: EventCallback = (next, start, end) => {
+    if (!start || !end || !sameGridCell(start, end)) return commitGridLayout(next);
+    // RGL keeps displaced neighbours even when the dragged card returns to its original cell.
+    if (next.some(item => !sameGridCell(item, effectiveLayoutByWidgetId.get(item.i)))) {
+      setGridRevision(value => value + 1);
+    }
+  };
+  const catalogEntry = payload.config.dashboards.find(page => page.key === activeDashboardKey);
+  const stale = activeDashboard?.templateRevision && activeDashboard.templateRevision !== catalogEntry?.templateRevision;
+  const heading = (activeDashboard?.name ?? '仪表盘') + (stale ? catalogEntry ? ' · 已有更新' : ' · 原看板已删除' : '');
   const starterSource = tableModules.find((module) => module.tableKey === starterTableKey);
   const showStarterRecommendations = !widgets.length && !readOnly;
   const emptyCanvasRecommendations = useMemo(
@@ -234,19 +255,23 @@ export function DashboardEditor({
     setEffectiveEditMode(true);
     setInspectorTab('properties');
   }
+  const countReason = !hasColumns ? '没有可导出的字段' : retryCount ? undefined
+    : exportFilteredCount === undefined ? '正在核对明细行数'
+    : !exportFilteredCount ? '当前条件没有匹配明细' : undefined;
   return (
     <section className="workspace-editor">
       <DashboardEditorToolbar
-        dashboardName={activeDashboard?.name ?? '仪表盘'}
-        editMode={editMode}
+        dashboardName={heading}
+        editMode={effectiveEditMode}
         readOnly={readOnly}
         canvasWidthMode={canvasWidthMode}
         activeDashboardKey={activeDashboardKey}
         dashboardDirty={dashboardDirty}
         refreshingDashboard={refreshingDashboard}
         exportingDashboard={dashboardExportRequest.status === 'running' || dashboardExportRequest.status === 'canceling'}
-        exportActionLabel={selectedSourceSummary.exportActionLabel}
-        exportUnavailableReason={selectedSourceSummary.exportUnavailableReason}
+        exportActionLabel={retryCount && selectedSourceSummary.exportTableKey
+          ? '未取得行数，重试核对“' + selectedSourceSummary.exportName + '”' : selectedSourceSummary.exportActionLabel}
+        exportUnavailableReason={selectedSourceSummary.exportUnavailableReason ?? countReason}
         onChangeCanvasWidthMode={setCanvasWidthMode}
         onOpenFilter={() => openPanel('filter')}
         onRefresh={refreshDashboard}
@@ -257,7 +282,7 @@ export function DashboardEditor({
         onSave={saveDashboard}
       />
       <DashboardCanvasHeader
-        dashboardName={activeDashboard?.name ?? '仪表盘'}
+        dashboardName={heading}
         editMode={effectiveEditMode}
         dashboardDirty={dashboardDirty}
         widgetCount={widgets.length}
@@ -292,6 +317,17 @@ export function DashboardEditor({
             />
             {effectiveEditMode && (
               <DashboardLayoutSelectionToolbar
+                navigator={studio && widgets.length > 0 && <select className="su-jump" aria-label="定位画布组件" value="" onChange={event => {
+                  const index = widgets.findIndex(widget => widget.id === event.target.value);
+                  if (index < 0) return;
+                  selectLayoutWidget(widgets[index], { additive: false, source: 'pointer' });
+                  setInspectorTab('properties');
+                  setInspectorCollapsed(false);
+                  gridStageRef.current?.querySelectorAll('.layout-widget-shell')[index]?.scrollIntoView({ block: 'nearest' });
+                }}>
+                  <option value="" disabled>定位组件 · {widgets.length}</option>
+                  {widgets.map((widget, i) => <option key={widget.id} value={widget.id}>{i + 1} · {widget.title}</option>)}
+                </select>}
                 selectedCount={selectionCount}
                 primaryTitle={selectedWidget?.title}
                 onAlign={alignSelection}
@@ -304,6 +340,7 @@ export function DashboardEditor({
             <div className="dashboard-grid-stage" ref={gridStageRef}>
               {widgets.length ? (
                 <GridLayout
+                  key={gridRevision}
                   className="dashboard-grid"
                   width={gridWidth}
                   layout={effectiveLayout}
@@ -332,6 +369,7 @@ export function DashboardEditor({
                       >
                         {agentHighlighted && <span className="agent-widget-badge">AI 新增</span>}
                         <WidgetCard
+                          key={dataRevision}
                           widget={widget}
                           payload={payload}
                           themeRevision={themeRevision}
@@ -350,6 +388,7 @@ export function DashboardEditor({
                           onSetFieldFilter={setFieldFilter}
                           onClearFilter={clearFieldFilter}
                           onDrillDown={openWidgetDrilldown}
+                          onOpenView={onOpenView}
                         />
                       </div>
                     );
@@ -498,6 +537,7 @@ export function DashboardEditor({
             tab={inspectorTab}
             setTab={setInspectorTab}
             payload={payload}
+            filters={filters}
             tableModules={tableModules}
             tableModuleSignature={tableModuleSignature}
             widgets={widgets}
@@ -523,16 +563,17 @@ export function DashboardEditor({
         )}
       </div>
       {drilldown && (
-      <Suspense fallback={null}>
-        <LazyDashboardDrilldownPanel
+        <Suspense fallback={null}>
+          <LazyDashboardDrilldownPanel
             drilldown={drilldown}
+            dataRevision={dataRevision}
             payload={payload}
             filters={filters}
-          onClose={() => setDrilldown(null)}
-          onSaveDrilldownView={onSaveDrilldownView}
-          readOnly={readOnly}
-        />
-      </Suspense>
+            onClose={() => setDrilldown(null)}
+            onSaveDrilldownView={onSaveDrilldownView}
+            readOnly={readOnly}
+          />
+        </Suspense>
       )}
     </section>
   );

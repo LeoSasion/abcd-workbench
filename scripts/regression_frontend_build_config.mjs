@@ -52,7 +52,15 @@ assert(/port:\s*5173\b/.test(viteConfig), 'vite.config.ts dev server port must s
 assert(/'\/api':\s*['"]http:\/\/127\.0\.0\.1:8765['"]/.test(viteConfig), 'vite.config.ts /api proxy must target the local dashboard server.');
 assert(/chunkSizeWarningLimit:\s*600\b/.test(viteConfig), 'vite.config.ts chunk size warning limit should stay explicit.');
 
-const buildInvocationIndex = deployScript.indexOf('npm run build');
+const buildWrapper = fs.readFileSync(path.join(projectRoot, 'scripts', 'build_frontend.ps1'), 'utf8');
+const buildInvocationIndex = deployScript.indexOf('& $builder');
+assert(buildWrapper.includes('Get-Command npm.cmd -CommandType Application')
+  && buildWrapper.includes('& $nodeBuild --prefix frontend run build')
+  && buildWrapper.includes('if (-not $clockFault) { throw')
+  && buildWrapper.includes('if ($LASTEXITCODE -ne 0) { throw'),
+  'The shared build must run npm and reject all non-clock errors and failed retries.');
+assert(deployScript.includes('if (-not $SkipBuild -and -not $Rollback) {'),
+  'Only skip the build for prebuilt or rollback paths.');
 const buildFailureCheckIndex = deployScript.indexOf('if ($LASTEXITCODE -ne 0)');
 assert(buildInvocationIndex !== -1, 'deploy_frontend.ps1 must run the frontend build unless -SkipBuild is used.');
 assert(
@@ -60,9 +68,11 @@ assert(
   'deploy_frontend.ps1 must fail immediately when npm run build returns a non-zero exit code.',
 );
 for (const deploymentMutation of [
-  'Remove-Item -LiteralPath $targetDir',
-  'New-Item -ItemType Directory -Force $targetDir',
-  'Copy-Item -LiteralPath',
+  'regression_frontend_interfaces.mjs',
+  'Copy-Item -LiteralPath $source -Destination $stage',
+  'Move-Item -LiteralPath $targetDir -Destination $backup',
+  'Move-Item -LiteralPath $stage -Destination $targetDir',
+  'Move-Item -LiteralPath $backup -Destination $targetDir',
 ]) {
   const mutationIndex = deployScript.indexOf(deploymentMutation);
   assert(mutationIndex !== -1, `deploy_frontend.ps1 is missing expected deployment step: ${deploymentMutation}`);
@@ -72,6 +82,8 @@ for (const deploymentMutation of [
   );
 }
 
+assert(!deployScript.includes('Remove-Item -LiteralPath $targetDir'), 'Never delete the running bundle before staging its replacement');
+assert(deployScript.indexOf('Get-FrontendManifest $stage') < deployScript.indexOf('Move-Item -LiteralPath $targetDir'), 'Verify staged bytes before publication');
 for (const chunkName of ['vendor-grid', 'vendor-zrender', 'vendor-echarts', 'vendor-semi', 'vendor-react']) {
   assert(viteConfig.includes(`'${chunkName}'`), `vite.config.ts should keep manual chunk ${chunkName}.`);
 }

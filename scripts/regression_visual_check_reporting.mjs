@@ -36,7 +36,7 @@ try {
   await fs.mkdir(path.join(fixture, 'scripts', 'lib'), { recursive: true });
   for (const relative of [
     ...Object.values(scripts).map(({ script }) => script),
-    'lib/visual_audit_reporting.mjs', 'lib/browser_audit_runtime.mjs', 'lib/visual_theme.mjs', 'lib/visual_color.mjs',
+    'lib/fixture_url.mjs', 'lib/visual_audit_reporting.mjs', 'lib/browser_audit_runtime.mjs', 'lib/visual_theme.mjs', 'lib/visual_color.mjs',
   ]) {
     await fs.copyFile(path.join(projectRoot, 'scripts', relative), path.join(fixture, 'scripts', relative));
   }
@@ -112,7 +112,7 @@ exports.chromium = {
           primaryButton(label('Readable primary label', '14px', '400', white), readablePrimaryLabel), readablePrimaryLabel,
           hoverButton, hoverAsset,
         ];
-        const document = { documentElement: root, body: { getAttribute() { return bodyMode; } },
+        const document = { getAnimations: () => [], documentElement: root, body: { getAttribute() { return bodyMode; } },
           querySelector: (selector) => (contrastFixture && hoverTargets.get(selector)) || {},
           querySelectorAll: (selector) => contrastFixture && (selector.startsWith('.bi-shell button,') || selector.startsWith('button,.semi-button,')) ? targets : [],
         };
@@ -161,7 +161,7 @@ exports.chromium = {
               if (mode === 'sampler-error') throw new Error('fixture inspection failed');
               argument = argument?.colors ? { ...argument, colors: handle.value } : handle.value;
             }
-            return new Function('window', 'document', 'argument', 'return (' + callback + ')(argument);')(window, document, argument);
+            return new Function('window', 'document', 'requestAnimationFrame', 'argument', 'return (' + callback + ')(argument);')(window, document, fn => fn(), argument);
           },
           async evaluateHandle(callback) {
             const value = await this.evaluate(callback);
@@ -223,7 +223,7 @@ exports.chromium = {
       },
     }).then((output) => ({ ...output, code: 0 }), (error) => error);
     const expectedOk = !detail && cleanup.length === 0 && !['contrast', 'general-contrast'].includes(mode);
-    assert.equal(result.code, expectedOk ? 0 : 1, `${entry.script} ${mode}: ${result.stderr}`);
+    assert.equal(result.code, expectedOk ? 0 : 1, `${entry.script} ${mode}: ${result.stderr || result.stdout}`);
     const summaryPath = path.join(fixture, 'tmp', entry.output, 'summary.json');
     const json = await fs.readFile(summaryPath, 'utf8');
     const summary = JSON.parse(json);

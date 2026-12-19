@@ -32,15 +32,21 @@ export function normalizeFilterRuleArray(
   fallbackId: (field: string, index: number) => string,
 ) {
   if (!Array.isArray(filters)) return [];
+  const generatedIds = new Set<string>();
   return filters
     .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
     .map((item, index) => {
       const field = String(item.field ?? '').trim();
+      let id = String(item.id ?? fallbackId(field, index));
+      if (item.id == null) {
+        if (generatedIds.has(id)) id += `-${index}`;
+        generatedIds.add(id);
+      }
       return {
-        id: String(item.id ?? fallbackId(field, index)),
+        id,
         field,
         operator: normalizeFilterOperator(item.operator, fallback),
-        value: String(item.value ?? ''),
+        value: Array.isArray(item.value) ? JSON.stringify(item.value) : String(item.value ?? ''),
         enabled: item.enabled !== false,
       };
     })

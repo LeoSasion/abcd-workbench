@@ -95,7 +95,7 @@ requirePattern(
 );
 requirePattern(
   sourceWorkspaceText,
-  /icon=\{<IconRefresh aria-hidden="true" \/>\}[\s\S]*?>分析全部字段<\/Button>/,
+  /<IconRefresh aria-hidden="true" \/>分析全部字段<\/button>/,
   'source-analysis-icon-accessible-name-pollution',
   'The manual all-fields analysis button should expose only its visible action label.',
 );
@@ -121,7 +121,7 @@ for (const [action, api] of [['preview', 'previewRelationship'], ['analysis', 'q
   requirePattern(relationshipControllerText, new RegExp("runRequest\\('" + action + "',\\s*\\(options\\) => " + api + "\\(\\{[^;]*?\\}, options\\)"),
     'connector-relationship-' + action + '-missing-options', 'Relationship workbench reads should forward both workspace keys and the active AbortSignal.');
 }
-requirePattern(relationshipControllerText, /export type RelationshipSaveDraft = \{[\s\S]*?talentSync\?: DataRelationshipConfig\['talentSync'\]/, 'relationship-save-draft-drops-talent-sync', 'The shared relationship save type must preserve talent-specific sync bindings.');
+requirePattern(typesText, /export type RelationshipSaveDraft = \{[\s\S]*?talentSync\?: DataRelationshipConfig\['talentSync'\]/, 'relationship-save-draft-drops-talent-sync', 'The shared relationship save type must preserve talent-specific sync bindings.');
 requirePattern(relationshipControllerText, /relationshipRequest\.cancel\(\);[\s\S]*?setPreview\(null\);[\s\S]*?setAnalysisResult\(null\);[\s\S]*?\}, \[draft\.leftTableKey, draft\.rightTableKey, draft\.fieldMappings, draft\.relationFilters, draft\.preAggregationEnabled, draft\.preAggregationMeasures, draft\.joinType, relationshipRequest\.cancel\]\)/, 'relationship-draft-change-not-clearing-results', 'Changing relationship scope should cancel active work and clear preview and analysis results.');
 requirePattern(relationshipControllerText, /relationshipRequest\.cancel\(\);[\s\S]*?setAnalysisResult\(null\);[\s\S]*?\}, \[analysis\.dimensionSide, analysis\.dimensionField, analysis\.measureSide, analysis\.measureField, analysis\.aggregation, relationshipRequest\.cancel\]\)/, 'relationship-analysis-change-not-clearing-results', 'Changing relationship analysis fields should cancel active work and clear stale analysis results.');
 requirePattern(connectorSection, /onAddAnalysisWidget\(createRelationshipAnalysisWidget\([\s\S]*?createRelationshipAnalysisWidget\(/, 'relationship-widget-builder-not-delegated', 'RelationshipWorkspace should delegate both relationship result-to-widget conversions to the shared model.');
@@ -138,14 +138,19 @@ if (/dataMode:\s*'relationship'/.test(connectorSection)) findings.push({ rule: '
 const graphSection = relationshipGraphText;
 
 requirePattern(sourceWorkspaceText, /SourceQualityWorkbench[\s\S]*?fieldProfileItems=\{fieldProfileItems\}[\s\S]*?fieldConfigMap=\{fieldConfigMap\}/, 'source-field-profile-workbench-missing', 'SourceWorkspace should pass field profiles and semantic configuration to the dedicated quality workbench.');
-requirePattern(sourceQualityWorkbenchText, /selectedFieldItem[\s\S]*?source-quality-detail[\s\S]*?analysis\.stats/, 'source-field-profile-detail-missing', 'The source quality workbench should render the selected field type analysis.');
+const inspectorText = fs.readFileSync(path.join(projectRoot, 'frontend/src/SourceFieldInspector.tsx'), 'utf8');
+const checkResultsText = fs.readFileSync(path.join(projectRoot, 'frontend/src/SourceCheckResults.tsx'), 'utf8');
+requirePattern(sourceQualityWorkbenchText, /selectedFieldItem[\s\S]*?<SourceFieldInspector key=/, 'source-field-inspector-missing', 'Changing columns must dispose the old check request.');
+requirePattern(checkResultsText, /readFieldHistory[\s\S]*?analysis\.stats/, 'source-field-profile-detail-missing', 'Historical analysis must remain available on demand.');
+requirePattern(`${relationshipWorkspaceText}\n${graphSection}`, /relationshipEdgeFilter[\s\S]*?visibleRelationshipEdges[\s\S]*?<RelationshipNavigator[\s\S]*?搜索关系列表[\s\S]*?visibleEdges/, 'relationship-graph-missing-search-filter', 'The workspace asset navigator should filter relationships and pass the same visible edge model to the canvas.');
 requirePattern(assetPanelText, /area !== 'connectors'[\s\S]*?relationship-asset-navigator-host[\s\S]*?aria-label="当前工作区关系列表"/, 'relationship-asset-sidebar-host-missing', 'The relationship area should replace its generic asset search and singleton graph item with the workspace relationship navigator host.');
 if (/<strong>关联图<\/strong>/.test(assetPanelText)) findings.push({ rule: 'relationship-singleton-asset-returned', detail: 'The unique workspace graph must not be represented as a redundant asset-list item.' });
 requirePattern(graphSection, /aria-pressed=\{active\}/, 'relationship-navigator-active-state-missing', 'Relationship navigation must expose the active relationship to assistive technology.');
 for (const iconName of ['IconTickCircle', 'IconInfoCircle', 'IconAlertCircle']) requirePattern(graphSection, new RegExp(`<${iconName}\\s`), `relationship-status-icon-${iconName}-missing`, 'Relationship navigation must preserve distinct validated, system-reference, and pending status icons.');
 requirePattern(appText, /relationshipNavigatorHostRef=\{setRelationshipNavigatorHost\}[\s\S]*?relationshipNavigatorHost=\{relationshipNavigatorHost\}/, 'relationship-sidebar-host-not-shared', 'The application should connect the asset navigation host to the relationship workspace.');
 if (/relationshipModelMode|onFocusModeChange/.test(`${appText}\n${relationshipWorkspaceText}`)) findings.push({ rule: 'relationship-navigation-auto-collapsed', detail: 'Entering the relationship model canvas must not automatically hide the workspace relationship list.' });
-requirePattern(relationshipWorkspaceText, /useState<RelationshipEdgeFilter>\('priority'\)[\s\S]*?relationshipEdgeFilter === 'priority'[\s\S]*?!systemReference[\s\S]*?!edge\.saved[\s\S]*?!edge\.usedWidgets\.length[\s\S]*?relationshipQualityClass\(edge\) !== 'strong'/, 'relationship-weak-candidates-visible-by-default', 'Relationship overview should hide weak, unused recommendations until the user selects the all-candidates filter.');
+requirePattern(`${relationshipWorkspaceText}\n${graphSection}`, /useState<RelationshipEdgeFilter>\('priority'\)[\s\S]*?filter === 'priority'[\s\S]*?!systemReference[\s\S]*?!edge\.saved[\s\S]*?!edge\.usedWidgets\.length[\s\S]*?relationshipQualityClass\(edge\) !== 'strong'/, 'relationship-weak-candidates-visible-by-default', 'Relationship overview should hide weak, unused recommendations until the user selects the all-candidates filter.');
+requirePattern(graphSection, /RelationshipOverviewCanvas[\s\S]*?RelationshipModelCanvas[\s\S]*?tableViews[\s\S]*?visibleEdges/, 'relationship-graph-missing-shared-dual-view', 'Overview and model canvases should switch over the same filtered table and edge model.');
 requirePattern(graphSection, /aria-label="关系画布模式"[\s\S]*?概览[\s\S]*?建模/, 'relationship-graph-missing-mode-switch', 'Relationship graph should expose an accessible overview/model mode switch.');
 requirePattern(relationshipWorkspaceText, /function openCanvasRelationshipEdge[\s\S]*?loadRelationshipEdge\(edge\)[\s\S]*?onLoadEdge=\{openCanvasRelationshipEdge\}[\s\S]*?onSaveEdge=\{openCanvasRelationshipEdge\}/, 'relationship-graph-save-route-not-editor', 'Both graph load and preview-save actions should route ordinary edges to the shared editor and reference edges to their dedicated builder.');
 requirePattern(graphSection, /onSaveEdge: \(edge: RelationshipGraphEdge\) => void;[\s\S]*?onClick=\{\(\) => onSaveEdge\(selectedEdge\)\}/, 'relationship-graph-save-callback-not-void', 'The graph preview-save action should be a synchronous editor-opening callback rather than a persistence promise.');
@@ -154,12 +159,12 @@ requirePattern(relationshipOverviewCanvasText, /tableViews[\s\S]*?edges\.map[\s\
 requirePattern(relationshipModelCanvasText, /Handle[\s\S]*?onConnectFields[\s\S]*?onNodesChange=\{onNodesChange\}[\s\S]*?onNodeDragStop=\{\(_, node\) => writeStoredLayout/, 'relationship-model-canvas-incomplete', 'Model canvas should support field handles, draft connections, and persistent node layout.');
 requirePattern(relationshipCanvasModelText, /buildRelationshipTableViews[\s\S]*?edgeStateByField[\s\S]*?tableModules\.map/, 'relationship-canvas-model-not-shared', 'Both canvases should derive table nodes from one shared presentation model.');
 requirePattern(relationshipDraftEditorText, /全部字段同时满足[\s\S]*?添加映射[\s\S]*?fieldMappings\.map[\s\S]*?删除字段映射/, 'relationship-multi-mapping-editor-missing', 'Relationship draft editor should add, remove, and edit every composite-key field mapping.');
-requirePattern(relationshipDraftEditorText, /右表限定[\s\S]*?relationFilters\.map[\s\S]*?右表预聚合[\s\S]*?preAggregationMeasures\.map/, 'relationship-scope-editor-missing', 'Relationship draft editor should edit relation-level right filters and pre-aggregation measures.');
+requirePattern(relationshipDraftEditorText, /来源表限定[\s\S]*?relationFilters\.map[\s\S]*?补充哪些字段[\s\S]*?preAggregationMeasures\.map/, 'relationship-scope-editor-missing', 'Relationship draft editor should edit relation-level right filters and pre-aggregation measures.');
 requirePattern(typesText, /DataRelationshipPreAggregationMeasure[\s\S]*?aggregation:\s*'none'\s*\|\s*Exclude<RelationshipAggregation/, 'relationship-passthrough-type-missing', 'No-calculation passthrough must remain a pre-aggregation-only mode instead of leaking into ordinary chart aggregations.');
 requirePattern(relationshipDraftEditorText, /<option value="none">不计算（唯一匹配）<\/option>[\s\S]*?每个左表行最多匹配 1 条右表记录/, 'relationship-passthrough-editor-missing', 'The relationship editor should expose and explain no-calculation unique-match passthrough.');
 requirePattern(fieldSemanticsText, /RELATIONSHIP_NUMERIC_CONFIGURED_TYPES = new Set\(\['number', 'numeric', 'currency', 'percent'\]\)[\s\S]*?relationshipPreAggregationFieldCapabilities[\s\S]*?!RELATIONSHIP_NUMERIC_CONFIGURED_TYPES\.has\(configuredType\)[\s\S]*?blockedRoleLabels[\s\S]*?profile\.numericRatio === 1[\s\S]*?samples\.every\(isStrictNumericSample\)/, 'relationship-strict-field-capability-missing', 'Pre-aggregation field capability must accept every supported numeric configured type while still respecting semantic roles and requiring every sampled value to be numeric.');
-requirePattern(relationshipControllerText, /normalizePreAggregationMeasureForField[\s\S]*?aggregation: 'none'[\s\S]*?adjustedMeasureCount[\s\S]*?const aggregation = rightPreAggregationFieldCapabilities\[field\]\?\.numeric \? 'sum' : 'none'[\s\S]*?function updatePreAggregationMeasure[\s\S]*?normalizePreAggregationMeasureForField/, 'relationship-pre-aggregation-state-invariant-missing', 'The relationship controller must normalize old drafts, field switches, and newly added nonnumeric measures to passthrough.');
-requirePattern(relationshipDraftEditorText, /numericAggregationOptions[\s\S]*?<option value="sum">[\s\S]*?<option value="max">[\s\S]*?rightPreAggregationFieldCapabilities[\s\S]*?capability\.numeric && numericAggregationOptions[\s\S]*?文本、日期、标识、状态和混合字段只提供/, 'relationship-pre-aggregation-options-not-type-gated', 'Nonnumeric fields must only render no-calculation passthrough while numeric fields retain aggregate choices.');
+requirePattern(relationshipControllerText, /normalizePreAggregationMeasureForField[\s\S]*?aggregation: 'none'[\s\S]*?adjustedMeasureCount[\s\S]*?aggregation: 'none', outputField: field[\s\S]*?function updatePreAggregationMeasure[\s\S]*?normalizePreAggregationMeasureForField/, 'relationship-pre-aggregation-state-invariant-missing', 'The relationship controller must normalize old drafts, field switches, and newly added nonnumeric measures to passthrough.');
+requirePattern(relationshipDraftEditorText, /numericAggregationOptions[\s\S]*?<option value="sum">[\s\S]*?<option value="max">[\s\S]*?rightPreAggregationFieldCapabilities[\s\S]*?capability\.numeric && numericAggregationOptions[\s\S]*?文本、日期、编号、状态和混合字段只提供/, 'relationship-pre-aggregation-options-not-type-gated', 'Nonnumeric fields must only render no-calculation passthrough while numeric fields retain aggregate choices.');
 requirePattern(relationshipAnalysisPanelsText, /passthroughMeasureCount[\s\S]*?原值唯一匹配[\s\S]*?passthroughDuplicateMatchedKeyGroups/, 'relationship-passthrough-preview-evidence-missing', 'The preview should show whether original-value passthrough passed its unique-match check.');
 requirePattern(relationshipModelCanvasText, /edges\.flatMap[\s\S]*?edge\.fieldMappings\.map[\s\S]*?同时满足 · \$\{edge\.fieldMappings\.length\} 字段/, 'relationship-model-composite-lines-missing', 'Full model canvas should render every field mapping in a composite relationship.');
 requirePattern(relationshipOverviewCanvasText, /edge\.fieldMappings\.length > 1[\s\S]*?同时满足[\s\S]*?字段/, 'relationship-overview-composite-label-missing', 'Overview canvas should label composite relationships as a group of fields that must all match.');
@@ -176,11 +181,12 @@ requirePattern(relationshipToolsText, /def build_relationship_query[\s\S]*?passt
 requirePattern(relationshipToolsText, /def relationship_field_calculation_capabilities[\s\S]*?TABLE_FIELD_TABLE[\s\S]*?NUMERIC_RELATIONSHIP_FIELD_TYPES[\s\S]*?NON_NUMERIC_RELATIONSHIP_ROLES[\s\S]*?NULLIF\(TRIM\(CAST\([\s\S]*?try_cast\(REPLACE\([\s\S]*?AS DOUBLE\)[\s\S]*?COUNT\(\*\) FILTER[\s\S]*?isfinite\([\s\S]*?invalid_count[\s\S]*?def require_pre_aggregation_field_types/, 'relationship-backend-field-type-capability-missing', 'Backend pre-aggregation must accept supported numeric configured types, reject semantic nonnumeric fields, and validate every nonempty value with DuckDB finite-decimal coercion.');
 forbidPattern(relationshipToolsText, /SQL_REAL_LITERAL_PATTERN|is_finite_sql_real_literal|abcd_is_finite_sql_real|create_function\(/, 'relationship-sqlite-numeric-compatibility-returned', 'DuckDB-only relationship capability checks must not restore the SQLite UDF compatibility path.');
 requirePattern(serverText, /pre_aggregation = normalize_pre_aggregation[\s\S]*?require_pre_aggregation_field_types\(connection, right_table_key, pre_aggregation\)/, 'relationship-save-field-type-gate-missing', 'Relationship save, preview, and query normalization must enforce backend field type capability.');
-requirePattern(tableQueryToolsText, /passthrough_unique_match_conflicts[\s\S]*?measure\["aggregation"\] == "none"[\s\S]*?qualified\(relation_alias, output_field\)[\s\S]*?numeric_external_fields/, 'relationship-passthrough-detail-guard-missing', 'Detail enrichment must re-check unique matches, preserve unmatched passthrough nulls, and distinguish text from numeric sorting.');
+requirePattern(tableQueryToolsText, /passthrough_conflicts = passthrough_unique_match_conflicts\([\s\S]*?passthrough_capabilities = relationship_field_calculation_capabilities\([\s\S]*?right_measure_sql\(relation_alias, match_field, measure\)[\s\S]*?measure\["aggregation"\] != "none" or passthrough_capabilities\[measure\["field"\]\]\["numeric"\][\s\S]*?numeric_external_fields\.add\(output_field\)/, 'relationship-passthrough-detail-guard-missing', 'Detail enrichment must re-check unique matches and apply the shared projection and numeric sorting rules.');
+requirePattern(relationshipToolsText, /def right_measure_sql[\s\S]*?measure\["aggregation"\] == "none":\s+return column[\s\S]*?qualified\(alias, match_field\)\} IS NULL THEN 0 ELSE \{column\}/, 'relationship-unmatched-vs-null-missing', 'Passthrough must preserve null. Only an unmatched aggregate receives zero.');
 requirePattern(tableQueryToolsText, /def build_external_detail_source[\s\S]*?require_pre_aggregation_field_types[\s\S]*?def build_detail_query[\s\S]*?raw_columns = payload\.get\("columns"\)[\s\S]*?normalize_columns\(native_analysis_columns, None\)/, 'relationship-legacy-invalid-external-field-isolation-missing', 'Invalid legacy external aggregates must not break default native detail queries and must fail when explicitly used.');
 requirePattern(relationshipToolsText, /matchableSourceTotal[\s\S]*?matchedRightTotal[\s\S]*?excludedEmptyKeyTotal[\s\S]*?unmatchedRightTotal[\s\S]*?preAggregationDifference[\s\S]*?joinedDifference/, 'relationship-safe-reconciliation-baselines-missing', 'Relationship reconciliation should distinguish safe preservation from empty-key and unmatched-right amounts.');
 requirePattern(relationshipToolsText, /left_sample_columns = list\(dict\.fromkeys\(left_mapping_fields\)\)[\s\S]*?right_sample_columns = list\(dict\.fromkeys\(\[\*right_mapping_fields, \*aggregated_output_fields\]\)\)/, 'relationship-preview-columns-not-scoped', 'Relationship previews should return only selected mapping fields and pre-aggregation outputs.');
-requirePattern(validationText, /rowInflationRate > 1 \+ INFLATION_TOLERANCE[\s\S]*?preAggregationDifference[\s\S]*?joinedDifference[\s\S]*?status: 'validated'/, 'relationship-validation-client-gate-missing', 'The frontend should only promote previews without inflation or reconciliation differences.');
+requirePattern(validationText, /rowInflationRate > 1\)[\s\S]*?preAggregationDifference[\s\S]*?joinedDifference[\s\S]*?status: 'validated'/, 'relationship-validation-client-gate-missing', 'The frontend should only promote previews without inflation or reconciliation differences.');
 requirePattern(validationText, /passthroughDuplicateMatchedKeyGroups[\s\S]*?唯一匹配[\s\S]*?passthroughConflicts === 0 && metrics\.rowInflationRate/, 'relationship-passthrough-client-gate-missing', 'The frontend validation gate should explain unique-match conflicts without replacing backend enforcement.');
 requirePattern(metadataImpactText, /getRelationshipValidationState[\s\S]*?importedAt > validatedAt[\s\S]*?validationState/, 'relationship-validation-expiry-missing', 'A source refresh after validation should downgrade the relationship to stale.');
 requirePattern(relationshipModelText, /待验证草案/, 'relationship-validation-draft-language-missing', 'Relationship status copy should explain saved drafts.');
@@ -201,14 +207,16 @@ requirePattern(relationshipWorkspaceText, /function closeRelationshipCreateDialo
 requirePattern(relationshipWorkspaceText, /const relationshipAnalysisReady = enabled && matchingSavedRelationship\?\.enabled !== false[\s\S]*?getRelationshipValidationState\(analyticalPayload, matchingSavedRelationship\) === 'validated'[\s\S]*?ready=\{relationshipAnalysisReady\}/, 'relationship-analysis-validation-gate-missing', 'Relationship trial should stay ready only while the relation is enabled and currently validated.');
 requirePattern(relationshipWorkspaceText, /canBuildAnalyticalRelationship = tableModules\.length >= 2[\s\S]*?canBuildTalentRelationship = tableModules\.length >= 1[\s\S]*?配置达人关联/, 'relationship-single-table-talent-entry-missing', 'One business table should still allow the dedicated talent reference relationship even when generic cross-table modeling is unavailable.');
 requirePattern(typesText, /export interface ReferenceSourceConfig[\s\S]*?kind:\s*'system-reference'(?:\s*\|\s*string)?[\s\S]*?relationshipKeyFields:\s*string\[\][\s\S]*?deletionPolicy[\s\S]*?referenceSources\?:\s*ReferenceSourceConfig\[\]/, 'relationship-reference-source-payload-missing', 'The dashboard payload should describe system reference sources and their explicit join keys separately from ordinary navigation tables.');
-requirePattern(relationshipWorkspaceText, /const referenceSources[\s\S]*?payload\.config\.referenceSources[\s\S]*?source\.exists[\s\S]*?buildWorkspaceRelationshipGraphs\(payload, analyticalPayload, referenceSources\)[\s\S]*?<RelationshipGraphView[\s\S]*?referenceSources=\{referenceSources\}[\s\S]*?referenceEdges=\{referenceGraphEdges\}/, 'relationship-system-reference-wiring-missing', 'Relationship modeling should wire existing system reference sources and their saved edges into the graph.');
+requirePattern(relationshipWorkspaceText, /const referenceSources[\s\S]*?payload\.config\.referenceSources[\s\S]*?source\.exists[\s\S]*?buildWorkspaceRelationshipGraphs\(payload, analyticalPayload, referenceSources\)[\s\S]*?<RelationshipGraphView[\s\S]*?referenceSources=\{referenceSources\}[\s\S]*?referenceEdgeKeys=\{referenceEdgeKeys\}/, 'relationship-system-reference-wiring-missing', 'Relationship modeling should wire existing system reference sources and their saved edges into the graph.');
 requirePattern(relationshipWorkspaceText, /setSelectedRelationshipEdgeKey\(''\);[\s\S]*?setRelationshipEdgeSearch\(''\);[\s\S]*?setRelationshipEdgeFilter\('priority'\);[\s\S]*?recommendationRequest\.abandon\(\);[\s\S]*?\}, \[workspaceScopeKey, recommendationRequest\.abandon\]\);/, 'relationship-workspace-reset-missing', 'Relationship navigation selection, search, and filter should reset when the active workspace changes.');
 requirePattern(relationshipCanvasModelText, /RelationshipTableView[\s\S]*?connectableFields:\s*string\[\][\s\S]*?kind:\s*'table'\s*\|\s*'system-reference'[\s\S]*?locked:\s*boolean[\s\S]*?relationshipKeyFields:\s*source\.pluginEnabled \? source\.relationshipKeyFields : \[\][\s\S]*?connectableFields:\s*source\.relationshipKeyFields\.filter/, 'relationship-system-reference-table-model-missing', 'The shared canvas model should preserve system-reference protection, expose declared relationship keys only while the plugin is enabled, and render no dead drag handles for a disabled reference source.');
 requirePattern(relationshipOverviewCanvasText, /system-reference[\s\S]*?系统引用|系统引用[\s\S]*?system-reference/, 'relationship-overview-system-reference-style-missing', 'The overview canvas should identify system-reference nodes with both a class and visible text.');
 requirePattern(relationshipModelCanvasText, /system-reference[\s\S]*?系统引用|系统引用[\s\S]*?system-reference/, 'relationship-model-system-reference-style-missing', 'The model canvas should identify system-reference nodes with both a class and visible text.');
 requirePattern(relationshipModelCanvasText, /const fieldConnectable = isConnectable && data\.connectableFields\.includes\(field\.name\)[\s\S]*?isConnectable=\{fieldConnectable\}[\s\S]*?isConnectableStart=\{fieldConnectable\}[\s\S]*?isConnectableEnd=\{fieldConnectable\}[\s\S]*?connectableFieldsByTable\.get\(connection\.source\)\?\.has\(sourceField\)[\s\S]*?connectableFieldsByTable\.get\(connection\.target\)\?\.has\(targetField\)/, 'relationship-system-reference-key-drag-missing', 'Both canvas handles should admit only fields explicitly allowed by the table model, including the talent reference unique key.');
-requirePattern(relationshipWorkspaceText, /function openCanvasDraftConnection[\s\S]*?referenceSource\.relationshipKeyFields\.includes\(referenceField\)[\s\S]*?setTalentDraftConnection\(\{[\s\S]*?sourceField:[\s\S]*?setShowTalentRelationshipBuilder\(true\)[\s\S]*?draftConnection=\{talentDraftConnection \?\? undefined\}[\s\S]*?onCreateDraftConnection=\{openCanvasDraftConnection\}/, 'relationship-system-reference-special-builder-missing', 'Dragging to the talent reference key should prefill the dedicated talent builder instead of entering the generic relationship editor.');
-requirePattern(relationshipGraphText, /const existingEdge = \[\.\.\.edges, \.\.\.referenceEdges\]\.find[\s\S]*?onSelectEdge\(existingEdge\.key\)[\s\S]*?onLoadEdge\(existingEdge\)/, 'relationship-reference-duplicate-edge-missing', 'Reference and ordinary edges should share duplicate detection before opening a new draft.');
+requirePattern(`${relationshipCanvasModelText}\n${relationshipWorkspaceText}`, /function resolveCanvasReference[\s\S]*?referenceSource\.relationshipKeyFields\.includes\(referenceField\)[\s\S]*?sourceField:[\s\S]*?setTalentDraftConnection\(target\)[\s\S]*?setShowTalentRelationshipBuilder\(true\)[\s\S]*?draftConnection=\{talentDraftConnection \?\? undefined\}[\s\S]*?onCreateDraftConnection=\{openCanvasDraftConnection\}/, 'relationship-system-reference-special-builder-missing', 'Dragging to the talent reference key should prefill the dedicated talent builder instead of entering the generic relationship editor.');
+requirePattern(talentRelationshipSectionText, /draftConnection\?: \{ tableKey: string; sourceField: string \}[\s\S]*?requestedTableKey = currentTableKey \?\? draftConnection\?\.tableKey[\s\S]*?!open \|\| !requestedTableKey[\s\S]*?setTableKey\(requestedTableKey\)[\s\S]*?field: currentTableKey \? currentSourceField : draftConnection\?\.sourceField/, 'relationship-talent-drag-prefill-missing', 'The dedicated talent builder should consume the canvas table and field prefill without saving automatically.');
+requirePattern(relationshipControllerText, /const reverse = target !== pair.leftTableKey[\s\S]*?mappings.findIndex[\s\S]*?selectedMapping: index/, 'relationship-symmetric-draft-missing', 'Drawing either direction must focus an existing mapping or append to the same draft.');
+requirePattern(relationshipWorkspaceText, /resolveCanvasReference\(connection, referenceSources, referenceGraphEdges\)[\s\S]*?openCanvasRelationshipEdge\(target.existing\)/, 'relationship-reference-reuse-missing', 'An existing system reference must open its dedicated editor.');
 requirePattern(relationshipModelCanvasText, /biRelationshipModelLayout:v2[\s\S]*?NodeResizeControl[\s\S]*?onResizeEnd[\s\S]*?writeStoredLayout[\s\S]*?aria-expanded=\{hiddenFieldCount === 0\}[\s\S]*?展开更多字段[\s\S]*?收起字段/, 'relationship-node-resize-expand-missing', 'Model nodes should persist mouse resizing and provide an accessible incremental field expand/collapse control.');
 requirePattern(stylesText, /relationship-model-canvas \.react-flow__node \{ width: 288px; min-width: 288px; \}[\s\S]*?relationship-table-fields \{ min-height: 0; overflow: hidden; \}[\s\S]*?relationship-table-node-footer[\s\S]*?relationship-node-resize-control/, 'relationship-node-scrollbar-free-layout-missing', 'Model nodes should use the wider scrollbar-free field viewport with visible footer and resize affordance.');
 requirePattern(graphSection, /const selectedIsReference[\s\S]*?RelationshipStatusLabel status=\{relationshipDisplayStatus\(selectedEdge, selectedIsReference\)\}[\s\S]*?selectedIsReference \? '只读关系'[\s\S]*?\{!selectedIsReference && \([\s\S]*?relationship-edge-actions/, 'relationship-system-reference-selection-boundary-missing', 'Reference edges may be inspected from the left navigator but must keep all generic write actions behind the read-only guard.');
@@ -220,7 +228,7 @@ if (/className="relationship-mapping-editor"/.test(connectorSection)) findings.p
 requirePattern(`${assetPanelText}\n${relationshipWorkspaceText}\n${graphSection}`, /relationship-asset-navigator-host[\s\S]*?createPortal\([\s\S]*?<RelationshipNavigator[\s\S]*?relationship-two-pane-workbench[\s\S]*?RelationshipOverviewCanvas[\s\S]*?relationship-inspector[\s\S]*?onLoadEdge\(selectedEdge\)[\s\S]*?onAnalyze\(selectedEdge\.relationship\)/, 'relationship-model-library-not-top-level', 'The workspace asset sidebar should own relationship navigation while the unique graph keeps canvas, inspector, edit, and validated trial actions.');
 requirePattern(relationshipWorkspaceText, /\{showRelationshipTrial && canBuildAnalyticalRelationship && \([\s\S]*?relationship-trial-workspace[\s\S]*?<RelationshipAnalysisPanel[\s\S]*?ready=\{relationshipAnalysisReady\}/, 'relationship-trial-panel-not-delegated', 'Validated relationship trial controls should render in their own focused surface instead of beside the editor.');
 requirePattern(relationshipAnalysisPanelsText, /ready,[\s\S]*?<strong>关系试算<\/strong>[\s\S]*?disabled=\{!ready\}[\s\S]*?运行试算[\s\S]*?加入仪表盘[\s\S]*?result\.rows\.map/, 'relationship-analysis-panel-incomplete', 'The relationship trial child should enforce validation while keeping controls, results, and dashboard insertion visible.');
-requirePattern(relationshipAnalysisPanelsText, /关联预览[\s\S]*?复合键匹配率[\s\S]*?行数膨胀率[\s\S]*?退款金额对账[\s\S]*?preview\.rows\.slice\(0, 20\)/, 'relationship-preview-panel-incomplete', 'The relationship preview child should keep validation metrics, reconciliation, and sample rows visible.');
+requirePattern(relationshipAnalysisPanelsText, /关联预览[\s\S]*?复合键匹配率[\s\S]*?行数膨胀率[\s\S]*?关联指标对账[\s\S]*?preview\.rows\.slice\(0, 20\)/, 'relationship-preview-panel-incomplete', 'The relationship preview child should keep validation metrics, reconciliation, and sample rows visible.');
 requirePattern(relationshipAnalysisPanelsText, /有效键[\s\S]*?可归因[\s\S]*?空键排除[\s\S]*?未归因[\s\S]*?安全差额/, 'relationship-reconciliation-ui-ambiguous', 'The preview should separate safe reconciliation differences from intentionally unattributed amounts.');
 requirePattern(graphSection, /relationship-mini-preview[\s\S]*?selectedPreview\.leftTable[\s\S]*?relationshipJoinTypeLabel\(selectedEdge\.joinType\)[\s\S]*?selectedPreview\.rightTable[\s\S]*?selectedEdge\.fieldMappings\.map/, 'relationship-inspector-preview-incomplete', 'The selected relationship inspector should keep its independent two-node preview and every field mapping synchronized with the active edge.');
 requirePattern(graphSection, /RelationshipValidationHistory[\s\S]*?disabled=\{!selectedEdge\.enabled \|\| selectedEdge\.validationState !== 'validated'\}[\s\S]*?onAnalyze\(selectedEdge\.relationship\)/, 'relationship-unavailable-trial-enabled', 'The inspector should disable trial for stopped, draft, or stale relationships.');
@@ -233,7 +241,7 @@ requirePattern(metadataImpactText, /recommendation\.fieldMappings[\s\S]*?saved:\
 requirePattern(metadataImpactText, /buildRelationshipWidgetMigrationPlan[\s\S]*?groupFields[\s\S]*?relationship\.measure[\s\S]*?module\.config\.filters[\s\S]*?compatible:/, 'relationship-widget-migration-plan-incomplete', 'Relationship changes should evaluate every dependent widget dimension, measure, and local filter before migration.');
 requirePattern(relationshipControllerText, /saveRelationshipAsNew[\s\S]*?relationKey:\s*undefined[\s\S]*?migrateRelationshipWidgets[\s\S]*?force:\s*true[\s\S]*?migrateWidgets:\s*true/, 'relationship-change-alternatives-missing', 'Used relationships should offer an independent save-as-new path and an explicit widget migration path.');
 requirePattern(relationshipDraftEditorText, /选择处理方式[\s\S]*?migrationItems\.map[\s\S]*?另存为新关系[\s\S]*?更新并迁移/, 'relationship-impact-alternatives-ui-missing', 'The impact card should expose migration compatibility and both safe alternatives.');
-requirePattern(relationshipApiText, /force\?: boolean;[\s\S]*?migrateWidgets\?: boolean;[\s\S]*?relationshipMigrationReceipt/, 'relationship-migration-api-contract-missing', 'The relationship save API should carry explicit migration intent and return a migration receipt.');
+requirePattern([typesText, relationshipApiText].join('\n'), /export type RelationshipSaveDraft = \{[\s\S]*?confirmedWidgets\?:[\s\S]*?force\?: boolean;[\s\S]*?migrateWidgets\?: boolean;[\s\S]*?function saveRelationship\(payload: Omit<RelationshipSaveDraft, 'relationFilters'>[\s\S]*?relationshipMigrationReceipt[\s\S]*?postJson\('\/api\/relationships', payload, options\)/, 'relationship-migration-api-contract-missing', 'The relationship save API should carry explicit migration intent and return a migration receipt.');
 requirePattern(dashboardWidgetCatalogText, /^def build_relationship_widget_migration_plan\([\s\S]*?^def migrate_relationship_widgets\(/m, 'relationship-widget-migration-owner-missing', 'The widget catalog should own migration planning and application.');
 forbidPattern(serverText, /^def (?:build_relationship_widget_migration_plan|migrate_relationship_widgets)\(/m, 'relationship-widget-migration-redeclared', 'The HTTP server should use the catalog functions.');
 requirePattern(serverText, /from dashboard_widget_catalog import \([\s\S]*?build_relationship_widget_migration_plan,[\s\S]*?migrate_relationship_widgets,[\s\S]*?def save_relationship\(self\)[\s\S]*?migration_plan = build_relationship_widget_migration_plan\(connection,[\s\S]*?"migrateWidgets"[\s\S]*?if incompatible:[\s\S]*?def mutation\(target:[\s\S]*?migrate_relationship_widgets\(target,[\s\S]*?self\.commit_audited_mutation\(\s*connection,\s*audit_spec,\s*mutation,[\s\S]*?relationshipMigrationReceipt/, 'relationship-server-atomic-migration-missing', 'The server should reject incompatible widgets and migrate compatible widget configs in the relationship save transaction.');
@@ -303,7 +311,7 @@ function assertTalentRelationshipFieldDraft() {
   assert.deepEqual(values(), ['other', '备用ID', '', ''], 'Changing the ID and refreshing an equivalent payload must retain explicit clears.');
   const form = render(() => TalentRelationshipSection(props));
   descendants(form).find((item) => item.type === 'button' && item.props.children === '更新关联').props.onClick();
-  assert.deepEqual(writes, [{ ...existing, fieldMappings: [{ leftField: '达人ID', rightField: '备用ID' }], validation: { status: 'draft' }, preAggregation: null, talentSync: { fieldBindings: [], timeField: '日期' } }]);
+  assert.deepEqual(writes, [{ ...existing, expectedRelationshipRevision: existing.templateRevision, fieldMappings: [{ leftField: '达人ID', rightField: '备用ID' }], validation: { status: 'draft' }, preAggregation: null, talentSync: { fieldBindings: [], timeField: '日期' } }]);
 
   reset();
   props.editingRelationKey = undefined;
@@ -322,19 +330,21 @@ const canvasStorage = {
     return storedCanvasLayouts.get(key) ?? null;
   },
 };
-const canvasWorkspaceClient = compileTypeScriptFixture(ts,
+const newCanvasClient = () => compileTypeScriptFixture(ts,
   fs.readFileSync(path.join(projectRoot, 'frontend/src/workspaceClient.ts'), 'utf8'))(
   {}, { window: { localStorage: canvasStorage } },
 );
+const canvasWorkspaceClient = newCanvasClient();
 const canvasHooks = createHookFixture();
 const { applyNodeChanges } = require('@xyflow/react');
 const canvasJsx = (type, props) => type === 'react-flow-fixture' ? props : props.children;
-const { createNodes, RelationshipModelCanvas } = compileTypeScriptFixture(ts, `${relationshipModelCanvasText}\nexport { createNodes };`, 'RelationshipModelCanvas.tsx')({
+const loadCanvas = (client) => compileTypeScriptFixture(ts, `${relationshipModelCanvasText}\nexport { createNodes };`, 'RelationshipModelCanvas.tsx')({
   react: canvasHooks.react, 'react/jsx-runtime': { jsx: canvasJsx, jsxs: canvasJsx }, '@douyinfe/semi-icons': {},
-  '@xyflow/react': { ReactFlow: 'react-flow-fixture', applyNodeChanges, BackgroundVariant: { Dots: 'dots' } },
+  '@xyflow/react': { ReactFlow: 'react-flow-fixture', applyNodeChanges, ConnectionMode: { Loose: 'loose' }, BackgroundVariant: { Dots: 'dots' } },
   '@xyflow/react/dist/style.css': {}, './fieldSemantics': {}, './relationshipModel': {},
-  './workspaceClient': canvasWorkspaceClient,
+  './workspaceClient': client,
 });
+const { createNodes, RelationshipModelCanvas } = loadCanvas(canvasWorkspaceClient);
 const modelTable = [{ tableKey: 'orders', fields: [] }];
 const layoutKey = (version) => `biRelationshipModelLayout:${version}:user-main:main`;
 const positionV1 = { x: 22, y: 44 };
@@ -354,7 +364,8 @@ storedCanvasLayouts.set(layoutKey('v1'), 'null');
 assert.deepEqual(createNodes(modelTable)[0], initialNode);
 storedCanvasLayouts.set(layoutKey('v2'), JSON.stringify({ orders: layoutV2 }));
 storedCanvasLayouts.set('biActiveWorkspaceKey', 'other-sandbox');
-assert.deepEqual(createNodes(modelTable)[0], initialNode);
+assert.deepEqual(createNodes(modelTable)[0], restoredNode, 'Another tab cannot retarget this canvas.');
+assert.deepEqual(loadCanvas(newCanvasClient()).createNodes(modelTable)[0], initialNode);
 storedCanvasLayouts.set('biActiveWorkspaceKey', 'main');
 const renderCanvas = (tableViews, selectedEdgeKey) => canvasHooks.render(() => (
   RelationshipModelCanvas({ tableViews, selectedEdgeKey, edges: [] })
@@ -375,12 +386,118 @@ renderCanvas(newTables, 'different-edge');
 assert.equal(canvasLayoutReads - mountReads, 2, 'New table topology must read each scoped layout only once.');
 assert.deepEqual(renderCanvas(newTables, 'different-edge').nodes.map(({ position }) => position), [draggedPosition, positionV1]);
 
-const graphModule = { exports: {} };
-new Function('module', 'exports', ts.transpileModule(metadataImpactText, {
-  compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
-}).outputText)(graphModule, graphModule.exports);
+function modelExports(source, load) {
+  const module = { exports: {} };
+  new Function('module', 'exports', 'require', ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+  }).outputText)(module, module.exports, load);
+  return module.exports;
+}
+const { createRelationshipValidation, getRelationshipValidationIssues } = modelExports(validationText);
+const totals = { field: '金额', joinedDifference: 0, preAggregationDifference: 0 };
+const metrics = { leftRows: 4, matchedLeftRows: 4, rowInflationRate: 1, refundReconciliation: [totals] };
+assert.equal(createRelationshipValidation({metrics}).status, 'validated');
+for (const field of ['joinedDifference', 'preAggregationDifference']) {
+  const mismatch = { ...metrics, refundReconciliation: [{ ...totals, [field]: -1 }] };
+  assert.equal(createRelationshipValidation({ metrics: mismatch }).status, 'draft', field);
+}
+const expanded = { ...metrics, leftRows: 1_000_000, matchedLeftRows: 1_000_000, joinedRows: 1_000_001, rowInflationRate: 1.000001 };
+assert.equal(createRelationshipValidation({ metrics: expanded }).status, 'draft');
+assert.match(getRelationshipValidationIssues(expanded).join(), /1\.000001/);
+Object.assign(totals, { duplicateAttributionGroups: 2, duplicateAttributionTotal: 200 });
+assert.equal(createRelationshipValidation({metrics}).status, 'draft');
+assert.match(getRelationshipValidationIssues(metrics).join(), /2 组键重复归因.*200/);
+{
+const { relationshipQualityClass, relationshipQualityLabel } = modelExports(relationshipModelText);
+for (const [evidenceStatus, tone, label] of [['unverified','unverified','待核验'], ['review-required','review-required','需复核'], ['strong','strong','高置信']]) {
+  const edge = { confidence: .96, overlapRatio: 1, recommendation: { evidenceStatus } };
+  assert.equal(relationshipQualityClass(edge), tone);
+  assert.equal(relationshipQualityLabel(edge), label);
+}
+}
+const dashboard = modelExports(dashboardModelText, () => ({}));
+const graphModule = { exports: modelExports(metadataImpactText, () => dashboard) };
 const mapping = { leftField: '订单号', rightField: '订单编号' };
 const candidate = { leftTableKey: 'orders', rightTableKey: 'refunds', fieldMappings: [mapping], joinType: 'left', confidence: 0.9, reasons: ['候选理由'] };
+{
+  const { getDashboardWidgetConfigurationIssue } = dashboard;
+  const data = { tableColumns: { orders: ['订单号'], refunds: ['订单编号', '金额', '类型'] }, config: { relationships: [] } };
+  const preAggregation = { enabled: true, groupFields: ['订单编号'], measures: [
+    { field: '金额', aggregation: 'sum', outputField: '退款总额' },
+    { field: '类型', aggregation: 'none', outputField: '退款类型' },
+  ] };
+  const right = field => ({ side: 'right', field });
+  const issue = (group, metric) => getDashboardWidgetConfigurationIssue(data, {
+    type: 'bar', dataMode: 'relationship', relationship: { ...candidate, preAggregation,
+      aggregation: 'sum', groupFields: [right(group)], measure: right(metric) },
+  });
+  assert.equal(issue('退款类型', '退款总额'), null);
+  assert.equal(issue('订单编号', '金额'), null, 'existing widgets may refer to the unique original measure');
+  assert.ok(issue('类型', '退款总额'), 'grouping requires the projected name');
+  assert.ok(issue('退款类型', '订单编号'), 'a grouping key is not a projected measure');
+  const canMigrate = (group, metric, joinType = 'left', aggregation = metric ? 'sum' : 'match-rate', capabilities = {}) => {
+    const relationship = { ...candidate, preAggregation, groupFields: [right(group)],
+      aggregation, measure: metric && right(metric) };
+    const module = { moduleKey: 'chart', config: { relationship } };
+    return graphModule.exports.buildRelationshipWidgetMigrationPlan(
+      { ...data, config: { dashboardModules: [module] } }, [{ moduleKey: 'chart' }], { ...relationship, joinType }, capabilities)[0].compatible;
+  };
+  for (const join of ['left', 'inner', 'lookup']) assert.equal(canMigrate('退款类型', null, join), join === 'left');
+  assert.ok(canMigrate('退款类型', '退款总额'));
+  assert.ok(canMigrate('退款类型', '金额'));
+  const text = { 类型: { numeric: false, typeLabel: '文本字段' } };
+  for (const aggregation of ['sum', 'avg', 'min', 'max', 'count-distinct', 'count']) {
+    assert.equal(canMigrate('订单编号', '退款类型', 'left', aggregation, text), aggregation.startsWith('count'));
+  }
+  assert.equal(canMigrate('订单编号', '类型', 'left', 'avg', text), false);
+  assert.ok(canMigrate('订单编号', '退款类型'));
+  assert.ok(canMigrate('订单编号', '退款类型', 'left', 'sum', { 类型: { numeric: false, typeLabel: '空字段' } }));
+  assert.ok(canMigrate('订单编号', '退款类型', 'left', 'sum', { 类型: { numeric: true } }));
+  assert.equal(canMigrate('类型', '退款总额'), false);
+  preAggregation.measures.push({ field: '金额', aggregation: 'avg', outputField: '平均退款' });
+  assert.equal(canMigrate('退款类型', '金额'), false);
+  assert.ok(issue('退款类型', '金额'), 'ambiguous source fields require an output name');
+  assert.equal(issue('退款类型', '平均退款'), null);
+  data.tableColumns.refunds = ['订单编号', '类型'];
+  assert.match(issue('退款类型', '退款总额').description, /金额/);
+
+  const model = modelExports(fs.readFileSync(path.join(projectRoot, 'frontend/src/dashboardWidgetModel.ts'), 'utf8'),
+    name => name === './dashboardModel' ? dashboard :
+      { createFilterRule: field => ({ field, id: 'new' }), uniqueFieldNames: fields => [...new Set(fields)] });
+  const relation = { ...candidate, preAggregation, groupFields: [right('退款类型')] };
+  const widget = { id: 'refunds-by-type', type: 'bar', dataMode: 'relationship', relationship: relation };
+  const link = field => model.getDashboardFilterSourceTableKey(data, widget, field);
+  assert.equal(link(), '', 'a renamed output cannot create a source filter');
+  data.tableColumns.refunds.push('退款类型', '金额', '门店');
+  assert.equal(link('退款类型'), '', 'a same-named raw column does not identify a projected alias');
+  const raw = { enabled: true, field: '退款类型', sourceTableKey: 'refunds' };
+  assert.deepEqual(model.getDashboardApplicableFilters(data, widget, [raw]), []);
+  assert.deepEqual(model.getRelationshipApplicableFilters(relation, data, [raw]), []);
+  for (const field of ['门店', '金额']) {
+    const incompatible = { ...raw, field };
+    assert.deepEqual(model.getDashboardApplicableFilters(data, widget, [incompatible]), [],
+      'an absent or ambiguous projection must not receive a source filter');
+    assert.deepEqual(model.getRelationshipApplicableFilters(relation, data, [incompatible]), []);
+  }
+  assert.equal(model.getRelationshipApplicableFilters(relation, data, [{ ...raw, field: '类型' }])[0].side, 'right',
+    'a unique source field resolves to its renamed measure');
+  preAggregation.measures.push({ field: '门店', aggregation: 'none', outputField: '门店' });
+  relation.groupFields = [right('门店')];
+  assert.equal(link(), 'refunds');
+  assert.equal(link('门店'), 'refunds');
+  data.tableColumns.orders.push('门店');
+  const other = { ...raw, field: '门店', sourceTableKey: 'orders', origin: 'interactive-filter' };
+  const rules = model.upsertDashboardFieldControlFilter(data, widget, [other], '门店', 'equals', '分店');
+  assert.deepEqual(rules.map(rule => rule.sourceTableKey), ['orders', 'refunds']);
+  assert.deepEqual(model.getRelationshipApplicableFilters(relation, data, rules).map(rule => rule.side), ['left', 'right']);
+  preAggregation.measures[0].outputField = '金额';
+  relation.groupFields = [right('金额')];
+  assert.equal(link('金额'), '', 'a grouped sum is not a raw amount');
+  relation.groupFields = [right('订单编号')];
+  assert.equal(link('订单编号'), 'refunds');
+  relation.groupFields = [{ side: 'left', field: '门店' }];
+  assert.equal(link('门店'), 'orders');
+}
 const saved = { ...candidate, relationKey: 'saved', enabled: false, joinType: 'inner', fieldMappings: [mapping, { leftField: 'sku', rightField: '商品编号' }], relationFilters: [{ field: '状态', operator: 'equals', value: '有效' }] };
 const graphPayload = (relationships, recommendations) => ({ config: { relationships, relationshipRecommendations: recommendations, dashboardModules: [], dashboards: [], importJobs: [] } });
 const validated = { ...saved, validation: { status: 'validated', validatedAt: '2026-05-01T12:00:00' } };
@@ -416,7 +533,12 @@ assert.equal(edges.find((edge) => edge.saved).recommendation, undefined);
 assert.equal(graphModule.exports.buildRelationshipGraphEdges(graphPayload([], [candidate])).length, 1);
 assert.equal(graphModule.exports.buildRelationshipGraphEdges(graphPayload([saved], [])).length, 1);
 
-// A widget may match by identity, definition, or both. Keep order and do not merge duplicate module keys.
+// An enriched compound rule and an independent saved single-key draft both remain visible.
+const draft = { ...candidate, relationKey: 'draft', enabled: true };
+assert.equal(graphModule.exports.buildRelationshipGraphEdges(graphPayload([saved, draft], [])).length, 2);
+assert.doesNotMatch(relationshipWorkspaceText, /coveredDraftKeys/);
+
+// Bind existing identities first and use definitions for orphan or legacy widgets. Preserve source order.
 const usageQuery = { ...saved, joinType: 'inner' };
 const usageWidgets = [
   { relationKey: 'different', ...candidate },
@@ -442,14 +564,31 @@ assert.deepEqual(usageEdge.usedWidgets.map((item) => item.moduleKey), ['repeated
 assert.deepEqual(usageEdge.usedDashboardNames, ['已命名看板', 'default']);
 assert.equal(usageEdge.usedWidgets[0].title, '未命名组件');
 const usageReader = graphModule.exports.buildWorkspaceRelationshipGraphs(usagePayload, usagePayload, []).readUsage;
-assert.deepEqual(usageReader(usageEdge.key, usageEdge.relationship.relationKey), usageEdge.usedWidgets);
-assert.deepEqual(usageReader(usageEdge.key), [usageEdge.usedWidgets[0], usageEdge.usedWidgets[2]]);
+const usageSignature = graphModule.exports.querySignature(usageEdge.relationship);
+assert.deepEqual(usageReader(usageSignature, usageEdge.relationship.relationKey), usageEdge.usedWidgets);
+assert.deepEqual(usageReader(usageSignature), [usageEdge.usedWidgets[0]], 'a named widget cannot be reassigned by a matching definition');
+assert.deepEqual(usageReader('other-definition', usageEdge.relationship.relationKey), usageEdge.usedWidgets.slice(1));
 const noUsagePayload = graphPayload([], []);
 assert.deepEqual(graphModule.exports.buildWorkspaceRelationshipGraphs(noUsagePayload, noUsagePayload, [])
-  .readUsage(usageEdge.key, usageEdge.relationship.relationKey), []);
+  .readUsage(usageSignature, usageEdge.relationship.relationKey), []);
 assert.equal(graphModule.exports.findSavedRelationshipForQuery(usagePayload, { ...usageQuery, relationKey: '' }), saved);
 assert.equal(graphModule.exports.findSavedRelationshipForQuery(usagePayload, { ...usageQuery, relationFilters: [] }), undefined);
 assert.equal(graphModule.exports.findSavedRelationshipForQuery(usagePayload, { ...usageQuery, fieldMappings: [] }), undefined);
+
+// A conflict copy can share a definition with a model referenced by an existing dashboard.
+const copy = { ...saved, relationKey: 'test-copy', name: 'copy' };
+const copies = graphPayload([saved, copy], []);
+copies.config.dashboardModules = [{ dashboardKey: 'shop', moduleKey: 'k', chartType: 'table',
+  config: { dataMode: 'relationship', relationship: usageQuery } }];
+copies.config.dashboards = [{ key: 'shop', templateRevision: 'reviewed' }];
+const copyEdges = graphModule.exports.buildRelationshipGraphEdges(copies);
+assert.equal(copyEdges.length, 2);
+assert.notEqual(copyEdges[0].key, copyEdges[1].key);
+assert.deepEqual(copyEdges.map(e => e.usedWidgets.length), [1, 0]);
+assert.equal(graphModule.exports.findSavedRelationshipForQuery(copies, copy), copy);
+assert.equal(graphModule.exports.findSavedRelationshipForQuery(copies, { ...copy, relationKey: '' }), undefined);
+assert.deepEqual(graphModule.exports.confirmedRelationshipWidgets(copies, copyEdges[0].usedWidgets),
+  [{ dashboardKey: 'shop', moduleKey: 'k', revision: 'reviewed' }]);
 
 let usageDefinitionReads = 0;
 const indexedPayload = graphPayload(Array.from({ length: 150 }, (_, index) => ({
@@ -520,7 +659,7 @@ assert.ok(expectedWorkspaceEdges.referenceGraphEdges.some((edge) => edge.relatio
 assert.ok(!expectedWorkspaceEdges.referenceGraphEdges.some((edge) => !edge.saved));
 const inspectedDefinitions = workspaceDefinitionReads;
 for (const edge of relationshipGraphEdges.filter((candidate) => candidate.saved)) {
-  assert.deepEqual(readUsage(edge.key, edge.relationship.relationKey), edge.usedWidgets);
+  assert.deepEqual(readUsage(graphModule.exports.querySignature(edge.relationship), edge.relationship.relationKey), edge.usedWidgets);
 }
 assert.equal(workspaceDefinitionReads, inspectedDefinitions, 'Draft usage lookups should reuse the graph index.');
 workspaceDefinitionReads = 0;
@@ -573,11 +712,13 @@ for (const [edge, quality, label, summary] of [
   [{ saved: true, validationState: 'validated', usedWidgets: [{}] }, 'validated', '已验证', /被 1 个看板组件复用/],
   [{ saved: true, validationState: 'stale', confidence: 1 }, 'stale', '需重新验证', /曾完成验证/],
   [{ saved: true, confidence: 1 }, 'draft', '待验证草案', /尚未通过样本预览/],
-  [{ confidence: 0.85, overlapRatio: 0.2 }, 'strong', '高置信', /样本值都有支持/],
-  [{ confidence: 0.85, overlapRatio: 0.1999 }, 'medium', '待确认', /样本支持还需要预览/],
-  [{ confidence: 0.7, overlapRatio: 0 }, 'medium', '待确认', /样本支持还需要预览/],
-  [{ confidence: 0.6999, overlapRatio: 0 }, 'weak', '低置信', /样本值暂未重合/],
-  [{}, 'weak', '低置信', /推荐信号较弱/],
+  [{ confidence: 0.95, overlapRatio: 0.8, recommendation: { evidenceStatus: 'strong' } }, 'strong', '高置信', /覆盖较好/],
+  [{ confidence: 0.85, overlapRatio: 0.2, recommendation: { evidenceStatus: 'supported' } }, 'medium', '待确认', /仍需预览确认/],
+  [{ confidence: 0.85, overlapRatio: 0.1999, recommendation: { evidenceStatus: 'review-required' } }, 'review-required', '需复核', /业务粒度/],
+  [{ confidence: 0.7, overlapRatio: 0, recommendation: { evidenceStatus: 'no-overlap' } }, 'weak', '低置信', /样本值暂未重合/],
+  [{ confidence: 0.6999, overlapRatio: 0.1, recommendation: { evidenceStatus: 'weak-overlap' } }, 'weak', '低置信', /推荐信号较弱/],
+  [{ confidence: 0.95, overlapRatio: 1 }, 'unverified', '待核验', /初步样本/],
+  [{}, 'unverified', '待核验', /初步样本/],
 ]) {
   assert.equal(relationshipQualityClass(edge), quality);
   assert.equal(relationshipQualityLabel(edge), label);
@@ -586,49 +727,89 @@ for (const [edge, quality, label, summary] of [
 
 requirePattern(sourceApiText, /export async function analyzeFieldProfiles\([\s\S]*?fieldProfiles: FieldProfileConfig\[\][\s\S]*?\/api\/field-profiles\/analyze/, 'manual-field-profile-api-missing', 'Field profiles should have an explicit operation-backed analysis API.');
 requirePattern(sourceWorkspaceText, /useOperationRequest\('field-profile-analysis'\)[\s\S]*?analyzeFieldProfiles\([\s\S]*?分析全部字段[\s\S]*?onAnalyzeField/, 'manual-field-profile-actions-missing', 'Data sources should offer whole-table and single-field manual analysis actions.');
-requirePattern(sourceQualityWorkbenchText, /profile\?: FieldValueProfile[\s\S]*?尚未查看分析结果[\s\S]*?分析此字段/, 'field-profile-unanalysed-empty-state-missing', 'An unanalyzed field should keep a right-pane empty state with a manual action.');
-requirePattern(sourceWorkspaceText, /analyzedFields\.has\(column\) \? backendFieldProfileMap\.get\(column\) : undefined/, 'field-profile-manual-session-gate-missing', 'Historical profiles must not activate detail analysis before the user requests it.');
+requirePattern(inspectorText, /useOperationRequest\('field-check'\)[\s\S]*?if \(!confirming \|\| !available[\s\S]*?checkSourceField[\s\S]*?request.isCurrent\(lease\)/, 'source-check-consent-missing', 'Full checks require confirmation and scoped cancellation.');
+requirePattern(fs.readFileSync(path.join(projectRoot, 'frontend/src/fieldCheckApi.ts'), 'utf8'), /!field \|\| !checks.length[\s\S]*?\/api\/field-checks[\s\S]*?\/api\/field-profiles\/history/, 'source-check-api-missing', 'Partial checks and history must use separate endpoints.');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
-const qualityModule = { exports: {} };
 const control = (props) => React.createElement('span', null, props.children);
-const qualityRequire = (request) => {
-  if (request === './Button' || request.startsWith('@douyinfe/semi-ui/')) return { __esModule: true, default: control };
-  if (request === '@douyinfe/semi-icons') return new Proxy({}, { get: () => control });
-  if (request === './dashboardModel') return { formatCompactNumber: String };
-  if (request === './displayFormat') return { formatLocalTimestamp: String };
-  if (request === './tableFieldModel') return { getFieldLabel: (_map, field) => field };
-  if (request === './fieldSemantics') return { fieldProfileTypeLabel: () => '数值', fieldSemanticRoleLabel: String, formatProfilePercent: String };
-  return require(request);
+const modules = {
+  './Button': { __esModule: true, default: control },
+  '@douyinfe/semi-icons': new Proxy({}, { get: () => control }),
+  './dashboardModel': { isDateLikeColumn: () => false, isIdentifierColumn: () => false },
+  './displayFormat': { formatLocalTimestamp: String },
+  './tableFieldModel': { getFieldLabel: (_map, field) => field },
+  './metadataImpact': { getSourceAssets: () => ({ relationships: [], views: [], widgets: [] }) },
+  './useOperationRequest': { useOperationRequest: () => ({ status: 'idle' }) },
+  './OperationFeedback': { OperationFeedback: () => null },
+  './fieldCheckApi': new Proxy({}, { get: () => () => { throw new Error('unexpected automatic request'); } }),
 };
-new Function('require', 'module', 'exports', ts.transpileModule(sourceQualityWorkbenchText, {
-  compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-}).outputText)(qualityRequire, qualityModule, qualityModule.exports);
+function qualityComponent(source) {
+  const mod = { exports: {} };
+  new Function('require', 'module', 'exports', ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText)(key => modules[key] ?? require(key), mod, mod.exports);
+  return mod.exports;
+}
+for (const name of ['fieldChecks', 'fieldSemantics']) {
+  modules['./' + name] = qualityComponent(fs.readFileSync(path.join(projectRoot, 'frontend/src/' + name + '.ts'), 'utf8'));
+}
+modules['./SourceFieldInspector'] = qualityComponent(inspectorText);
+const { SourceQualityWorkbench } = qualityComponent(sourceQualityWorkbenchText);
+const Results = qualityComponent(checkResultsText).default;
+const { checkSample, suggestedChecks } = modules['./fieldChecks'];
 let sampleReads = 0;
-const sampleRows = [100, 200].map((value) => ({ get amount() { sampleReads++; return value; } }));
-const qualityProps = { moduleKey: 'orders', columns: ['amount'], fieldConfigMap: new Map(), sampleRows, totalRows: 2, openPanel() {}, onAnalyzeField() {} };
-const fieldItem = { column: 'amount', semantic: { role: 'measure' } };
-const profile = { rowCount: 2, nonEmptyCount: 2, emptyCount: 0, emptyRate: 0, distinctCount: 2, numericRatio: 1, values: [], samples: [], analysis: { kind: 'number', label: '数值字段', stats: [{ label: '中位数', value: '150', hint: '前 2 个非空值' }], distribution: { title: '数值分布', basis: '非随机样本', items: [] }, details: { title: '数值范围与分位数', basis: '非随机样本', items: [{ label: 'P75', value: '175' }] }, advice: [] } };
-const renderQuality = (item) => renderToStaticMarkup(React.createElement(qualityModule.exports.SourceQualityWorkbench, { ...qualityProps, fieldProfileItems: [item] }));
-assert.match(renderQuality(fieldItem), /分析此字段/);
-assert.equal(sampleReads, 0, 'unrequested details must not read any sample cells');
-const analyzedMarkup = renderQuality({ ...fieldItem, profile });
-assert.ok(sampleReads > 0);
-assert.match(analyzedMarkup, /数值范围与分位数/);
-assert.match(analyzedMarkup, /150/);
-assert.match(renderQuality(fieldItem), /未评估/);
-const partialMarkup = renderToStaticMarkup(React.createElement(qualityModule.exports.SourceQualityWorkbench, {
-  ...qualityProps, columns: ['amount', 'status'], fieldProfileItems: [{ ...fieldItem, profile }, { column: 'status' }],
+const sampleRows = [100, 200].map(value => ({ get amount() { sampleReads++; return value; } }));
+const profile = { field: 'amount', tableKey: 'orders', rowCount: 2, nonEmptyCount: 2, emptyCount: 0,
+  emptyRate: 0, distinctCount: 2, numericRatio: 1, values: [], samples: [],
+  analysis: { kind: 'number', label: '数值字段', stats: [{ label: '中位数', value: '150', hint: '前 2 个非空值' }],
+    distribution: { title: '数值分布', basis: '非随机样本', items: [] },
+    details: { title: '数值范围与分位数', basis: '非随机样本', items: [{ label: 'P75', value: '175' }] }, advice: [] } };
+const qualityProps = {
+  payload: { tableData: { orders: sampleRows } }, module: { tableKey: 'orders' }, fieldConfigMap: new Map(),
+  totalRows: 2, preview: { tab: 'fields', selected: 'amount' },
+  fieldProfileItems: [{ column: 'amount', semantic: { role: 'measure' }, index: 0, cachedProfile: profile },
+    { column: 'order', semantic: { role: 'identifier' }, index: 1 }],
+};
+const renderQuality = (patch = {}) => renderToStaticMarkup(React.createElement(SourceQualityWorkbench, { ...qualityProps, ...patch }));
+const defaults = renderQuality();
+for (const label of ['字段用途', '编号', '数值', '查看上次结果', '检查样本', '零值和短横线', '完整分析此字段']) assert.ok(defaults.includes(label));
+assert.doesNotMatch(defaults, /已查看字段评分|健康字段|数值范围与分位数|P75/);
+assert.doesNotMatch(renderQuality({ readOnly: true }), /完整分析此字段/);
+assert.match(renderQuality({ preview: { tab: 'fields', selected: 'order' } }), /重复编号/);
+const channel = (source) => renderQuality({ fieldProfileItems: [{ column: '销售渠道', index: 0, semantic: { source, role: 'text' } }] });
+assert.match(channel('auto'), /有多少种取值/);
+assert.match(channel('manual'), /首尾空格/);
+assert.equal(sampleReads, 0, 'opening the field catalog and cached summaries must not read sample cells');
+const history = renderToStaticMarkup(React.createElement(Results, { result: 'profile', cachedProfile: profile, totalRows: 3 }));
+assert.match(history, /数值范围与分位数/);
+assert.match(history, /记录数已变化/);
+const shares = renderToStaticMarkup(React.createElement(Results, {
+  result: { scope: 'sample', checks: ['top'], field: '销售渠道', checkedAt: 'now',
+    stats: { rows: 10, nonEmpty: 8, top: [{ value: '店铺', count: 3 }] } }, totalRows: 12,
 }));
-assert.match(partialMarkup, /当前仅覆盖 1\/2 个字段/);
-assert.doesNotMatch(partialMarkup, /当前数据源可用于分析/);
-const previousReads = sampleReads;
-assert.match(renderQuality({ ...fieldItem, cachedProfile: profile }), /已有历史结果/);
-assert.equal(sampleReads, previousReads, 'cached results stay unopened without reading sample cells');
-const changedMarkup = renderQuality({ ...fieldItem, profile: { ...profile, rowCount: 1 } });
-assert.match(changedMarkup, /记录数已变化/);
+assert.match(shares, /width:37\.5%/, 'Bars show the actual share of occupied rows, even for the largest group');
+assert.match(shares, /3 行 · 37\.5%/);
+assert.equal(sampleReads, 0, 'history is separate from current sample data');
+assert.deepEqual(checkSample(sampleRows, 'amount', ['blank']), { rows: 2, blank: 0 });
+assert.equal(sampleReads, 2, 'explicit sample checks read only the requested column once');
+assert.throws(() => checkSample(sampleRows, 'amount', []));
+assert.throws(() => checkSample(sampleRows, 'missing', ['blank']));
+const check = (values, checks) => checkSample(values.map(value => ({ value })), 'value', checks);
+assert.deepEqual(check(['0001', '1', ' 1 ', '', null], ['duplicates', 'blank']), { rows: 5, blank: 2, duplicates: 1 });
+assert.deepEqual(check(['-', '', ' ', 0, '￥1,000', '20%', 'n/a', '1,2'], ['zeroDash', 'numberFormat', 'median']),
+  { rows: 8, dash: 1, zero: 1, numbers: 3, invalidNumbers: 2, median: .2 });
+const zeros = ['0000,000', '0000', '0,000', '¥00,000.00', '-.0%', '0,0', '-'];
+assert.deepEqual(check(zeros, ['zeroDash']), { rows: 7, zero: 4, dash: 1 });
+assert.deepEqual(check(zeros, ['zeroDash', 'numberFormat']), { rows: 7, zero: 4, dash: 1, numbers: 4, invalidNumbers: 2 });
+assert.deepEqual(check(['2024/2/29', '2025-02-29', '2026-04-30 18:20', '-', ''], ['dateFormat', 'dateRange']),
+  { rows: 5, dash: 1, dates: 2, invalidDates: 1, earliest: '2024-02-29 00:00:00', latest: '2026-04-30 18:20:00' });
+assert.deepEqual(check(['A', 'B', 'B', ' '], ['top']), { rows: 4, nonEmpty: 3, top: [{ value: 'B', count: 2 }, { value: 'A', count: 1 }] });
+assert.deepEqual(check(['', '　测 试 ', '😄'], ['spaces', 'length']), { rows: 3, spaces: 1, shortest: 1, longest: 3 });
+assert.deepEqual(check([-1, 0, .5, 1, 10, 100, 1000, 10000], ['distribution']).distribution, Array(8).fill(1));
+assert.deepEqual(suggestedChecks('identifier', '订单号').initial, ['blank', 'duplicates']);
+assert.deepEqual(suggestedChecks('measure', '收入').initial, ['blank', 'zeroDash']);
 requirePattern(sourceApiText, /export type TableDuplicateReport[\s\S]*?duplicateGroupCount:\s*number[\s\S]*?duplicateRowCount:\s*number[\s\S]*?excessDuplicateRows:\s*number[\s\S]*?\/api\/table-duplicates\/analyze/, 'table-duplicate-api-contract-missing', 'Whole-table duplicate analysis should expose distinct group, involved-row, and excess-row counts.');
-requirePattern(sourceWorkspaceText, /<Button[^>]*>[\s\S]*?整表查重<\/Button>[\s\S]*?分析全部字段/, 'table-duplicate-toolbar-order-missing', 'The whole-table duplicate health check should appear immediately before all-field analysis.');
+requirePattern(sourceWorkspaceText, /打开数据源更多操作[\s\S]*?整表查重<\/button>[\s\S]*?分析全部字段/, 'table-duplicate-toolbar-order-missing', 'The whole-table duplicate health check should appear immediately before all-field analysis.');
 requirePattern(sourceDuplicateDialogText, /useOperationRequest\('table-duplicate-analysis'\)[\s\S]*?将所选字段组合视为唯一键[\s\S]*?全选[\s\S]*?清空[\s\S]*?重复组合[\s\S]*?涉及记录[\s\S]*?多余重复/, 'table-duplicate-dialog-contract-missing', 'The duplicate dialog should default to a composite key workflow and keep unambiguous result counts.');
 requirePattern(sourceDuplicateDialogText, /useState<string\[\]>\(\(\) => \[\.\.\.availableFields\]\)[\s\S]*?analyzeTableDuplicates\([\s\S]*?sampledGroups/, 'table-duplicate-default-all-missing', 'All raw fields should be selected by default and duplicate samples should render from the explicit request.');
 requirePattern(serverText, /"\/api\/table-duplicates\/analyze"[\s\S]*?def analyze_table_duplicates\(self\)[\s\S]*?build_table_duplicate_report/, 'table-duplicate-server-route-missing', 'The server should expose an operation-backed read-only whole-table duplicate route.');
@@ -685,7 +866,7 @@ const workspaceAst = ts.createSourceFile('RelationshipWorkspace.tsx', relationsh
     '@douyinfe/semi-ui/lib/es/toast': {}, './metadataImpact': graphModule.exports,
     './dashboardModel': { inferDimensionColumns: () => [], inferMeasureColumns: () => [] },
     './fieldSemantics': { relationshipPreAggregationFieldCapabilities: () => ({}) },
-    './relationshipApi': {}, './relationshipValidation': {},
+    './relationshipModel': relationshipModel.exports, './relationshipApi': {}, './relationshipValidation': {},
     './useMetadataActionChannel': { useMetadataActionChannel: () => ({ cancel }) },
   });
   const analyticalPayload = {
@@ -722,8 +903,13 @@ const workspaceAst = ts.createSourceFile('RelationshipWorkspace.tsx', relationsh
   const overviewCanvas = Symbol('overview');
   const modelCanvas = Symbol('model');
   const modelInputs = [];
+  const classic = {
+    './InterfaceMode': { useStudio: () => false },
+    './dashboardMetricValue': { dashboardDataRevision: () => 'fixture' },
+  };
   const graph = compileTypeScriptFixture(ts, relationshipGraphText, 'RelationshipGraphView.tsx')({
-    react: { ...graphHooks.react, lazy: () => modelCanvas, Suspense: 'suspense' },
+    ...classic, './RelationshipEffectButton': {},
+    react: { ...graphHooks.react, lazy: (factory) => String(factory).includes('RelationshipModelCanvas') ? modelCanvas : Symbol('studio'), Suspense: 'suspense' },
     'react/jsx-runtime': jsxRuntime,
     './Button': 'button',
     '@douyinfe/semi-ui/lib/es/input': {},
@@ -743,7 +929,8 @@ const workspaceAst = ts.createSourceFile('RelationshipWorkspace.tsx', relationsh
     },
   });
   const { RelationshipWorkspace } = compileTypeScriptFixture(ts, relationshipWorkspaceText, 'RelationshipWorkspace.tsx')({
-    react, 'react/jsx-runtime': jsxRuntime, 'react-dom': { createPortal: (child) => child },
+    ...classic, './DependentViews': {}, './studio/PreviewComparison': {}, './relationshipCanvasModel': { resolveCanvasReference: () => undefined },
+    react: { ...react, lazy: () => Symbol('lazy'), Suspense: 'suspense' }, 'react/jsx-runtime': jsxRuntime, 'react-dom': { createPortal: (child) => child },
     './workspaceNavigation': workspaceNavigation, './workspaceClient': workspaceClient,
     './Button': 'button', '@douyinfe/semi-ui/lib/es/tag': {}, '@douyinfe/semi-ui/lib/es/toast': {}, '@douyinfe/semi-icons': {},
     './dashboardModel': {}, './AppDialogFrame': {}, './RelationshipAnalysisPanels': {}, './RelationshipDraftEditor': {},

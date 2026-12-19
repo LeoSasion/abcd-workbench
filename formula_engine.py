@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from sqlite_helpers import quote_identifier
+from sqlite_helpers import stripped_text_sql
 
 
 class FormulaError(ValueError):
@@ -31,8 +31,40 @@ def sql_string(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _number_text_sql(expression: str) -> str:
+    return f"REPLACE(NULLIF({stripped_text_sql(expression)}, ''), ',', '')"
+
+
 def numeric_sql(expression: str) -> str:
-    return f"CAST(REPLACE(TRIM(CAST({expression} AS TEXT)), ',', '') AS DOUBLE)"
+    # Missing numbers stay NULL. Invalid non-empty text must still fail the
+    # strict cast, and an explicit COALESCE in the formula controls any fill.
+    return f"CAST({_number_text_sql(expression)} AS DOUBLE)"
+
+
+def _literal_equality_sql(field: str, literal: dict[str, Any]) -> str:
+    # A VARCHAR compared to an integer is rounded by DuckDB. DOUBLE alone
+    # also collapses adjacent integers above 2**53. Match ordinary decimal
+    # text by its digits, ignoring only insignificant zeros and an optional +.
+    negative = literal["type"] == "unary"
+    digits = str((literal["value"] if negative else literal)["value"])
+    whole, _, fraction = digits.partition(".")
+    whole = whole.lstrip("0")
+    fraction = fraction.rstrip("0")
+    sign = ("-" if negative else "[+]?") if whole or fraction else "[+-]?"
+    pattern = sign + "0*" + whole + ("[.]" + fraction + "0*" if fraction else "([.]0*)?")
+    text = _number_text_sql(field)
+
+    # Scientific notation follows the engine's numeric conversion. Invalid
+    # nonempty inputs must still reach the strict cast instead of matching false.
+    number = ("-" if negative else "") + (whole or "0") + ("." + fraction if fraction else "")
+    fallback = f"CAST({text} AS DOUBLE) = {number}"
+    scale = 38 - max(len(whole), 1)
+    if scale >= len(fraction) and (whole or fraction):
+        decimal_type = f"DECIMAL(38,{scale})"
+        fallback = (f"COALESCE(TRY_CAST({text} AS {decimal_type}) = CAST({sql_string(number)} AS {decimal_type}), "
+                    f"{fallback})")
+    return (f"(CASE WHEN regexp_full_match({text}, '[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)') "
+            f"THEN regexp_full_match({text}, {sql_string(pattern)}) ELSE {fallback} END)")
 
 
 def text_sql(expression: str) -> str:
@@ -292,6 +324,14 @@ def parse_and_validate_formula(text: str, *, mode: str, available_fields: set[st
 def ast_to_sql(ast: dict[str, Any], *, mode: str, resolve_field: FieldResolver) -> str:
     validate_formula_functions(ast, mode)
 
+    def numeric_literal(node: dict[str, Any]) -> bool:
+        return node["type"] == "number" or (node["type"] == "unary" and node["value"]["type"] == "number")
+
+    def direct_field(node: dict[str, Any], expression: str) -> bool:
+        # Aliases inline a quoted column wrapped in parentheses per dependency.
+        # Keep compound expressions out of CASE to avoid repeating a dependency tree.
+        return node["type"] == "field" and re.fullmatch(r'\(*"(?:[^"]|"")*"\)*', expression) is not None
+
     def value_kind(node: dict[str, Any]) -> str:
         node_type = node.get("type")
         if node_type == "number":
@@ -343,7 +383,18 @@ def ast_to_sql(ast: dict[str, Any], *, mode: str, resolve_field: FieldResolver) 
             if op == "/":
                 return f"(CASE WHEN {numeric_sql(right)} = 0 THEN NULL ELSE {numeric_sql(left)} / {numeric_sql(right)} END)"
             if op in {"=", "!="}:
-                return f"({left} {'<>' if op == '!=' else '='} {right})"
+                comparator = "<>" if op == "!=" else "="
+                comparison = f"({left} {comparator} {right})"
+                if direct_field(node["left"], left) and numeric_literal(node["right"]):
+                    field, literal = left, node["right"]
+                elif direct_field(node["right"], right) and numeric_literal(node["left"]):
+                    field, literal = right, node["left"]
+                else:
+                    return comparison
+                equality = _literal_equality_sql(field, literal)
+                if op == "!=":
+                    equality = f"NOT ({equality})"
+                return f"(CASE WHEN TYPEOF({field}) = 'VARCHAR' THEN {equality} ELSE {comparison} END)"
             if op in {">", ">=", "<", "<="}:
                 return f"({numeric_sql(left)} {op} {numeric_sql(right)})"
             raise FormulaError(f"不支持的运算符：{op}")
@@ -375,7 +426,7 @@ def ast_to_sql(ast: dict[str, Any], *, mode: str, resolve_field: FieldResolver) 
                 # correctly rejects VARCHAR + numeric literals.  Existing
                 # imported business fields are deliberately stored as text,
                 # so make the formula's declared fallback type explicit.
-                if any(arg.get("type") == "number" for arg in argument_nodes):
+                if any(numeric_literal(arg) for arg in argument_nodes):
                     args = [numeric_sql(arg) for arg in args]
                 elif any(arg.get("type") == "string" for arg in argument_nodes):
                     args = [f"CAST({arg} AS TEXT)" for arg in args]

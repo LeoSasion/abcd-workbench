@@ -1,12 +1,11 @@
 import { lazy } from 'react';
-import type { Dispatch, SetStateAction } from 'react';
+import type { ComponentProps, Dispatch, SetStateAction } from 'react';
 import Input from '@douyinfe/semi-ui/lib/es/input';
 
 import type { AiAssistantPreset } from './AiAssistantPanel';
 import type { AgentActionExecutionResult, AgentCommandAction } from './agentActionModel';
 import type { DashboardCreatePreset } from './dashboardCreateModel';
 import type { ConnectorConfigActions } from './ConnectorConfigSection';
-import type { ImportRetryPreset } from './importJobModel';
 import type { DashboardDataPayload, DashboardFilterRule, DashboardWidget, NavigationModule, WorkspaceMemberRole } from './types';
 import type { WorkspaceRecoveryPanelProps } from './WorkspaceRecoveryPanel';
 import { VIEWER_BLOCKED_PANELS, type PanelKind } from './workspaceNavigation';
@@ -54,7 +53,7 @@ type PanelProps = {
   widgets: DashboardWidget[];
   filters: DashboardFilterRule[];
   setFilters: Dispatch<SetStateAction<DashboardFilterRule[]>>;
-  onImported: (data: DashboardDataPayload | undefined, result?: { tableKey?: string; moduleKey?: string }) => void;
+  importActions: Pick<ComponentProps<typeof LazyTableImportPanel>, 'onImportComplete' | 'importPreset' | 'navigation'>;
   connector: ConnectorConfigActions;
   onConfigApplied: (data: DashboardDataPayload) => void;
   onRefreshDashboardData: () => Promise<void>;
@@ -63,7 +62,6 @@ type PanelProps = {
   onCreateDashboard: (preset?: DashboardCreatePreset) => void;
   onAgentAction: (action: AgentCommandAction) => Promise<AgentActionExecutionResult | null | void>;
   onClose: () => void;
-  importPreset: ImportRetryPreset | null;
   aiAssistantPreset: AiAssistantPreset | null;
   agentHistoryOpen: boolean;
   setAgentHistoryOpen: Dispatch<SetStateAction<boolean>>;
@@ -74,9 +72,9 @@ type PanelProps = {
 
 export function PanelBody({
   kind, payload, memberRole, activeModule, contextTableKey, widgets, filters, setFilters,
-  onImported, connector, onConfigApplied,
+  importActions, connector, onConfigApplied,
   onRefreshDashboardData, setPayload, onPreviewTheme, onCreateDashboard, onAgentAction,
-  onClose, importPreset, aiAssistantPreset, agentHistoryOpen, setAgentHistoryOpen, onAgentBusyChange,
+  onClose, aiAssistantPreset, agentHistoryOpen, setAgentHistoryOpen, onAgentBusyChange,
   onImportExitBlockedChange,
   workspaceRecovery,
 }: PanelProps) {
@@ -136,16 +134,16 @@ export function PanelBody({
   if (kind === 'tableImport') {
     return (
       <LazyTableImportPanel
+        key={JSON.stringify([payload.workspace?.userWorkspaceKey, payload.workspace?.key])}
+        {...importActions}
         payload={payload}
         activeTableKey={activeModule?.tableKey}
         contextTableKey={contextTableKey}
-        onImportComplete={onImported}
         onRefreshDashboardData={onRefreshDashboardData}
         connectorActions={connector}
         memberRole={memberRole}
         onClose={onClose}
         onExitBlockedChange={onImportExitBlockedChange}
-        importPreset={importPreset}
       />
     );
   }

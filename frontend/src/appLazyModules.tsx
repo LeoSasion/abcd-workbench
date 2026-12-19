@@ -7,6 +7,9 @@ function lazyWithPreload<Component extends LazyModuleComponent>(load: () => Prom
   return [lazy(load), preload] as const;
 }
 
+export const [LazyWorkflowWorkspace, preloadWorkflowWorkspace] = lazyWithPreload(
+  () => import('./WorkflowWorkspace').then((module) => ({ default: module.WorkflowWorkspace })),
+);
 export const [LazySourceWorkspace, preloadSourceWorkspace] = lazyWithPreload(
   () => import('./SourceWorkspace').then((module) => ({ default: module.SourceWorkspace })),
 );

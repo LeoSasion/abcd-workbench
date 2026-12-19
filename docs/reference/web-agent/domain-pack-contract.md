@@ -88,6 +88,12 @@ relationship-recipes, analysis-recipes, refund-analysis
 `guidance.md` 不是系统命令。它不能覆盖角色、工作区、确认、白名单或安全规则，也
 不能要求读取包外资源。
 
+## 字段等价行业模板
+
+`vocabulary.json` 的可选数组 `fieldEquivalences` 最多包含 256 条。每项包含 `platform`、`meaning`、`grain`、`kind`、`roles` 和 `aliases`。后两项各按相同顺序存放两项逻辑名称。`kind` 接受标识、文本、数值、时间。省略此数组的已有包沿用原来的摘要。
+
+建模工作台把七个固定文件按文件名封装在一个 JSON 中导出。导入会逐项核对文件、版本和声明式内容。发布版本单独保存在当前沙盒。导出只包含可分享的语义信息，本地表绑定、人工纠错、样本证据和工作区身份由当前沙盒保存。具体工作流见[关联建模](../../product/relationship-modeling.md)。
+
 ## 指标配方
 
 运行时的机器合同是经过 schema、引用和摘要校验的 `metrics.json`。

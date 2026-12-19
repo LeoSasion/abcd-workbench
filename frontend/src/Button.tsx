@@ -9,6 +9,7 @@ const Button = forwardRef<SemiButton, ButtonProps>((props, ref) => {
   const showProgress = useDelayedLoading(busy);
 
   return <SemiButton {...props} ref={ref} loading={false} disabled={props.disabled || busy}
+    aria-label={props['aria-label'] ?? (props.icon && typeof props.children === 'string' ? props.children : undefined)}
     aria-busy={props['aria-busy'] ?? (busy || undefined)}
     icon={busy && showProgress ? <IconRefresh className="button-loading-icon" aria-hidden="true" /> : props.icon} />;
 });

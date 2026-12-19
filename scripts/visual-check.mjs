@@ -8,7 +8,8 @@ import { captureFailureScreenshot, closeVisualAuditResources, formatError, write
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
 const outputDir = path.join(projectRoot, 'tmp', 'ui-audit');
-const baseUrl = process.env.UI_AUDIT_URL || process.argv[2] || 'http://localhost:8765/';
+import { fixtureUrl } from './lib/fixture_url.mjs';
+const baseUrl = fixtureUrl();
 const browserExecutable = findAuditBrowserExecutable();
 
 const viewports = [
@@ -23,7 +24,7 @@ const viewports = [
 
 const navTargets = [
   { name: 'dashboards', label: '仪表盘', topbar: '仪表盘', readySelector: ':is(.canvas-frame, .workspace-empty)' },
-  { name: 'sources', label: '数据源', topbar: '数据源预览', readySelector: '.source-workspace' },
+  { name: 'sources', label: '数据源', topbar: '数据源', readySelector: '.source-quality-workbench' },
   { name: 'views', label: '视图', topbar: '分析视图', readySelector: '.view-workspace' },
   { name: 'connectors', label: '建模', topbar: '关联建模', readySelector: '.connector-workspace' },
   { name: 'jobs', label: '任务', topbar: '导入任务', readySelector: '.jobs-workspace' },
@@ -45,7 +46,7 @@ const scenarioMap = {
   sources: [
     { name: 'source-rename', label: '重命名', scope: '.source-workspace' },
     { name: 'source-fields', label: '字段设置', scope: '.source-workspace' },
-    { name: 'source-filter-export', label: '预览与导出', scope: '.source-workspace' },
+    { name: 'source-filter-export', label: '抽查原表', scope: '.source-workspace' },
   ],
   views: [
     { name: 'view-rename', label: '重命名', scope: '.view-workspace' },

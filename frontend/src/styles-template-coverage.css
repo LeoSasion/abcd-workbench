@@ -1,0 +1,14 @@
+.bt-coverage { color: var(--bi-text); min-width: 0; overflow-wrap: anywhere; }
+.bt-coverage header { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; margin: 14px 0 8px; }
+.bt-coverage .bt-attention { padding: 8px 12px; color: var(--bi-warning); background: color-mix(in srgb, currentColor 8%, transparent); border-radius: 10px; }
+.bt-coverage details { margin: 12px 0; }
+.bt-matrix { border: 1px solid var(--bi-border); border-radius: 12px; overflow: auto; margin: 0 0 7px; }
+.bt-matrix table { width: 100%; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bt-matrix :is(th,td) { padding: 7px 12px; }
+.bt-matrix tr + tr { border-top: 1px solid var(--bi-border); }
+.bt-matrix th:first-child { text-align: left; }
+.bt-matrix thead { color: var(--bi-muted); background: var(--bi-panel); }
+.bt-matrix td:nth-child(3) { color: var(--bi-success); font-weight: 650; }
+.bt-matrix td:nth-child(4) { color: var(--bi-warning); }
+.bt-matrix td:nth-child(6) { color: var(--bi-danger); }
+@container bi-viewport (max-width: 780px) { .bt-content .bt-item { grid-template-columns: 1fr; gap: 3px; } }

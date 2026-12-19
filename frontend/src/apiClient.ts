@@ -24,8 +24,8 @@ export async function request(
       const requestUserWorkspaceKey = headers.get('X-BI-User-Workspace-Key') || (scope?.userWorkspaceKey ?? getActiveUserWorkspaceKey());
       if (!requestUserWorkspaceKey) throw new WorkspaceSelectorError('本地用户工作区选择已损坏，请重新选择');
       if (!headers.has('X-BI-User-Workspace-Key')) headers.set('X-BI-User-Workspace-Key', requestUserWorkspaceKey);
-      const userWorkspaceToken = getUserWorkspaceToken(requestUserWorkspaceKey);
-      if (userWorkspaceToken && !headers.has('X-BI-User-Workspace-Token')) headers.set('X-BI-User-Workspace-Token', userWorkspaceToken);
+      const token = getUserWorkspaceToken(requestUserWorkspaceKey);
+      if (token && !headers.has('X-BI-User-Workspace-Token')) headers.set('X-BI-User-Workspace-Token', token);
       if (workspaceScope === 'full') {
         const workspaceKey = headers.get('X-BI-Workspace-Key') || (scope?.workspaceKey ?? getActiveWorkspaceKey());
         if (!workspaceKey) throw new WorkspaceSelectorError('本地沙盒工作区选择已损坏，请重新选择');
@@ -48,15 +48,15 @@ export async function request(
 export async function postJson<T = unknown>(
   input: RequestInfo | URL,
   payload: unknown,
-  options: ScopedRequestOptions = {},
+  options: ScopedRequestOptions & { headers?: HeadersInit } = {},
   fallbackLabel = '请求失败',
   contract?: JsonContract,
 ): Promise<T> {
-  const headers = new Headers({ 'Content-Type': 'application/json' });
+  const headers = new Headers(options.headers);
+  headers.set('Content-Type', 'application/json');
   if (options.operationKey) headers.set('X-BI-Operation-Key', options.operationKey);
   const response = await request(input, {
-    method: 'POST',
-    headers,
+    method: 'POST', headers,
     body: JSON.stringify(payload),
     signal: options.signal,
   }, fallbackLabel, { scope: options.requestScope });

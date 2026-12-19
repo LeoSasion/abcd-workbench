@@ -18,6 +18,7 @@ export function DashboardSlicerControls({
   widget,
   dimension,
   items,
+  blank,
   activeFilter,
   rangeSupported,
   rangeValueType,
@@ -31,6 +32,7 @@ export function DashboardSlicerControls({
   widget: DashboardWidget;
   dimension: string;
   items: SlicerItem[];
+  blank?: string;
   activeFilter?: DashboardFilterRule;
   rangeSupported: boolean;
   rangeValueType: 'date' | 'number';
@@ -66,12 +68,16 @@ export function DashboardSlicerControls({
 
   const toggleValue = (value: string) => {
     if (!dimension) return;
-    if (!multiSelect) {
+    if (multiSelect && activeValues.length && (value === '') !== activeValues.includes('')) {
+      Toast.warning('空值只能单独筛选，请先清除已选项');
+      return;
+    }
+    if (!multiSelect || !value) {
       if (activeValues.length === 1 && activeValues[0] === value) {
         onClearFilter(dimension);
         return;
       }
-      onSetFilter(dimension, 'equals', value, `已按 ${dimension} = ${value} 筛选`);
+      onSetFilter(dimension, value ? 'equals' : 'empty', value, `已按 ${dimension} = ${value || blank} 筛选`);
       setDropdownOpen(false);
       return;
     }
@@ -122,7 +128,8 @@ export function DashboardSlicerControls({
       aria-multiselectable={multiSelect || undefined}
     >
       {visibleItems.map((item) => {
-        const active = activeValues.includes(item.name);
+        const value = item.name === blank ? '' : item.name;
+        const active = activeValues.includes(value);
         return (
           <button
             key={item.name}
@@ -130,7 +137,7 @@ export function DashboardSlicerControls({
             className={active ? 'slicer-option active' : 'slicer-option'}
             onClick={(event) => {
               event.stopPropagation();
-              toggleValue(item.name);
+              toggleValue(value);
             }}
             role="option"
             aria-selected={active}

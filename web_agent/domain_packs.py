@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence
 
+from equivalence_templates import validate_rules as validate_equivalence_rules
 from domain_recipe_compiler import DomainRecipeError, validate_recipe_resources
 from web_agent.resources import (
     WEB_AGENT_BUILTIN_DOMAIN_PACKS_ROOT,
@@ -87,6 +88,7 @@ PACK_SNAPSHOT_FIELDS = {
     "resourceDigests",
 }
 VOCABULARY_FIELDS = {
+    "fieldEquivalences",
     "schemaVersion",
     "keywordGroups",
     "tagRules",
@@ -249,6 +251,8 @@ def _string_list(
 
 
 def _validate_vocabulary(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise WebAgentDomainPackError("领域词汇必须是对象")
     unknown = sorted(set(payload) - VOCABULARY_FIELDS)
     if unknown:
         raise WebAgentDomainPackError(f"领域词汇包含未知字段：{', '.join(unknown)}")
@@ -343,7 +347,7 @@ def _validate_vocabulary(payload: dict[str, Any]) -> dict[str, Any]:
             "reason": reason,
         })
 
-    return {
+    vocabulary = {
         "schemaVersion": 1,
         "keywordGroups": normalized_groups,
         "tagRules": normalized_tag_rules,
@@ -358,6 +362,12 @@ def _validate_vocabulary(payload: dict[str, Any]) -> dict[str, Any]:
         ),
         "relationshipAffinityRules": normalized_affinity_rules,
     }
+    if "fieldEquivalences" in payload:
+        try:
+            vocabulary["fieldEquivalences"] = validate_equivalence_rules(payload["fieldEquivalences"])
+        except ValueError as error:
+            raise WebAgentDomainPackError(f"领域词汇 fieldEquivalences 无效：{error}") from error
+    return vocabulary
 
 
 def _validate_atomic_pack_files(pack_dir: Path) -> None:

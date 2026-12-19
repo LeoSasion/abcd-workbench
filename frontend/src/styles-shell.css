@@ -1693,12 +1693,7 @@ color: var(--bi-accent-deep) !important;
 background: var(--bi-accent) !important;
 color: var(--bi-on-accent) !important;
 }
-.bi-shell input[type="checkbox"],
-.bi-shell input[type="radio"],
-.semi-modal input[type="checkbox"],
-.semi-modal input[type="radio"],
-.semi-sidesheet input[type="checkbox"],
-.semi-sidesheet input[type="radio"] {
+:is(.bi-shell, .semi-modal, .semi-sidesheet) input:is([type="checkbox"], [type="radio"]):not(:where([role="switch"])) {
 width: 16px !important;
 height: 16px !important;
 min-width: 16px !important;
@@ -1719,12 +1714,7 @@ gap: 2px !important;
 color: var(--bi-text) !important;
 font: 600 13px/1.4 var(--bi-font-sans) !important;
 }
-.bi-shell input[type="checkbox"]:focus-visible,
-.bi-shell input[type="radio"]:focus-visible,
-.semi-modal input[type="checkbox"]:focus-visible,
-.semi-modal input[type="radio"]:focus-visible,
-.semi-sidesheet input[type="checkbox"]:focus-visible,
-.semi-sidesheet input[type="radio"]:focus-visible {
+:is(.bi-shell, .semi-modal, .semi-sidesheet) input:is([type="checkbox"], [type="radio"]):not(:where([role="switch"])):focus-visible {
 outline: 3px solid color-mix(in srgb, var(--bi-accent) 18%, transparent) !important;
 outline-offset: 2px !important;
 }
@@ -2303,6 +2293,19 @@ border-radius: var(--bi-radius-sm);
 background: var(--bi-surface);
 overflow: hidden !important;
 }
+@container bi-viewport (min-width: 561px) {
+  .bi-shell .layout-widget-shell:has(.chart-canvas) { container: chart-card / size; }
+  .bi-shell .layout-widget-shell .chart-canvas { min-height: 60px !important; }
+}
+@container chart-card (max-height: 242px) {
+  .bi-shell .widget-card { padding-block: 8px !important; }
+  .bi-shell .widget-card .widget-head { min-height: 26px !important; }
+  .bi-shell .widget-card .chart-mapping-row {
+    margin-top: 4px; min-height: 24px !important; flex-wrap: nowrap; overflow: hidden;
+  }
+  .bi-shell .chart-mapping-row > span { display: block !important; line-height: 20px !important; }
+  .bi-shell .chart-mapping-row > :is(.linkage-chip,.drilldown-chip) { flex-shrink: 0; }
+}
 .bi-shell .chart-canvas.interactive:hover {
 background: var(--bi-surface);
 }
@@ -2333,6 +2336,24 @@ background: var(--bi-danger-soft);
 color: var(--bi-danger) !important;
 box-shadow: none;
 }
+.bi-shell .missing-source-state .table-action-button {
+justify-self: start;
+width: fit-content;
+}
+.bi-shell .asset-draft-filter {
+display: flex;
+align-items: center;
+gap: 7px;
+margin: 0 10px 5px;
+padding: 7px 9px;
+font-size: 13px;
+font-weight: 600;
+border-radius: var(--bi-radius-sm);
+background: var(--bi-accent-soft);
+color: var(--bi-accent-deep);
+cursor: pointer;
+}
+.bi-shell .asset-draft-filter input { accent-color: var(--bi-accent); }
 .bi-shell .missing-source-state strong {
 color: var(--bi-danger) !important;
 font: 750 14px/1.4 var(--bi-font-sans) !important;

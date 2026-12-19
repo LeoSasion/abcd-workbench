@@ -8,7 +8,7 @@ from typing import Any
 from bi_metadata import list_metrics, list_semantics, load_navigation
 from calculated_fields import calculated_field_names, list_calculated_fields
 from dashboard_schema import read_dashboard_config_catalog_rows
-from field_profiles import FieldValueProfileSampler
+from field_profiles import FieldValueProfileSampler, RequestValueProfiles
 from semantic_query_planner import resolve_field_bindings
 from semantic_vocabulary import semantic_keywords
 from stored_json import decode_json_or_default
@@ -682,13 +682,16 @@ def _field_candidate_readers(connection: sqlite3.Connection):
     return columns_for, measures_for, calculated_for
 
 
-def match_field_candidates(connection: sqlite3.Connection, prompt: str, limit: int = 12) -> list[dict[str, Any]]:
+def match_field_candidates(connection: sqlite3.Connection, prompt: str, limit: int = 12, *,
+                           only_table: str = "") -> list[dict[str, Any]]:
     terms = metric_field_search_terms(prompt)
     if not terms:
         return []
     modules = _existing_table_modules(connection)
     columns_for, measures_for, calculated_for = _field_candidate_readers(connection)
     metrics_for = cache(partial(list_metrics, connection, enabled_only=True))
+    if only_table:
+        modules = [m for m in modules if m["tableKey"] == only_table]
     scored: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {}
 
     def add_candidate(
@@ -800,11 +803,16 @@ def match_field_candidates(connection: sqlite3.Connection, prompt: str, limit: i
 def semantic_field_candidate_pool(
     connection: sqlite3.Connection,
     *,
+    only_table: str = "",
+    with_values: bool = True,
+    profiles_for_request: RequestValueProfiles | None = None,
     value_profiles: FieldValueProfileSampler | None = None,
 ) -> list[dict[str, Any]]:
     value_profiles = value_profiles or FieldValueProfileSampler(connection)
     modules = _existing_table_modules(connection)
     columns_for, measures_for, calculated_for = _field_candidate_readers(connection)
+    if only_table:
+        modules = [m for m in modules if m["tableKey"] == only_table]
     semantic_by_key = {
         (str(item.get("tableKey") or ""), str(item.get("field") or "")): item
         for item in list_semantics(connection)
@@ -819,11 +827,11 @@ def semantic_field_candidate_pool(
         table_key = str(module["tableKey"])
         table_name = str(module.get("name") or table_key)
         columns = columns_for(table_key)
-        value_profile_by_field = {
-            str(profile.get("field") or ""): profile
-            for profile in value_profiles.sample(table_key, columns)
-            if profile.get("groupable")
-        }
+        profiles = []
+        if with_values:
+            profiles = (profiles_for_request.read(table_key, columns) if profiles_for_request is not None
+                        else value_profiles.sample(table_key, columns))
+        value_profile_by_field = {p["field"]: p for p in profiles if p.get("groupable")}
         measure_set = measures_for(table_key)
         for field in columns:
             semantic = semantic_by_key.get((table_key, field), {})

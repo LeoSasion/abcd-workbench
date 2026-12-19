@@ -4,6 +4,8 @@ import re
 from collections import deque
 from typing import Any
 
+from relationship_tools import is_finite_relationship_metric, relationship_reconciliation_issues
+
 
 PLAN_SCHEMA = "abcd-semantic-query-plan/v1"
 
@@ -216,17 +218,22 @@ def _relationship_risk(relationship: dict[str, Any], direction: str) -> dict[str
     validation = relationship.get("validation") if isinstance(relationship.get("validation"), dict) else {}
     metrics = validation.get("metrics") if isinstance(validation.get("metrics"), dict) else {}
     issues = [str(item) for item in validation.get("issues") or []]
-    inflation = float(metrics.get("rowInflationRate") or metrics.get("rowExpansion") or 1)
-    reconciliation = metrics.get("refundReconciliation") if isinstance(metrics.get("refundReconciliation"), list) else []
-    failed_reconciliation = [item for item in reconciliation if isinstance(item, dict) and item.get("ok") is False]
+    inflation = metrics.get("rowInflationRate", metrics.get("rowExpansion", 1))
     risks: list[str] = []
     if validation.get("status") != "validated":
         risks.append("relationship-not-validated")
-    if inflation > 1.000001:
+    if not is_finite_relationship_metric(inflation):
+        inflation = None
+        risks.append("invalid-row-inflation")
+    elif inflation > 1:
         risks.append("row-inflation")
+    if metrics.get("passthroughDuplicateMatchedKeyGroups"):
+        risks.append("passthrough-duplicate-matches")
+    if any(metrics.get(key) == 0 for key in ("leftRows", "matchedLeftRows")):
+        risks.append("no-matched-rows")
     if issues:
         risks.append("validation-issues")
-    if failed_reconciliation:
+    if relationship_reconciliation_issues(metrics):
         risks.append("metric-reconciliation-failed")
     join_type = str(relationship.get("joinType") or "left")
     if direction == "reverse" and join_type not in {"inner"}:
@@ -234,7 +241,7 @@ def _relationship_risk(relationship: dict[str, Any], direction: str) -> dict[str
     return {
         "safe": not risks,
         "risks": risks,
-        "rowInflationRate": round(inflation, 4),
+        "rowInflationRate": inflation,
         "validationStatus": str(validation.get("status") or "missing"),
         "validationIssues": issues[:5],
     }

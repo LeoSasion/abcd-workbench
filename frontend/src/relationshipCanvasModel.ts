@@ -1,3 +1,4 @@
+import type { FieldPair } from './useRelationshipWorkbenchController';
 import { fieldSemanticRoleLabel } from './fieldSemantics';
 import type { RelationshipGraphEdge } from './metadataImpact';
 import type { DashboardDataPayload, NavigationModule, ReferenceSourceConfig } from './types';
@@ -68,4 +69,21 @@ export function buildRelationshipTableViews(
       locked: source.locked,
     };
   });
+}
+
+export function resolveCanvasReference(connection: FieldPair, sources: ReferenceSourceConfig[], edges: RelationshipGraphEdge[]):
+  { existing: RelationshipGraphEdge } | { error: string } | { tableKey: string; sourceField: string } | null {
+  const left = sources.find((ref) => ref.tableKey === connection.leftTableKey);
+  const right = sources.find((ref) => ref.tableKey === connection.rightTableKey);
+  const referenceSource = left ?? right;
+  if (!referenceSource) return null;
+  const existing = edges.find((edge) => edge.fieldMappings.some((mapping) =>
+    (edge.leftTableKey === connection.leftTableKey && edge.rightTableKey === connection.rightTableKey && mapping.leftField === connection.leftField && mapping.rightField === connection.rightField)
+    || (edge.rightTableKey === connection.leftTableKey && edge.leftTableKey === connection.rightTableKey && mapping.rightField === connection.leftField && mapping.leftField === connection.rightField)));
+  if (existing) return { existing };
+  const referenceField = left ? connection.leftField : connection.rightField;
+  if ((left && right) || referenceSource.tableKey !== '达人映射' || !referenceSource.relationshipKeyFields.includes(referenceField)) {
+    return { error: '达人映射仅允许通过达人ID建立关系' };
+  }
+  return { tableKey: left ? connection.rightTableKey : connection.leftTableKey, sourceField: left ? connection.rightField : connection.leftField };
 }

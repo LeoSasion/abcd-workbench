@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { TableViewConfig } from './types';
+import type { ViewDrafts } from './viewDrafts';
 
 type ViewDraftReceiptOptions = {
   view: TableViewConfig;
+  viewDrafts?: ViewDrafts;
+  draftConfig: TableViewConfig['config'];
   onSaveConfig: SaveViewConfig;
   savedSignature: string;
   sourceSignature: string;
@@ -18,14 +21,16 @@ export type SaveViewConfig = (
 ) => Promise<void>;
 
 export function useViewDraftReceipt({
-  view, onSaveConfig, savedSignature, sourceSignature, workspaceScope, views, draftSignature, rawInput, reload,
+  view, viewDrafts, draftConfig, onSaveConfig, savedSignature, sourceSignature, workspaceScope, views, draftSignature, rawInput, reload,
 }: ViewDraftReceiptOptions) {
+  const hasDraftChanges = savedSignature !== draftSignature;
+  const origin = viewDrafts?.read(view)?.origin ?? view;
+  useLayoutEffect(() => viewDrafts?.remember(view, draftConfig, hasDraftChanges), [viewDrafts, view, draftConfig, hasDraftChanges]);
   const [savingConfig, setSavingConfig] = useState(false);
   const hydrated = useRef<{ config: string; source: string; scope: string }>();
   const committedSave = useRef<{
     views: TableViewConfig[];
     baseline: typeof hydrated.current;
-    config: string;
     draft: string;
     rawInput?: string;
   }>();
@@ -43,17 +48,18 @@ export function useViewDraftReceipt({
     }
     hydrated.current = { config: savedSignature, source: sourceSignature, scope };
     if (sameSource && receipt && receipt.baseline === previous && receipt.views === views
-      && receipt.config === savedSignature
+      && receipt.draft === savedSignature
       && (receipt.draft !== draftSignature || receipt.rawInput !== rawInput)) return;
-    reload();
+    if (!viewDrafts?.read(view)) reload();
   }, [savedSignature, sourceSignature, workspaceScope]);
 
-  async function save(config: Record<string, unknown>, submittedSignature: string) {
+  async function save() {
+    if (!hasDraftChanges || savingConfig) return;
     const baseline = hydrated.current;
     setSavingConfig(true);
     try {
-      await onSaveConfig(view, config, (views) => {
-        committedSave.current = { views, baseline, config: submittedSignature, draft: draftSignature, rawInput };
+      await onSaveConfig(origin, draftConfig, (views) => {
+        committedSave.current = { views, baseline, draft: draftSignature, rawInput };
       });
     } catch {
       // The request owner reports active save failures.
@@ -62,5 +68,5 @@ export function useViewDraftReceipt({
     }
   }
 
-  return { savingConfig, save };
+  return { savingConfig, save, hasDraftChanges };
 }

@@ -41,4 +41,5 @@ python bi_cli.py --workspace <workspace-key> --json add-calculated-field --table
 - 比例内部统一使用 0-1：`20%`、`百分之二十` 和 `0.2` 等价。
 - `退款比例 < 20%` 编译为 `SAFE_DIVIDE(...) < 0.2`，不能写 `< 20`。
 - 比较前不为显示精度执行 `ROUND`；先按原始值筛选，显示阶段再控制小数位。
+- 直接用原表文本字段与数字字面量做 `=` 或 `!=` 比较时，普通十进制文本按有效数字匹配。例如 `[金额] = 1.2` 可匹配 `001.20`。编号需要保留前导零时使用带引号的文本，例如 `[编号] = "001"`。数值运算中的空白按缺失值处理，需补零时显式写 `COALESCE([金额], 0)`。
 - 依据 `currency/count/ratio/percent/date/duration/text/identifier/unknown` 量纲判断字段，不能只看名称关键词。

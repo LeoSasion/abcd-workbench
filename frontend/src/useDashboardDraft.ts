@@ -2,10 +2,10 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import type { Layout } from 'react-grid-layout';
 import { createDashboardStateSignature, type DashboardCanvasWidthMode } from './dashboardLayout';
 import { restoreDashboardState } from './dashboardModel';
-import type { DashboardDataPayload, DashboardFilterRule, DashboardWidget } from './types';
+import type { DashboardDataPayload, DashboardFilterRule, DashboardPageConfig, DashboardWidget } from './types';
 import { getPayloadRequestScope, hasSameScope, type WorkspaceRequestScope } from './workspaceClient';
 
-type DashboardDraftSelection = { dashboardKey: string; scope?: WorkspaceRequestScope };
+type DashboardDraftSelection = { dashboardKey: string; activeDashboard?: DashboardPageConfig; scope?: WorkspaceRequestScope };
 type DashboardDraftRevision = DashboardDraftSelection & { signature: string };
 
 export function useDashboardDraft(initialDashboardKey: string) {
@@ -28,7 +28,8 @@ export function useDashboardDraft(initialDashboardKey: string) {
 
   const applyDashboardState = useCallback((payload: DashboardDataPayload, key: string, preserveSelection = false) => {
     const state = restoreDashboardState(payload, key);
-    setSelection({ dashboardKey: key, scope: getPayloadRequestScope(payload) });
+    const activeDashboard = payload.config.dashboards.find(item => item.key === key);
+    setSelection({ dashboardKey: key, activeDashboard, scope: getPayloadRequestScope(payload) });
     setWidgets(state.widgets);
     setLayout(state.layout);
     setFilters(state.filters);
@@ -57,6 +58,8 @@ export function useDashboardDraft(initialDashboardKey: string) {
   }, []);
 
   const acknowledgeDashboardSave = useCallback((key: string, payload: DashboardDataPayload) => {
+    const activeDashboard = payload.config.dashboards.find(item => item.key === key);
+    setSelection(current => current.dashboardKey === key ? { ...current, activeDashboard } : current);
     setSavedSignature(createDashboardStateSignature(key, restoreDashboardState(payload, key)));
   }, []);
 

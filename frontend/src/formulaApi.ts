@@ -41,6 +41,7 @@ export async function previewFormula(payload: {
   formulaText: string;
   groupField?: string;
   groupAlias?: string;
+  filters?: MetricDefinitionConfig['filters'];
 }, options: ScopedRequestOptions = {}): Promise<{ formulaPreview: FormulaPreviewResult }> {
   return postJson('/api/formula-preview', payload, options);
 }

@@ -46,7 +46,7 @@ def analyze_profile(profile: dict, samples: list[str], exact_distinct: int, role
             kind = "number"
         else:
             kind = "category" if profile["groupable"] else "text"
-    labels = {"number": "数值字段", "time": "时间字段", "identifier": "标识字段", "category": "分类字段", "text": "文本字段"}
+    labels = {"number": "数值字段", "time": "时间字段", "identifier": "编号字段", "category": "分类字段", "text": "文本字段"}
     sampled = f"前 {len(samples)} 个非空值（非随机样本）"
     result = {"kind": kind, "label": labels[kind], "stats": [],
               "distribution": {"title": "取值分布", "basis": "全表非空值 · 最多 8 项", "items": []},

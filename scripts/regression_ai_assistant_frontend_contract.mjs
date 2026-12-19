@@ -74,7 +74,7 @@ const runAgentActionSection = `${actionExecutorText}\n${dashboardActionExecutorT
 
 requirePattern(
   requestHookText,
-  /function useLatestRequest\(\)[\s\S]*?leaseRef[\s\S]*?const cancel = useCallback[\s\S]*?const begin = useCallback[\s\S]*?const isCurrent = useCallback[\s\S]*?const finish = useCallback[\s\S]*?useEffect\(\(\) => cancel/,
+  /function useLatestRequest\([^)]*\)[\s\S]*?leaseRef[\s\S]*?const cancel = useCallback[\s\S]*?const begin = useCallback[\s\S]*?const isCurrent = useCallback[\s\S]*?const finish = useCallback[\s\S]*?useEffect\(\(\) => cancel/,
   'latest-request-hook-incomplete',
   'The shared latest-request hook should own cancellation, request identity, stale guards, finishing, and unmount cleanup.',
 );
@@ -480,7 +480,7 @@ requirePattern(
 );
 requirePattern(
   dashboardActionExecutorText,
-  /if \(kind === 'delete-dashboard'\)[\s\S]*?updateDashboardConfig\(dashboardKey,\s*\{\s*action:\s*'delete'\s*\}/,
+  /if \(kind === 'delete-dashboard'\)[\s\S]*?updateDashboardConfig\(dashboardKey,\s*\{\s*action:\s*'delete',\s*expectedDashboardRevision: targetDashboard\.templateRevision \?\? ''\s*\}/,
   'ai-assistant-delete-dashboard-web-action-missing',
   'Web AI actions should support confirmed delete-dashboard drafts through the dashboard API.',
 );
@@ -490,6 +490,30 @@ requirePattern(
   'ai-assistant-action-executor-not-lazy-loaded',
   'App should defer the AI action executor until an operation is actually executed.',
 );
+try {
+  const source = dashboardActionExecutorText.match(/function resolveDashboardMutationState\([\s\S]*?\n\}/)?.[0]
+    ?.replace(/function resolveDashboardMutationState\([\s\S]*?\) \{/, 'function resolveDashboardMutationState(context, dashboardKey) {');
+  if (!source || !/executeAgentAction\(action, \{[\s\S]*?dashboardDirty,/.test(appText)) {
+    throw new Error('缺少看板草稿状态');
+  }
+  const resolve = Function('restoreDashboardState', source + '\nreturn resolveDashboardMutationState;')(
+    (payload, key) => payload[key],
+  );
+  const ctx = { activeDashboardKey: 'a', dashboardDirty: true, payload: { a: { widgets: [] }, b: { widgets: [{ id: 'old' }] } } };
+  for (const key of ['a', 'b']) {
+    let blocked = false;
+    try { resolve(ctx, key); } catch (error) { blocked = error.message.includes('未保存'); }
+    if (!blocked) throw new Error('插入组件可能覆盖当前看板的草稿');
+  }
+  const saved = resolve({ ...ctx, dashboardDirty: false }, 'b');
+  if (saved.preserveWidgetIds.join() !== 'old'
+      || (dashboardActionExecutorText.match(/preserveWidgetIds: state\.preserveWidgetIds/g) || []).length !== 1
+      || (dashboardActionExecutorText.match(/await persistDashboardAction\(context, targetDashboard, state,/g) || []).length !== 2) {
+    throw new Error('单卡和批量插入都须保留目标看板的已有组件');
+  }
+} catch (error) {
+  findings.push({ code: 'ai-assistant-dashboard-draft-or-preservation', detail: error.message });
+}
 for (const parserName of ['readCliOption', 'readCliOptionValues', 'tokenizeCliCommand', 'readCliArgs', 'readCliArg']) {
   if (agentActionModelText.includes(parserName)) {
     findings.push({
@@ -1061,9 +1085,9 @@ requirePattern(
 );
 requirePattern(
   dashboardText,
-  /relationshipAggregation === 'match-rate'[\s\S]*?已匹配左表记录数 \/ 全部左表记录数[\s\S]*?relationship\?\.aggregation === 'match-rate' \? 'avg'/,
+  /aggregation === 'match-rate'[\s\S]*?rightFilterAfterJoin[\s\S]*?筛选后左表行[\s\S]*?全部左表行[\s\S]*?匹配行数[\s\S]*?分母行数[\s\S]*?relationship\?\.aggregation === 'match-rate' \? 'avg'/,
   'ai-assistant-match-rate-widget-rendering-missing',
-  'Match-rate widgets should render the generic rate definition and keep percentage decimals.',
+  'Match rates must expose the active denominator, matched counts, and percentage decimals.',
 );
 requirePattern(
   aiAssistantAnalysisStatusText,

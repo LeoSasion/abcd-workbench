@@ -1,0 +1,12 @@
+.app-modal.relationship-effect-dialog { width: min(1120px, 95vw); max-width: 95vw; }
+.effect-keys,.effect-note,.effect-pages { color: var(--bi-muted-strong); font-size: 13px; }
+.effect-groups { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.effect-groups button { display: grid; text-align: left; gap: 6px; padding: 12px; background: var(--bi-panel); color: var(--bi-text); border: 1px solid var(--bi-border-soft); border-radius: 6px; cursor: pointer; }
+.effect-groups button[aria-pressed=true], .effect-groups button:hover { background: var(--bi-accent-soft); border-color: var(--bi-accent-border); }
+.effect-groups strong { font-size: 20px; }.effect-groups small,.effect-scroll small { font-size: 11px; color: var(--bi-muted-strong); }
+.effect-scroll { max-height: 46vh; overflow: auto; }
+.effect-scroll table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13px; white-space: nowrap; }
+.effect-scroll th,.effect-scroll td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--bi-border-soft); }
+.effect-scroll thead th { position: sticky; top: 0; background: var(--bi-panel); }.effect-scroll small { display: block; font-weight: 400; }
+.effect-scroll td[data-side=passthrough],.effect-scroll td[data-side=aggregate] { background: var(--bi-accent-soft); }
+.effect-pages { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; }

@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 from portable_config import CONFIG_TABLES
 import product_hardening
 from scripts.lib.regression_fixtures import create_regression_database
+from bi_metadata import upsert_metric_formula_definition  # noqa: E402
 from calculated_fields import (  # noqa: E402
     CALCULATED_FIELD_TABLE,
     TALENT_NICKNAME_LOOKUP_FORMULA,
@@ -55,6 +56,7 @@ from relationship_tools import (  # noqa: E402
     relationship_field_calculation_capabilities,
     pre_aggregation_field_type_error,
     relationship_reference_contract_error,
+    relationship_scope_contract_error,
     relationship_validation_issues,
     table_has_unique_key,
 )
@@ -317,6 +319,7 @@ def assert_safe_reconciliation(metrics: dict, expected: dict[str, float]) -> Non
     for item in reconciliation.values():
         assert item["preAggregationDifference"] == 0
         assert item["joinedDifference"] == 0
+        assert item["duplicateAttributionGroups"] == item["duplicateAttributionTotal"] == 0
 
 
 def run_order_line_grain_case() -> dict:
@@ -615,6 +618,7 @@ def run_composite_and_case() -> dict:
     assert rate_result["minimumGroupCount"] == 2
     assert [row["左表.merchant_code"] for row in rate_result["rows"]] == ["m1"]
     assert abs(rate_result["rows"][0][rate_result["metricName"]] - (2 / 3)) < 1e-12
+    assert rate_result["rows"][0]["匹配行数"] == 2 and rate_result["rows"][0]["分母行数"] == 3
     connection.execute('CREATE TABLE preview_key_types (code VARCHAR COLLATE NOCASE, position BIGINT)')
     connection.executemany('INSERT INTO preview_key_types VALUES (?, ?)', [
         ("abc", 1), ("ABC", 1), ("abc", 2), ("  ", 1), ("  ", 1), ("abc", None),
@@ -627,6 +631,239 @@ def run_composite_and_case() -> dict:
     assert typed_metrics["leftEmptyKeyRows"] == typed_metrics["rightEmptyKeyRows"] == 3
     assert typed_metrics["leftDuplicateKeyGroups"] == typed_metrics["rightDuplicateKeyGroups"] == 1
     return {"case": "composite-and", "joinedRows": metrics["joinedRows"], "matchedRefund": 41}
+
+
+def run_match_rate_scope_case() -> dict:
+    expanded = {"leftRows": 1_000_000, "matchedLeftRows": 1_000_000, "joinedRows": 1_000_001, "rowInflationRate": 1.000001}
+    assert any("1.000001" in issue for issue in relationship_validation_issues(expanded))
+    with temporary_duckdb_connection() as connection:
+        connection.execute("CREATE TABLE sales AS SELECT * FROM (VALUES (1), (2)) t(k)")
+        connection.execute("CREATE TABLE refunds AS SELECT 1 AS k, 'ok' AS status")
+        rule = [{"side": "right", "field": "status", "operator": "equals", "value": "ok"}]
+        def rate(**kwargs):
+            return build_relationship_query(connection, "sales", "refunds",
+                [{"leftField": "k", "rightField": "k"}], aggregation="match-rate", **kwargs)
+        before, after = rate(relation_filters=rule), rate(filters=rule)
+        assert before["rows"] == [{"匹配率": .5, "匹配行数": 1, "分母行数": 2}]
+        assert after["rows"] == [{"匹配率": 1., "匹配行数": 1, "分母行数": 1}]
+        assert not before["sqlShape"]["rightFilterAfterJoin"] and after["sqlShape"]["rightFilterAfterJoin"]
+        assert rate(filters=[{**rule[0], "value": "missing"}])["rows"][0] == {"匹配率": "", "匹配行数": 0, "分母行数": 0}
+        connection.execute("INSERT INTO refunds VALUES (1, 'ok')")
+        try:
+            rate()
+        except ValueError as error:
+            assert "重复匹配" in str(error)
+        else:
+            raise AssertionError("多条右表明细不能放大匹配率分母")
+    return {"case": "match-rate-filter-stage"}
+
+
+def run_shared_filter_case() -> dict:
+    with temporary_duckdb_connection() as connection:
+        connection.execute("""CREATE TABLE sales AS SELECT * FROM (VALUES
+            (1, '2025-03', '2025-03-02', CHR(9)),
+            (2, '2025/3', '2025-03-31 23:59:59.999999', ' '),
+            (3, '2025-04-01', '2025-04-01', 'web'),
+            (4, 'invalid', NULL, NULL), (5, NULL, NULL, ''), (6, NULL, NULL, ' web ')
+        ) t(k, order_date, period, channel)""")
+        connection.execute("CREATE TABLE partners AS SELECT * FROM sales")
+        mappings = [{"leftField": "k", "rightField": "k"}]
+        march = ["2025-03-01", "2025-03-31"]
+        for field, operator, value, expected in [
+            ("order_date", "between", march, 2), ("order_date", "gt", march[1], 1),
+            ("period", "between", march, 2), ("period", "lte", march[1], 2),
+            ("period", "between", ["", march[1]], 2),
+            ("channel", "empty", "", 4), ("channel", "notEmpty", "", 2),
+        ]:
+            rule = {"field": field, "operator": operator, "value": value}
+            ordinary = build_table_query(connection, "sales", {
+                "mode": "aggregate", "aggregation": "count", "filters": [rule],
+            })
+            assert ordinary["filteredRows"] == expected, rule
+            for side in ("left", "right"):
+                joined = build_relationship_query(
+                    connection, "sales", "partners", mappings, filters=[{**rule, "side": side}],
+                )
+                assert joined["filteredRows"] == expected, (side, rule, joined)
+        for side in ("left", "right"):
+            grouped = build_relationship_query(
+                connection, "sales", "partners", mappings, group_fields=[{"side": side, "field": "channel"}],
+            )
+            column = grouped["groups"][0]["outputName"]
+            assert sorted((row[column], row["记录数"]) for row in grouped["rows"]) == [
+                ("", 4), (" web ", 1), ("web", 1),
+            ]
+    return {"case": "table-and-relationship-date-blank-filters"}
+
+
+def run_relationship_numeric_scope_case() -> dict:
+    with temporary_duckdb_connection() as connection:
+        connection.execute("""CREATE TABLE sales AS SELECT * FROM (VALUES
+            (1, 'a', '0'), (2, 'b', '10'), (3, 'c', '20'), (4, 'd', NULL), (5, 'e', '  ')
+        ) t(id, k, amount)""")
+        connection.execute("""CREATE TABLE refunds AS SELECT * FROM (VALUES
+            ('a', '0'), ('b', '10'), ('c', NULL), ('d', '  ')
+        ) t(k, refund)""")
+        mappings = [{"leftField": "k", "rightField": "k"}]
+        total = pre_aggregation(["k"], [{"field": "refund", "outputField": "paid", "aggregation": "sum"}])
+        passthrough = pre_aggregation(["k"], [{"field": "refund", "outputField": "paid", "aggregation": "none"}])
+
+        def metric(aggregation, side="right", field="refund", **options):
+            query = build_relationship_query(
+                connection, "sales", "refunds", mappings, aggregation=aggregation,
+                measure={"side": side, "field": field}, **options,
+            )
+            return query["rows"][0][query["metricName"]]
+
+        assert metric("avg", "left", "amount") == 10
+        assert metric("avg") == metric("avg", pre_aggregation=passthrough) == 5
+        assert metric("avg", pre_aggregation=total) == 10 / 3
+        assert metric("sum", pre_aggregation=total) == metric("sum") == 10
+        assert metric("match-rate", pre_aggregation=total) == 4 / 5
+        assert metric("count", filters=[{"field": "amount", "operator": "lte", "value": 0}]) == 1
+        rule = {"field": "refund", "operator": "between", "value": ["", 0], "side": "right"}
+        assert metric("match-rate", relation_filters=[rule]) == .2
+        assert metric("count", filters=[rule]) == metric("count", pre_aggregation=passthrough, filters=[rule]) == 1
+        alias_rule = {**rule, "field": "paid"}
+        for projected in (rule, alias_rule):
+            assert metric("count", pre_aggregation=total, filters=[projected]) == 2
+            assert metric("sum", pre_aggregation=total, filters=[projected]) == 0
+        grouped = build_relationship_query(
+            connection, "sales", "refunds", mappings, aggregation="count", pre_aggregation=total,
+            filters=[alias_rule], group_fields=[{"side": "right", "field": "paid"}],
+        )
+        assert grouped["rows"] == [{"右表.paid": 0, "记录数": 2}]
+        assert metric("count", pre_aggregation=total, filters=[{**alias_rule, "operator": "empty"}]) == 2
+        assert metric("count", pre_aggregation=passthrough, filters=[{**alias_rule, "operator": "empty"}]) == 3
+
+        ensure_relationship_table(connection)
+        connection.execute(
+            f'''INSERT INTO "{RELATION_TABLE}"
+            ("关系键", "关系名称", "左数据表键", "右数据表键", "字段映射JSON", "关系作用域JSON", "连接类型", "启用", "排序", "创建时间", "更新时间")
+            VALUES ('refunds', '退款', 'sales', 'refunds', ?, ?, 'left', 1, 10, '2026-01-01', '2026-01-01')''',
+            (json.dumps(mappings), json.dumps({"preAggregation": total})),
+        )
+        detail = {"mode": "detail", "columns": ["k", "paid"], "sort": [{"field": "k", "direction": "asc"}]}
+        exported = build_table_query(connection, "sales", {**detail, "limit": 10000})
+        assert [row["paid"] for row in exported["rows"]] == [0, 10, "", "", 0]
+        detail["filters"] = [alias_rule]
+        page = build_table_query(connection, "sales", {**detail, "limit": 1})
+        export = build_table_query(connection, "sales", {**detail, "limit": 10000})
+        assert page["filteredRows"] == export["filteredRows"] == 2
+        assert page["rows"] == export["rows"][:1]
+        assert [row["k"] for row in export["rows"]] == ["a", "e"]
+        detail["filters"] = [{"field": "paid", "operator": "contains", "value": "10"}]
+        assert build_table_query(connection, "sales", detail)["rows"] == [{"k": "b", "paid": 10}]
+
+        saved = upsert_metric_formula_definition(
+            connection, table_key="sales", name="销售额", formula_text="SUM([amount])",
+        )
+        # The synthetic right-only alias matches "10.0" but the source amount is "10".
+        search = {"search": "10.0", "columns": ["k"]}
+        assert build_table_query(connection, "sales", {**search, "mode": "detail"})["filteredRows"] == 1
+        for mode in ("detail", "aggregate"):
+            scoped = build_table_query(connection, "sales", {**search, "metricKey": saved["metricKey"], "mode": mode})
+            assert scoped["filteredRows"] == 0
+    return {"case": "relationship-null-zero-and-range-boundaries"}
+
+
+def run_projected_measure_case() -> dict:
+    from relationship_effect import relationship_effect_page
+
+    with temporary_duckdb_connection() as connection:
+        connection.execute("""CREATE TABLE sales AS SELECT * FROM (VALUES
+            (101, 100), (102, 200), (103, 300)
+        ) t(k, amount)""")
+        connection.execute("""CREATE TABLE refunds AS SELECT * FROM (VALUES
+            (101, 10, 99, '2026-01-10'), (103, NULL, NULL, '2026-02-27')
+        ) t(k, paid, cost, refund_date)""")
+        connection.execute("ALTER TABLE refunds ADD COLUMN period VARCHAR")
+        connection.execute("UPDATE refunds SET period = refund_date")
+        connection.execute("ALTER TABLE refunds ADD COLUMN runtime INTEGER")
+        connection.execute("UPDATE refunds SET runtime = CASE WHEN k = 101 THEN 2 ELSE 8 END")
+        mappings = [{"leftField": "k", "rightField": "k"}]
+        def measure(field, output, aggregation="sum"):
+            return {"field": field, "outputField": output, "aggregation": aggregation}
+
+        pre = pre_aggregation(["k"], [
+            measure("paid", "value"), measure("paid", "refund_times", "count"),
+            measure("paid", "min_date", "min"), measure("cost", "max_time", "max"), measure("cost", "average", "avg"),
+            measure("refund_date", "refunded", "none"), measure("paid", "raw_paid", "none"),
+            measure("period", "event_date", "none"), measure("period", "event_period", "none"),
+            measure("paid", "paid_date", "none"),
+            measure("runtime", "duration", "none"),
+            measure("paid", "Amount"), measure("paid", "Ä"), measure("cost", "ä"),
+        ])
+        def metric(field, aggregation="count-distinct", rules=None, projection=pre):
+            result = build_relationship_query(
+                connection, "sales", "refunds", mappings, aggregation=aggregation,
+                measure={"side": "right", "field": field}, filters=rules, pre_aggregation=projection,
+            )
+            return result["rows"][0][result["metricName"]]
+
+        for outputs in [("refund", "REFUND"), ("refund", "K")]:
+            conflict = pre_aggregation(["k"], [measure("paid", outputs[0]), measure("cost", outputs[1])])
+            try:
+                metric(outputs[1], "sum", projection=conflict)
+            except ValueError as error:
+                assert "预聚合输出字段重复" in str(error)
+            else:
+                raise AssertionError(f"Conflicting output or join key: {outputs}")
+
+        ensure_relationship_table(connection)
+        connection.execute(
+            f'''INSERT INTO "{RELATION_TABLE}"
+            ("关系键", "关系名称", "左数据表键", "右数据表键", "字段映射JSON", "关系作用域JSON", "连接类型", "启用", "排序", "创建时间", "更新时间")
+            VALUES ('refunds', '退款', 'sales', 'refunds', ?, ?, 'left', 1, 10, '2026-01-01', '2026-01-01')''',
+            (json.dumps(mappings), json.dumps({"preAggregation": pre})),
+        )
+        def detail(columns, filters=None, sort="k"):
+            return build_table_query(connection, "sales", {
+                "mode": "detail", "columns": ["k", *columns], "filters": filters,
+                "sort": [{"field": sort, "direction": "asc"}], "limit": 10000,
+            })["rows"]
+
+        rows = detail(["amount", "value", "refund_times", "Ä", "ä"])
+        assert [row["value"] for row in rows] == [10, 0, ""]
+        assert [row["refund_times"] for row in rows] == [1, 0, 1]
+        assert [row["amount"] for row in rows] == [100, 200, 300]
+        assert (rows[0]["Ä"], rows[0]["ä"]) == (10, 99)
+        sample = build_relationship_preview(connection, "sales", "refunds", mappings, pre_aggregation=pre)
+        sample_by_key = {row["左表.k"]: row for row in sample["rows"]}
+        outputs = ["value", "refund_times", "min_date", "max_time", "average", "raw_paid", "refunded"]
+        for row in detail(outputs):
+            assert [sample_by_key[row["k"]]["右表." + field] for field in outputs] == [row[field] for field in outputs]
+        relation = {"leftTableKey": "sales", "rightTableKey": "refunds", "fieldMappings": mappings,
+                    "relationFilters": [], "preAggregation": pre}
+        for group, expected in [("unique", [10, None]), ("missing", [0])]:
+            preview = relationship_effect_page(connection, relation, group)
+            index = preview["columns"].index({"side": "aggregate", "field": "value"})
+            values = [row["values"][index] for row in preview["rows"]]
+            assert [float(value) if value is not None else None for value in values] == expected
+        try:
+            detail(["Amount"])
+        except ValueError as error:
+            assert "字段不存在" in str(error)
+        else:
+            raise AssertionError("An external alias cannot read the existing left column")
+
+        assert metric("value") == 2 and metric("raw_paid") == 1
+        for field, operator, value, keys in [
+            ("value", "equals", 0, [102]), ("value", "empty", "", [103]),
+            ("refund_times", "gt", 0, [101, 103]), ("refund_times", "between", ["", 0], [102]),
+            ("min_date", "gte", 10, [101]), ("max_time", "between", [90, 100], [101]),
+            ("refunded", "lte", "2026-01", [101]), ("refunded", "between", ["2026-02", ""], [103]),
+            ("event_date", "between", ["2026-01-01", "2026-01-31"], [101]),
+            ("event_period", "gte", "2026-02-01", [103]),
+            ("paid_date", "between", ["9", "11"], [101]),
+            ("duration", "gte", "5", [103]),
+        ]:
+            rules = [{"side": "right", "field": field, "operator": operator, "value": value}]
+            rows = detail([field], rules, sort=field)
+            assert [row["k"] for row in rows] == keys
+            assert metric(field, "count", rules) == len(rows)
+            assert metric(field, "count-distinct", rules) == len({row[field] for row in rows if row[field] != ""})
+    return {"case": "projected-values-names-and-filters"}
 
 
 def run_batched_field_capability_case() -> dict:
@@ -684,7 +921,7 @@ def run_batched_reconciliation_case() -> dict:
     mapping = [{'leftField': 'key', 'rightField': 'key'}]
     with patch.object(connection, 'execute', wraps=connection.execute) as execute:
         preview = build_relationship_preview(connection, 'reconcile_left', 'reconcile_right', mapping, pre_aggregation=scope)
-        totals_queries = [call.args[0] for call in execute.call_args_list if re.search(r'SELECT COALESCE\(SUM\(CAST\(REPLACE\(COALESCE\(CAST\((?:rs|rr|r)\.', call.args[0])]
+        totals_queries = [call.args[0] for call in execute.call_args_list if re.search(r'SELECT COALESCE\(SUM\(CAST\(REPLACE\(NULLIF\(TRIM\(CAST\((?:rs|rr|r)\.', call.args[0])]
         assert len(totals_queries) == 5, totals_queries
     expected = [(64, 40, 40, 33, 63), (6, 4, 4, 3, 5), (21, 10, 10, 6, 9)]
     totals_keys = ['sourceTotal', 'matchableSourceTotal', 'preAggregatedTotal', 'matchedRightTotal', 'joinedTotal']
@@ -697,11 +934,117 @@ def run_batched_reconciliation_case() -> dict:
         assert item['unmatchedRightTotal'] == aggregated - matched
         assert item['preAggregationDifference'] == aggregated - matchable
         assert item['joinedDifference'] == joined - matched
+        assert item['duplicateAttributionGroups'] == 1
+        assert item['duplicateAttributionTotal'] == joined - matched
     empty_preview = build_relationship_preview(connection, 'reconcile_left', 'reconcile_right', mapping, pre_aggregation=scope,
         relation_filters=[{'side': 'right', 'field': 'key', 'operator': 'equals', 'value': 'absent'}])
     assert all(item[key] == 0 for item in empty_preview['metrics']['refundReconciliation'] for key in totals_keys)
+    assert all(item['duplicateAttributionGroups'] == item['duplicateAttributionTotal'] == 0
+               for item in empty_preview['metrics']['refundReconciliation'])
     connection.close()
     return {'case': 'batched-reconciliation', 'totalsQueries': 5, 'measures': 4}
+
+
+def run_duplicate_attribution_case() -> dict:
+    connection = temporary_duckdb_connection()
+    try:
+        connection.execute("CREATE TABLE targets (order_no TEXT, sku TEXT, channel TEXT, paid INT)")
+        connection.execute("CREATE TABLE payments (order_no TEXT, product TEXT, amount INT, state TEXT, __source_row INT)")
+        connection.execute("""INSERT INTO targets VALUES
+            ('A','x','first',1), ('A','y','first',2), ('A','z','first',3),
+            ('A','z','second',4), ('B','x','first',5), ('B','x','second',6)""")
+        connection.execute("""INSERT INTO payments VALUES
+            ('A','x',100,'ok',1), ('A','y',-100,'ok',1), ('A','z',0,'ok',1), ('B','x',50,'void',1)""")
+        mappings = [{"leftField": "order_no", "rightField": "order_no"}, {"leftField": "sku", "rightField": "product"}]
+        args = (connection, "targets", "payments", mappings)
+        relation_filters = [{"side": "right", "field": "state", "operator": "equals", "value": "ok"}]
+        scope = pre_aggregation(["order_no", "product"], [
+            {"field": "amount", "aggregation": "sum", "outputField": "net"},
+        ])
+
+        def preview():
+            return build_relationship_preview(*args, relation_filters=relation_filters, pre_aggregation=scope)["metrics"]
+
+        def query(pre=scope, field="amount", **kwargs):
+            return build_relationship_query(*args, relation_filters=relation_filters, pre_aggregation=pre,
+                                            aggregation="sum", measure={"side": "right", "field": field}, **kwargs)
+
+        initial = preview()
+        assert not relationship_validation_issues(initial)
+        assert query()["filteredRows"] == 6
+        # The saved definition is unchanged, but an append reuses both signed amounts.
+        connection.execute("INSERT INTO targets VALUES ('A','x','second',7), ('A','y','second',8)")
+        metrics = preview()
+        item = metrics["refundReconciliation"][0]
+        assert metrics["rowInflationRate"] == 1 and item["joinedDifference"] == 0
+        assert item["duplicateAttributionGroups"] == 2 and item["duplicateAttributionTotal"] == 200
+        assert any("重复归因" in issue for issue in relationship_validation_issues(metrics))
+        count_scope = pre_aggregation(["order_no", "product"], [
+            {"field": "amount", "aggregation": "count", "outputField": "payment_count"},
+        ])
+        passthrough = pre_aggregation(["order_no", "product"], [{"field": "amount", "aggregation": "none"}])
+        for pre, field in ((scope, "amount"), (count_scope, "payment_count"), (passthrough, "amount"), (None, "amount")):
+            try:
+                query(pre, field, group_fields=[{"side": "left", "field": "channel"}], limit=1, minimum_group_count=10)
+            except ValueError as error:
+                assert "重复归因" in str(error), error
+            else:
+                raise AssertionError("分组、最低样本数或排名不能隐藏重复归因")
+        first = [{"side": "left", "field": "channel", "operator": "equals", "value": "first"}]
+        result = query(filters=first, join_type="inner")
+        assert result["filteredRows"] == 3 and result["rows"][0][result["metricName"]] == 0
+        result = query(filters=[{"side": "right", "field": "product", "operator": "equals", "value": "z"}])
+        assert result["filteredRows"] == 2 and result["rows"][0][result["metricName"]] == 0
+        left = build_relationship_query(*args, pre_aggregation=scope, relation_filters=relation_filters,
+                                        aggregation="sum", measure={"side": "left", "field": "paid"})
+        assert left["rows"][0][left["metricName"]] == 36
+        rate = build_relationship_query(*args, pre_aggregation=scope, relation_filters=relation_filters, aggregation="match-rate")
+        assert rate["rows"][0][rate["metricName"]] == .75
+        # Two independent raw payments of the same amount should still be summed.
+        connection.execute("INSERT INTO payments VALUES ('A','x',100,'ok',1)")
+        raw = query(None, filters=first)
+        assert raw["filteredRows"] == 5 and raw["rows"][0][raw["metricName"]] == 100
+
+        # A previously safe dashboard definition must be checked again on every query.
+        connection.execute("INSERT INTO targets VALUES ('C','x','first',0), ('C','y','first',0)")
+        connection.execute("INSERT INTO payments VALUES ('C','x',10,'ok',1), ('C','y',20,'ok',1)")
+        current = [{"side": "left", "field": "order_no", "operator": "equals", "value": "C"}]
+        before = query(filters=current)
+        assert before["rows"][0][before["metricName"]] == 30
+        connection.execute("INSERT INTO targets VALUES ('C','x','second',0)")
+        try:
+            query(filters=current)
+        except ValueError as error:
+            assert "重复归因" in str(error)
+        else:
+            raise AssertionError("追加后不能将同一笔 10 重复累计成 40")
+        assert query(filters=current + first)["rows"] == before["rows"]
+
+        def contract_error(check):
+            validation = {"status": "validated", "validatedAt": "2026-01-01", "metrics": check}
+            return relationship_scope_contract_error(mappings, relation_filters, scope, validation,
+                                                     {"order_no", "sku"}, {"order_no", "product", "amount", "state"})
+
+        assert not contract_error(initial)
+        legacy = copy.deepcopy(initial)
+        legacy_item = legacy["refundReconciliation"][0]
+        legacy_item.pop("duplicateAttributionGroups")
+        legacy_item.pop("duplicateAttributionTotal")
+        assert not contract_error(legacy) and not relationship_validation_issues(legacy)
+        for invalid_rate in (float("nan"), float("inf")):
+            malformed = {**initial, "rowInflationRate": invalid_rate}
+            assert "rowInflationRate" in contract_error(malformed) and relationship_validation_issues(malformed)
+        for key, bad_values in (("preAggregationDifference", [float("nan"), float("inf")]),
+                                ("joinedDifference", [float("nan"), float("inf")]),
+                                ("duplicateAttributionGroups", [True, -1, 1.5, "1"]),
+                                ("duplicateAttributionTotal", [False, -1, float("nan"), float("inf"), "1"])):
+            for value in bad_values:
+                malformed = copy.deepcopy(initial)
+                malformed["refundReconciliation"][0][key] = value
+                assert key in contract_error(malformed)
+        return {"case": "duplicate-attribution", "duplicateGroups": 2, "duplicateTotal": 200}
+    finally:
+        connection.close()
 
 
 def run_passthrough_unique_match_case() -> dict:
@@ -1122,11 +1465,58 @@ def run_widget_migration_case() -> dict:
     connection.rollback()
     assert connection.execute(widget_query, ("widget_relation",)).fetchone()[0] == widget_state
     assert connection.execute(widget_query, (disappeared_widget,)).fetchone() is not None
+    # A stored widget uses the projected column names, even when the raw
+    # table does not have columns with those names.
+    projection = pre_aggregation(["order_no", "product_id", "merchant_code"], [
+        {"field": "product_refund", "aggregation": "sum", "outputField": "total"},
+        {"field": "freight_refund", "aggregation": "sum", "outputField": "freight"},
+    ])
+    projected = {**next_relationship, "preAggregation": projection}
+    saved_config["relationship"].update(preAggregation=projection,
+        groupFields=[{"side": "right", "field": "freight"}], measure={"side": "right", "field": "total"})
+    def can_migrate(group, metric):
+        saved_config["relationship"]["groupFields"][0]["field"] = group
+        saved_config["relationship"]["measure"]["field"] = metric
+        connection.execute(f'UPDATE "{DASHBOARD_WIDGET_TABLE}" SET "配置JSON" = ? WHERE "模块键" = ?',
+                           (json.dumps(saved_config), "widget_relation"))
+        return build_relationship_widget_migration_plan(connection, projected, projected)[0]["compatible"]
+
+    assert can_migrate("freight", "total")
+    assert can_migrate("freight", "product_refund")
+    connection.execute("INSERT INTO refunds VALUES ('a', 'b', 'c', 'done', '4', '2', '1')")
+    # Editing a field keeps its custom output name, even for a text passthrough.
+    replacement = copy.deepcopy(projected)
+    output = replacement["preAggregation"]["measures"][0]
+    output.update(field="status", aggregation="none")
+    for aggregation in ("sum", "avg", "min", "max", "count-distinct", "count"):
+        saved_config["relationship"].update(aggregation=aggregation, measure={"side": "right", "field": "total"})
+        connection.execute(f'UPDATE "{DASHBOARD_WIDGET_TABLE}" SET "配置JSON" = ? WHERE "模块键" = ?',
+                           (json.dumps(saved_config), "widget_relation"))
+        check = build_relationship_widget_migration_plan(connection, projected, replacement)[0]
+        assert check["compatible"] == (aggregation in ("count-distinct", "count")), check
+        if not check["compatible"]:
+            assert "status" in check["issues"][0] and "total" in check["issues"][0]
+    saved_config["relationship"]["aggregation"] = "sum"
+    assert can_migrate("freight", "total")
+    output.update(field="product_refund")
+    assert build_relationship_widget_migration_plan(connection, projected, replacement)[0]["compatible"]
+    assert not can_migrate("freight_refund", "total")
+    projection["measures"].append({"field": "product_refund", "aggregation": "avg", "outputField": "average"})
+    assert not can_migrate("freight", "product_refund")
+    saved_config["relationship"].update(aggregation="match-rate", measure=None)
+    connection.execute(f'UPDATE "{DASHBOARD_WIDGET_TABLE}" SET "配置JSON" = ? WHERE "模块键" = ?',
+                       (json.dumps(saved_config), "widget_relation"))
+    for join in ("left", "inner", "lookup"):
+        proposal = {**projected, "joinType": join}
+        assert build_relationship_widget_migration_plan(connection, projected, proposal)[0]["compatible"] == (join == "left")
     connection.close()
     return {"case": "widget-migration", "migrated": len(migrated), "rejected": 1}
 
 
 def run_external_detail_fields_case() -> dict:
+    from relationship_tools import load_relationships
+    from view_edits import annotate_view_targets
+
     connection = temporary_duckdb_connection()
     connection.execute('CREATE TABLE orders_detail ("order_no" TEXT, "product_id" TEXT, "merchant_code" TEXT, "channel" TEXT, "达人ID" TEXT)')
     connection.execute('CREATE TABLE refunds_detail ("order_no" TEXT, "product_id" TEXT, "merchant_code" TEXT, "status" TEXT, "product_refund" TEXT, "freight_refund" TEXT, "tax_refund" TEXT)')
@@ -1216,6 +1606,27 @@ def run_external_detail_fields_case() -> dict:
     })
     assert filtered["filteredRows"] == 2
     assert [row["order_no"] for row in filtered["rows"]] == ["o1", "o3"]
+    # Legacy dictionary filters turn 0 and false into nonempty search strings.
+    # An enabled filter or sort can depend on a field hidden from the view.
+    configs = {
+        "zero": {"filters": {"product_refund": 0}},
+        "false": {"filters": {"freight_refund": False}},
+        "disabled": {"filters": {"product_refund": {"enabled": False}}},
+        "blank": {"filters": {"tax_refund": "  "}},
+        "filter": {"filters": [{"field": " tax_refund ", "operator": "empty"}]},
+        "sort": {"sort": {"key": " freight_refund "}},
+    }
+    views = [{"id": i, "viewKey": key, "name": key, "tagName": "", "sort": i,
+              "moduleKey": "orders", "tableKey": "orders_detail", "config": {"columns": ["order_no"], **args}}
+             for i, (key, args) in enumerate(configs.items())]
+    models = load_relationships(connection)
+    payload = {"config": {"tableViews": views, "navigation": [], "relationships": models},
+               "tableColumns": {"orders_detail": ["order_no", "product_id", "merchant_code", "channel", "达人ID"],
+                                "refunds_detail": ["order_no", "product_id", "merchant_code", "status", *result["externalFields"]]}}
+    annotate_view_targets(connection, payload)
+    assert {v["viewKey"]: v["fields"] for v in models[0]["dependentViews"]} == {
+        "zero": ["product_refund"], "false": ["freight_refund"], "filter": ["tax_refund"], "sort": ["freight_refund"],
+    }
     connection.close()
     return {"case": "external-detail-fields", "rows": result["totalRows"], "matched": filtered["filteredRows"], "calculated": "主播名称"}
 
@@ -1298,6 +1709,40 @@ def run_cli_relationship_widget_update_case() -> dict:
     return {"case": "cli-relationship-widget-update", "aggregation": "match-rate"}
 
 
+def run_cli_relationship_minimum_case() -> dict:
+    with temporary_directory("abcd-relation-minimum-") as temporary:
+        project = Path(temporary)
+        database = project / DEFAULT_WORKSPACE_DATABASE_PATH
+        control = project / "control.sqlite"
+        create_talent_workspace_database(database)
+        load_workspace_registry(project, control)
+        with workspace_database(duckdb_descriptor(database), project_root=ROOT) as connection:
+            upsert_dashboard_config(connection, "default", '{"name":"默认看板"}', "2026-01-01T00:00:00")
+            connection.execute("""INSERT INTO "table_1" VALUES ('1','甲',1), ('2','乙',2), ('2','乙',3)""")
+            connection.execute("""INSERT INTO "达人映射" VALUES ('1','甲'), ('2','乙')""")
+            connection.commit()
+        argv = ["bi_cli.py", "--workspace", "main", "--json", "add-relationship-widget",
+                "--left-table", "table_1", "--right-table", "达人映射", "--map", "达人ID",
+                "--group", "left:达人ID", "--agg", "match-rate", "--minimum-group-count", "2",
+                "--id", "threshold", "--request-key", "cli-group-minimum"]
+        output = io.StringIO()
+        loader = runtime_dependencies.load_runtime_dependency
+        with (
+            patch.object(bi_cli, "ROOT", project), patch.object(bi_cli, "DB_PATH", control),
+            patch.object(runtime_dependencies, "load_runtime_dependency", side_effect=lambda name, project_root=None: loader(name, ROOT)),
+            patch.object(sys, "argv", argv), redirect_stdout(output),
+        ):
+            bi_cli.main()
+        rows = json.loads(output.getvalue())["rows"]
+        assert len(rows) == 1 and rows[0]["分母行数"] == 2, rows
+        with workspace_database(duckdb_descriptor(database), project_root=ROOT, read_only=True) as connection:
+            config, = connection.execute(
+                f'SELECT "配置JSON" FROM "{DASHBOARD_WIDGET_TABLE}" WHERE "模块键" = ?', ("threshold",)
+            ).fetchone()
+            assert json.loads(config)["relationship"]["minimumGroupCount"] == 2
+    return {"case": "cli-relationship-minimum"}
+
+
 def run_cli_relationship_widget_link_case() -> dict:
     with temporary_directory("abcd-relation-link-cli-") as temporary:
         project = Path(temporary)
@@ -1319,8 +1764,13 @@ def run_cli_relationship_widget_link_case() -> dict:
             persist_relationship(connection, relation, sort=10, created_at=timestamp, timestamp=timestamp)
             upsert_dashboard_config(connection, "default", '{"name":"默认看板"}', timestamp)
             upsert_dashboard_config(connection, "", '{"name":"旧看板名称"}', timestamp)
+            for key in ("other", "third", "idle"):
+                upsert_dashboard_config(connection, key, json.dumps({"name": key}), timestamp)
             connection.execute(f'ALTER TABLE "{DASHBOARD_WIDGET_TABLE}" ALTER COLUMN "启用" DROP NOT NULL')
-            for dashboard, widget, enabled in (("default", "legacy", None), ("default", "disabled", 0), ("other", "outside", 1)):
+            for dashboard, widget, enabled in (
+                ("default", "legacy", None), ("default", "disabled", 0),
+                ("other", "outside", 1), ("other", "second", 1), ("third", "last", 1),
+            ):
                 insert_dashboard_widget(connection, (
                     dashboard, widget, widget, "metric", "table_1", raw_config, enabled, 10, timestamp, timestamp,
                 ))
@@ -1328,8 +1778,7 @@ def run_cli_relationship_widget_link_case() -> dict:
 
         def run_link(*options: str) -> dict:
             output = io.StringIO()
-            argv = ["bi_cli.py", "--workspace", "main", "--json", "link-relationship-widgets",
-                    "--dashboard", "default", "--relationship", "rel_legacy", *options]
+            argv = ["bi_cli.py", "--workspace", "main", "--json", "link-relationship-widgets", *options]
             with patch.object(sys, "argv", argv), redirect_stdout(output):
                 bi_cli.main()
             return json.loads(output.getvalue())
@@ -1344,7 +1793,8 @@ def run_cli_relationship_widget_link_case() -> dict:
             patch.object(runtime_dependencies, "load_runtime_dependency", side_effect=lambda name, project_root=None: repository_loader(name, ROOT)),
             patch.object(dashboard_widget_catalog, reader_name, create=True, wraps=reader) as widget_reads,
         ):
-            preview = run_link()
+            single = ("--dashboard", "default", "--relationship", "rel_legacy")
+            preview = run_link(*single)
             assert preview["dryRun"] and preview["scannedRelationshipWidgets"] == 1 and preview["updatedWidgets"] == 0
             assert [(item["moduleKey"], item["dashboardName"], item["nextRelationKey"]) for item in preview["matches"]] == [
                 ("legacy", "旧看板名称", "rel_legacy"),
@@ -1352,17 +1802,34 @@ def run_cli_relationship_widget_link_case() -> dict:
             assert config_snapshot(database) == before
             widget_reads.assert_called_once()
             assert widget_reads.call_args.args[1] == "default"
-            applied = run_link("--yes", "--request-key", "cli-link-legacy-widget")
-            replay = run_link("--yes", "--request-key", "cli-link-legacy-widget")
+            applied = run_link(*single, "--yes", "--request-key", "cli-link-legacy-widget")
+            replay = run_link(*single, "--yes", "--request-key", "cli-link-legacy-widget")
+            with workspace_database(duckdb_descriptor(database), project_root=ROOT, read_only=True) as connection:
+                saved = dict(connection.execute(f'SELECT "模块键", "配置JSON" FROM "{DASHBOARD_WIDGET_TABLE}"').fetchall())
+            batch = run_link("--yes", "--request-key", "cli-link-all")
+            repeated = run_link("--yes", "--request-key", "cli-link-all")
+            empty = run_link("--dashboard", "idle", "--yes", "--request-key", "cli-link-none")
         assert applied["updatedWidgets"] == 1 and not applied["audit"]["replayed"]
         assert replay["updatedWidgets"] == 0 and replay["audit"]["replayed"]
         assert replay["audit"]["eventKey"] == applied["audit"]["eventKey"]
-        with workspace_database(duckdb_descriptor(database), project_root=ROOT, read_only=True) as connection:
-            saved = dict(connection.execute(f'SELECT "模块键", "配置JSON" FROM "{DASHBOARD_WIDGET_TABLE}"').fetchall())
         assert saved["disabled"] == saved["outside"] == raw_config
         assert json.loads(saved["legacy"])["relationship"] == {
             **relation, "relationName": "达人关联", "relationFilters": legacy_filters,
         }
+        assert batch["updatedWidgets"] == 3 and not batch["audit"]["replayed"]
+        assert repeated["updatedWidgets"] == 0 and repeated["audit"]["replayed"]
+        assert repeated["audit"]["eventKey"] == batch["audit"]["eventKey"]
+        assert empty["updatedWidgets"] == 0 and not empty["audit"]["replayed"]
+        with workspace_database(duckdb_descriptor(database), project_root=ROOT, read_only=True) as connection:
+            versions = connection.execute(
+                f'SELECT "仪表盘键", "操作记录键", "配置快照JSON" FROM "{product_hardening.DASHBOARD_VERSION_TABLE}" '
+                'WHERE "来源" = \'cli\' ORDER BY "仪表盘键"'
+            ).fetchall()
+            assert [(key, request) for key, request, _ in versions] == [
+                ("default", "cli-link-legacy-widget"), ("other", "cli-link-all"), ("third", "cli-link-all"),
+            ]
+            for key, _, snapshot in versions:
+                assert json.loads(snapshot) == product_hardening.dashboard_snapshot(connection, key)
     return {"case": "cli-relationship-widget-link", "updated": applied["updatedWidgets"], "replayed": True}
 
 
@@ -2681,19 +3148,90 @@ def run_saved_relationship_lookup_case() -> dict:
     return {"case": "saved-relationship-lookup", "duplicates": len(matches)}
 
 
+def run_relationship_effect_case():
+    from relationship_effect import compare_relationship_mapping, relationship_effect_page
+    from relationship_tools import normalize_pre_aggregation
+    connection = temporary_duckdb_connection()
+    try:
+        connection.execute('CREATE TABLE "资金"(id INT, "子单" TEXT, "商品" TEXT, "达人ID" TEXT)')
+        connection.execute('CREATE TABLE "订单"(id INT, "子单" TEXT, "商品" TEXT, "达人ID" TEXT, "有效" TEXT, "金额" INT)')
+        connection.executemany('INSERT INTO "资金" VALUES (?, ?, ?, ?)', [
+            (1, "A", "x", "L1"), (2, "A", "x", "L2"), (3, "B", "x", "L3"),
+            (4, "C", "x", "L4"), (5, "", "x", "L5"), (6, "A", "y", "L6")])
+        connection.executemany('INSERT INTO "订单" VALUES (?, ?, ?, ?, ?, ?)', [
+            (1, "A", "x", "R1", "Y", 5), (2, "C", "x", "R2", "N", 5),
+            *[(10+i, "B", "x", f"R{i}", "Y", 1) for i in range(22)]])
+        mappings = [{"leftField": field, "rightField": field} for field in ("子单", "商品")]
+        relation = {"leftTableKey": "资金", "rightTableKey": "订单", "fieldMappings": mappings,
+                    "relationFilters": [{"side": "right", "field": "有效", "operator": "equals", "value": "Y"}],
+                    "preAggregation": normalize_pre_aggregation({"measures": [
+                        {"field": "达人ID", "aggregation": "none", "outputField": "订单达人ID"},
+                        {"field": "金额", "aggregation": "sum", "outputField": "总额"}]}, mappings, ["子单", "商品", "达人ID", "金额"])}
+        unique = relationship_effect_page(connection, relation)
+        assert unique["counts"] == {"unique": 2, "missing": 3, "multiple": 1}, unique
+        assert unique["candidateRows"] == unique["maxMatches"] == 22
+        assert [r["values"][:2] for r in unique["rows"]] == [["L1", "R1"], ["L2", "R1"]]
+        missing = relationship_effect_page(connection, relation, "missing")
+        assert [row["values"][0] for row in missing["rows"]] == [
+            "来源行被筛选条件排除", "匹配字段为空", "首个匹配字段相同，其余条件未同时满足"]
+        assert all(row["values"][2] is None for row in missing["rows"])
+        first = relationship_effect_page(connection, relation, "multiple")
+        second = relationship_effect_page(connection, relation, "multiple", first["pageSize"])
+        assert first["hasMore"] and not second["hasMore"]
+        rows = first["rows"] + second["rows"]
+        assert len(rows) == len({row["values"][-1] for row in rows}) == 22
+        assert all(row["matches"] == 22 and row["values"][3] in {"22", "22.0"} for row in rows)
+        # A common code alone admits several source records. Extra equality
+        # must never hide a record that used to have a unique match.
+        comparison = compare_relationship_mapping(connection, relation, {"leftField": "达人ID", "rightField": "达人ID"})
+        assert comparison["before"] == unique["counts"]
+        assert comparison["after"] == {"missing": 6, "unique": 0, "multiple": 0}, comparison
+        assert {(v["before"], v["after"], v["count"]) for v in comparison["changes"]} == {
+            ("unique", "missing", 2), ("multiple", "missing", 1)}
+        connection.execute('UPDATE "订单" SET "达人ID"=? WHERE "id"=?', ("L3", 11))
+        connection.execute('UPDATE "订单" SET "达人ID"=? WHERE "id"=?', ("L1", 1))
+        pair = {"leftField": "达人ID", "rightField": "达人ID"}
+        changed = compare_relationship_mapping(connection, relation, pair)
+        assert changed["after"] == {"missing": 4, "unique": 2, "multiple": 0}
+        improved = next(v for v in changed["changes"] if v["after"] == "unique")
+        assert improved["examples"] == [{"id": "3", "oldMatches": 22, "newMatches": 1, "values": ["B", "x", "L3"]}]
+        proposed = [*mappings, pair]
+        draft = {**relation, "fieldMappings": proposed, "preAggregation": normalize_pre_aggregation(
+            relation["preAggregation"], proposed, ["子单", "商品", "达人ID", "金额"])}
+        preview = relationship_effect_page(connection, draft)
+        assert changed["after"] == preview["counts"]
+        assert preview["candidateRows"] == 0 and preview["maxMatches"] == 1
+        for name in ("商品", "id", "", "不存在", None):
+            try:
+                compare_relationship_mapping(connection, relation, {**pair, "leftField": name})
+            except ValueError:
+                continue
+            raise AssertionError("invalid or reused field accepted")
+        return {"case": "relationship-effect", "counts": unique["counts"]}
+    finally:
+        connection.close()
+
+
 def main() -> None:
     cases = [
         run_source_bound_filter_case(),
         run_order_line_grain_case(),
         run_order_grain_case(),
         run_composite_and_case(),
+        run_match_rate_scope_case(),
+        run_shared_filter_case(),
+        run_relationship_numeric_scope_case(),
+        run_projected_measure_case(),
+        run_relationship_effect_case(),
         run_batched_field_capability_case(),
         run_batched_reconciliation_case(),
+        run_duplicate_attribution_case(),
         run_passthrough_unique_match_case(),
         run_widget_migration_case(),
         run_external_detail_fields_case(),
         run_cli_relationship_widget_update_case(),
         run_cli_relationship_widget_link_case(),
+        run_cli_relationship_minimum_case(),
         run_cli_relationship_preview_case(),
         run_saved_relationship_lookup_case(),
         run_cli_talent_relationship_add_case(),

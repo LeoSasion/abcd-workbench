@@ -29,6 +29,8 @@ export function RelationshipValidationHistory({ payload, relationKey, relationNa
           return <article key={entry.id} className="relationship-history-item">
             <div><Tag color={entry.status === 'validated' ? 'green' : 'orange'}>{entry.status === 'validated' ? '通过' : '需重验'}</Tag><strong>{entry.trigger === 'import' ? '数据刷新自动重验' : '人工验证'}</strong><time>{entry.createdAt}</time></div>
             <div className="relationship-history-metrics"><span>匹配率 <strong>{metrics ? `${(metrics.matchRate * 100).toFixed(1)}%` : '-'}</strong></span><span>空键 <strong>{metrics ? metrics.leftEmptyKeyRows + metrics.rightEmptyKeyRows : '-'}</strong></span><span>重复键 <strong>{metrics ? metrics.leftDuplicateKeyGroups + metrics.rightDuplicateKeyGroups : '-'}</strong></span>{(metrics?.passthroughMeasureCount ?? 0) > 0 && <span>原值冲突 <strong>{metrics?.passthroughDuplicateMatchedKeyGroups ?? 0}</strong></span>}<span>膨胀率 <strong>{metrics?.rowInflationRate?.toFixed(3) ?? '-'}</strong></span><span>安全差额 <strong>{difference.toFixed(2)}</strong></span></div>
+            {metrics?.refundReconciliation?.map(item => item.duplicateAttributionGroups
+              ? <span key={item.field + item.aggregation}>{item.field} · 重复归因 {item.duplicateAttributionGroups} 组，多计绝对值合计 {item.duplicateAttributionTotal}</span> : null)}
             {entry.sourceJobKey && <em>来源任务：{entry.sourceJobKey}</em>}
           </article>;
         }) : <Empty title="暂无验证历史" description="保存一次关系验证或刷新关联数据后会生成记录。" />}

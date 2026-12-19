@@ -1,3 +1,4 @@
+import { InterfaceSwitch, useStudio } from './InterfaceMode';
 import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import Button from './Button';
@@ -49,6 +50,7 @@ export function AppTopbar({
   onOpenPanel,
   onRetryServiceConnection,
 }: AppTopbarProps) {
+  const studio = useStudio();
   const toolActions = useMemo<TopbarToolAction[]>(() => [
     ...(memberRole !== 'viewer' ? [{ key: 'settings', label: '设置', icon: <IconSetting />, onClick: () => onOpenPanel('settings') }] : []),
     { key: 'agentAsk', label: 'AI 助手', icon: <IconApps />, onClick: () => onOpenPanel('agentAsk') },
@@ -66,6 +68,7 @@ export function AppTopbar({
         <div className="topbar-context">
           <div className="topbar-kicker">
             <span title="Analytics for Business. Control over Data.">ABCD</span>
+            {studio && <b className="su-name">Studio</b>}
             <i>/</i>
             <span>{AREA_PAGE_TITLES[area]}</span>
           </div>
@@ -80,6 +83,7 @@ export function AppTopbar({
           {inlineTools.map((action) => <Button key={action.key} className="topbar-inline-tool" aria-label={action.label} icon={action.icon} onClick={action.onClick}>{action.label}</Button>)}
           {overflowTools.length > 0 && (
             <DisclosureMenu className="topbar-more-menu" label="打开更多工具" title="更多工具" summary={<><IconMoreStroked /><span>更多</span></>}>
+              <InterfaceSwitch menu />
               {overflowTools.map((action) => <button key={action.key} className="topbar-more-item" type="button" aria-label={action.label} onClick={action.onClick}>{action.icon}<span>{action.label}</span></button>)}
             </DisclosureMenu>
           )}

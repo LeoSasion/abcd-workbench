@@ -1,8 +1,10 @@
 import json
+import math
 import re
 import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar
+from decimal import Decimal
 from typing import Any, Iterator, Mapping
 
 from calculated_fields import (
@@ -18,23 +20,28 @@ from relationship_tools import (
     FILTER_OPERATOR_ALIASES,
     build_relation_condition,
     build_right_relation_cte_definitions,
-    datetime_expr,
     datetime_parameter_expr,
-    is_date_like_field,
+    group_value_sql,
+    is_date_filter,
     relationship_field_calculation_capabilities,
     normalize_pre_aggregation,
     normalize_filter_operator,
     normalize_date_boundary,
     normalize_relation_filters,
     normalize_relationship_mappings,
+    numeric_filter_parameter,
     parse_filter_values,
     parse_range_values,
     passthrough_unique_match_conflicts,
+    period_timestamp_sql,
+    projected_measure_is_date,
     qualified,
     require_pre_aggregation_field_types,
+    right_measure_sql,
 )
-from sqlite_helpers import quote_identifier, row_to_dict, table_columns, table_exists
+from sqlite_helpers import quote_identifier, stripped_text_sql, row_to_dict, table_columns, table_exists
 from workspace_schema import RELATION_TABLE
+from workspace_database import duckdb_identifier_key
 
 
 VALID_TABLE_AGGREGATIONS = {"count", "count-distinct", "sum", "avg", "min", "max"}
@@ -61,6 +68,53 @@ def table_query_plan_cache() -> Iterator[None]:
 VALID_TIME_GRAINS = {"day", "month", "quarter", "year"}
 
 
+def _detail_projection(mappings, scope, left_columns, right_columns, claimed):
+    if not isinstance(mappings, list) or not isinstance(scope, dict):
+        return None
+    try:
+        mappings = normalize_relationship_mappings(mappings, left_columns, right_columns)
+        filters = normalize_relation_filters(scope.get("relationFilters"), left_columns, right_columns)
+        if any(item["side"] != "right" for item in filters):
+            return None
+        aggregation = normalize_pre_aggregation(scope.get("preAggregation"), mappings, right_columns)
+    except (TypeError, ValueError):
+        return None
+    if not aggregation:
+        return None
+    measures = []
+    for measure in aggregation["measures"]:
+        key = duckdb_identifier_key(measure["outputField"])
+        if key not in claimed:
+            claimed.add(key)
+            measures.append(measure)
+    if measures:
+        return {"mappings": mappings, "relationFilters": filters,
+                "preAggregation": {**aggregation, "measures": measures}}
+    return None
+
+
+def detail_field_sources(payload):
+    """Use the query planner's field ownership rules on the already loaded schema."""
+    sources, claimed = {}, {}
+    tables = dict(payload["tableColumns"])
+    tables.update({item["tableKey"]: item["columns"] for item in payload["config"].get("referenceSources", [])
+                   if item.get("exists")})
+    for model in payload["config"]["relationships"]:
+        left, right = model["leftTableKey"], model["rightTableKey"]
+        if (not model["enabled"] or not model.get("preAggregation")
+                or str(model["joinType"] or "left").strip().lower() not in {"left", "lookup"}
+                or left not in tables or right not in tables):
+            continue
+        if left not in claimed:
+            native = ["id", *tables[left], *payload.get("calculatedFields", {}).get(left, [])]
+            claimed[left] = {duckdb_identifier_key(field) for field in native}
+        projection = _detail_projection(model["fieldMappings"], model, tables[left], tables[right], claimed[left])
+        if projection:
+            for item in projection["preAggregation"]["measures"]:
+                sources.setdefault(left, {})[item["outputField"]] = model["relationKey"]
+    return sources
+
+
 def external_detail_relationships(
     connection: sqlite3.Connection,
     table_key: str,
@@ -69,7 +123,7 @@ def external_detail_relationships(
     if not table_exists(connection, RELATION_TABLE):
         return []
     left_columns = table_columns(connection, table_key)
-    claimed_fields = set(native_analysis_fields)
+    claimed_fields = {duckdb_identifier_key(field) for field in [*left_columns, *native_analysis_fields]}
     relationships: list[dict[str, Any]] = []
     rows = connection.execute(
         f"""
@@ -90,34 +144,16 @@ def external_detail_relationships(
         try:
             raw_mappings = json.loads(row["字段映射JSON"] or "[]")
             scope = json.loads(row["关系作用域JSON"] or "{}")
-            if not isinstance(raw_mappings, list) or not isinstance(scope, dict):
-                continue
-            right_columns = table_columns(connection, right_table_key)
-            mappings = normalize_relationship_mappings(raw_mappings, left_columns, right_columns)
-            relation_filters = normalize_relation_filters(scope.get("relationFilters"), left_columns, right_columns)
-            if any(item["side"] != "right" for item in relation_filters):
-                continue
-            pre_aggregation = normalize_pre_aggregation(scope.get("preAggregation"), mappings, right_columns)
-        except (json.JSONDecodeError, TypeError, ValueError):
+        except (TypeError, ValueError):
             continue
-        if not pre_aggregation:
-            continue
-        external_measures = []
-        for measure in pre_aggregation["measures"]:
-            output_field = measure["outputField"]
-            if output_field in claimed_fields:
-                continue
-            claimed_fields.add(output_field)
-            external_measures.append(measure)
-        if not external_measures:
+        projection = _detail_projection(raw_mappings, scope, left_columns, table_columns(connection, right_table_key), claimed_fields)
+        if not projection:
             continue
         relationships.append({
             "relationKey": str(row["关系键"] or ""),
             "name": str(row["关系名称"] or ""),
             "rightTableKey": right_table_key,
-            "mappings": mappings,
-            "relationFilters": relation_filters,
-            "preAggregation": {**pre_aggregation, "measures": external_measures},
+            **projection,
         })
     return relationships
 
@@ -160,7 +196,6 @@ def build_external_detail_source(
 
     definitions: list[str] = []
     definition_params: list[Any] = []
-    fill_params: list[Any] = []
     select_parts = ["l.*"]
     join_parts: list[str] = []
     external_fields: set[str] = set()
@@ -200,7 +235,7 @@ def build_external_detail_source(
             f"LEFT JOIN {relation_name} AS {relation_alias} ON "
             f"{build_relation_condition(relationship['mappings'], 'l', relation_alias, right_keys_non_empty=True)}"
         )
-        fill_value = relationship["preAggregation"].get("fillUnmatchedWith", 0)
+        match_field = relationship["mappings"][0]["rightField"]
         passthrough_fields = [
             measure["field"]
             for measure in relationship["preAggregation"]["measures"]
@@ -212,17 +247,10 @@ def build_external_detail_source(
         for measure in relationship["preAggregation"]["measures"]:
             output_field = measure["outputField"]
             external_fields.add(output_field)
-            if measure["aggregation"] == "none":
-                select_parts.append(
-                    f"{qualified(relation_alias, output_field)} AS {quote_identifier(output_field)}"
-                )
-                if passthrough_capabilities[measure["field"]]["numeric"]:
-                    numeric_external_fields.add(output_field)
-            else:
-                select_parts.append(
-                    f"COALESCE({qualified(relation_alias, output_field)}, ?) AS {quote_identifier(output_field)}"
-                )
-                fill_params.append(fill_value)
+            select_parts.append(
+                f"{right_measure_sql(relation_alias, match_field, measure)} AS {quote_identifier(output_field)}"
+            )
+            if measure["aggregation"] != "none" or passthrough_capabilities[measure["field"]]["numeric"]:
                 numeric_external_fields.add(output_field)
 
     source_name = "external_enriched"
@@ -232,7 +260,7 @@ def build_external_detail_source(
     )
     return (
         f"WITH {', '.join(definitions)} ",
-        [*definition_params, *fill_params],
+        definition_params,
         f"{source_name} AS {quote_identifier(table_key)}",
         external_fields,
         numeric_external_fields,
@@ -259,16 +287,18 @@ def rows_with_window_count(
 def internal_count_field(public_fields: list[str] | set[str]) -> str:
     """Choose a count alias that cannot shadow a public DuckDB column.
 
-    DuckDB resolves quoted identifiers case-insensitively, and WorkspaceRow
-    follows the same lookup contract.  Compare with ``casefold`` so a source
-    field such as ``__ABCD_FILTERED_ROWS`` cannot capture the internal count.
+    A field such as ``__ABCD_FILTERED_ROWS`` cannot capture the internal count.
     """
 
-    used = {str(field).casefold() for field in public_fields}
+    used = {duckdb_identifier_key(field) for field in public_fields}
     candidate = "__abcd_filtered_rows"
-    while candidate.casefold() in used:
+    while candidate in used:
         candidate = f"_{candidate}"
     return candidate
+
+
+def datetime_sql(column_sql: str) -> str:
+    return f"TRY_CAST(NULLIF(TRIM(CAST({column_sql} AS VARCHAR)), '') AS TIMESTAMP)"
 
 
 def is_numeric_like_column(connection: sqlite3.Connection, table_key: str, field: str) -> bool:
@@ -277,7 +307,7 @@ def is_numeric_like_column(connection: sqlite3.Connection, table_key: str, field
         SELECT {quote_identifier(field)} AS value
         FROM {quote_identifier(table_key)}
         WHERE {quote_identifier(field)} IS NOT NULL
-          AND TRIM(CAST({quote_identifier(field)} AS TEXT)) <> ''
+          AND {stripped_text_sql(quote_identifier(field))} <> ''
         LIMIT 80
         """
     ).fetchall()
@@ -311,18 +341,6 @@ def is_numeric_analysis_field(connection: sqlite3.Connection, table_key: str, fi
     return result
 
 
-def numeric_filter_parameter(value: Any) -> Any:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return value
-    text = str(value or "").strip().replace(",", "")
-    if not text:
-        return value
-    try:
-        return float(text)
-    except ValueError:
-        return value
-
-
 def normalize_filters(columns: list[str], raw_filters: Any) -> list[dict[str, Any]]:
     if raw_filters is None:
         return []
@@ -348,14 +366,26 @@ def build_where_sql(
     filters: list[dict[str, Any]],
     connection: sqlite3.Connection,
     table_key: str,
+    external_measures: dict[str, dict[str, str]] | None = None,
 ) -> tuple[str, list[Any]]:
     clauses = []
     params: list[Any] = []
+    calculated_types = {
+        item["name"]: item["valueType"]
+        for item in list_calculated_fields(connection, table_key, enabled_only=True)
+    } if any(item["operator"] in {"between", "gt", "gte", "lt", "lte"} for item in filters) else {}
     for item in filters:
         field = str(item["field"])
         operator = str(item["operator"])
         value = item.get("value", "")
         column_sql = field_expression(connection, table_key, field)
+        kind = calculated_types.get(field)
+        declared_date = True if kind == "date" else None
+        if external_measures and field in external_measures:
+            declared_date = projected_measure_is_date(external_measures[field], operator, value)
+        # Formulas can pass through periods such as 2025. Infer ranges from
+        # explicit ISO drilldown bounds, never from a calculated field's name.
+        date_hint = "" if kind else field
         if operator == "equals":
             clauses.append(f"{column_sql} = ?")
             params.append(str(value))
@@ -363,7 +393,7 @@ def build_where_sql(
             clauses.append(f"{column_sql} <> ?")
             params.append(str(value))
         elif operator == "contains":
-            clauses.append(f"{column_sql} LIKE ?")
+            clauses.append(f"CAST({column_sql} AS TEXT) LIKE ?")
             params.append(f"%{value}%")
         elif operator == "in":
             values = parse_filter_values(value)
@@ -374,21 +404,14 @@ def build_where_sql(
             params.extend(values)
         elif operator == "between":
             start, end = parse_range_values(value)
-            if is_date_like_field(field):
-                date_column_sql = datetime_expr(field)
+            if is_date_filter(date_hint, declared_date, start, end):
                 start_value = normalize_date_boundary(start)
                 end_value = normalize_date_boundary(end, end_of_range=True)
-                if start_value and end_value:
-                    clauses.append(
-                        f"{date_column_sql} BETWEEN {datetime_parameter_expr()} "
-                        f"AND {datetime_parameter_expr()}"
-                    )
-                    params.extend([start_value, end_value])
-                elif start_value:
-                    clauses.append(f"{date_column_sql} >= {datetime_parameter_expr()}")
+                if start_value:
+                    clauses.append(f"{period_timestamp_sql(column_sql, edge='start')} >= {datetime_parameter_expr()}")
                     params.append(start_value)
-                elif end_value:
-                    clauses.append(f"{date_column_sql} <= {datetime_parameter_expr()}")
+                if end_value:
+                    clauses.append(f"{period_timestamp_sql(column_sql, edge='end')} <= {datetime_parameter_expr()}")
                     params.append(end_value)
                 continue
             if start and end:
@@ -402,19 +425,18 @@ def build_where_sql(
                 params.append(numeric_filter_parameter(end))
         elif operator in {"gt", "gte", "lt", "lte"}:
             sql_operator = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[operator]
-            if is_date_like_field(field):
+            if is_date_filter(date_hint, declared_date, value):
                 boundary = normalize_date_boundary(value, end_of_range=operator in {"gt", "lte"})
-                clauses.append(
-                    f"{datetime_expr(field)} {sql_operator} {datetime_parameter_expr()}"
-                )
+                edge = "end" if operator in {"lt", "lte"} else "start"
+                clauses.append(f"{period_timestamp_sql(column_sql, edge=edge)} {sql_operator} {datetime_parameter_expr()}")
                 params.append(boundary)
             else:
                 clauses.append(f"{numeric_field_expression(connection, table_key, field)} {sql_operator} ?")
                 params.append(numeric_filter_parameter(value))
         elif operator == "empty":
-            clauses.append(f"({column_sql} IS NULL OR TRIM(CAST({column_sql} AS TEXT)) = '')")
+            clauses.append(f"NULLIF({stripped_text_sql(column_sql)}, '') IS NULL")
         elif operator == "notEmpty":
-            clauses.append(f"({column_sql} IS NOT NULL AND TRIM(CAST({column_sql} AS TEXT)) <> '')")
+            clauses.append(f"{stripped_text_sql(column_sql)} <> ''")
     return (f" WHERE {' AND '.join(clauses)}" if clauses else "", params)
 
 
@@ -424,9 +446,14 @@ def build_search_sql(
     search_columns: Any = None,
     connection: sqlite3.Connection | None = None,
     table_key: str = "",
+    search_terms: Any = None,
 ) -> tuple[str, list[Any]]:
-    keyword = str(search or "").strip()
-    if not keyword:
+    # Each keyword must match at least one column. Keep phrases containing spaces intact.
+    if search_terms is not None and (not isinstance(search_terms, list)
+                                     or any(not isinstance(t, str) for t in search_terms)):
+        raise ValueError("叠加搜索条件必须是文字列表")
+    keywords = list(dict.fromkeys(t.strip() for t in [*(search_terms or []), str(search or "")] if t.strip()))
+    if not keywords:
         return "", []
     usable_columns = [column for column in columns if column != "id"]
     if isinstance(search_columns, list) and search_columns:
@@ -447,7 +474,8 @@ def build_search_sql(
             clauses.append(f"CAST({field_expression(connection, table_key, column)} AS TEXT) LIKE ?")
         else:
             clauses.append(f"CAST({quote_identifier(column)} AS TEXT) LIKE ?")
-    return f"({' OR '.join(clauses)})", [f"%{keyword}%" for _ in target_columns]
+    unit = f"({' OR '.join(clauses)})"
+    return " AND ".join([unit] * len(keywords)), [f"%{word}%" for word in keywords for _ in target_columns]
 
 
 def combine_where_parts(parts: list[tuple[str, list[Any]]]) -> tuple[str, list[Any]]:
@@ -526,16 +554,14 @@ def normalize_sort(raw_sort: Any) -> list[dict[str, str]]:
 
 
 def date_part_sql(expression: str, grain: str) -> str:
-    normalized = f"REPLACE(CAST({expression} AS TEXT), '/', '-')"
-    if grain == "day":
-        return f"SUBSTR({normalized}, 1, 10)"
-    if grain == "month":
-        return f"SUBSTR({normalized}, 1, 7)"
-    if grain == "year":
-        return f"SUBSTR({normalized}, 1, 4)"
-    month_expr = f"CAST(SUBSTR({normalized}, 6, 2) AS INTEGER)"
-    quarter_expr = f"CAST(FLOOR(({month_expr} + 2) / 3.0) AS INTEGER)"
-    return f"SUBSTR({normalized}, 1, 4) || '-Q' || {quarter_expr}"
+    timestamp = period_timestamp_sql(expression, edge="start" if grain == "year" else "")
+    if grain == "quarter":
+        bucket = f"STRFTIME({timestamp}, '%Y-Q') || CAST(QUARTER({timestamp}) AS VARCHAR)"
+    else:
+        pattern = {"day": "%Y-%m-%d", "month": "%Y-%m", "year": "%Y"}[grain]
+        bucket = f"STRFTIME({timestamp}, '{pattern}')"
+    # Keep malformed dates visible without counting e.g. May 32 in May.
+    return f"COALESCE({bucket}, CAST({group_value_sql(expression)} AS VARCHAR))"
 
 
 def table_query_group_field(item: Any) -> str:
@@ -600,8 +626,8 @@ def metric_definition_sql(
     if str(metric.get("tableKey") or "") != table_key:
         raise ValueError(f"指标不属于当前数据表：{metric_key}")
     metric_type = str(metric.get("metricType") or "basic")
+    analysis_fields = set(analysis_field_names(connection, table_key))
     if metric_type == "formula":
-        analysis_fields = set(analysis_field_names(connection, table_key))
         expression_text = str(metric.get("formulaText") or "").strip()
         try:
             ast = parse_and_validate_formula(expression_text, mode="aggregate", available_fields=analysis_fields)
@@ -615,6 +641,12 @@ def metric_definition_sql(
         return expression, str(metric.get("name") or metric_key), metric
     aggregation = str(metric.get("aggregation") or "count")
     measure = str(metric.get("field") or "")
+    # A drilldown uses the filters without executing the aggregate expression,
+    # so a missing metric field must be rejected before generating SQL.
+    if aggregation not in VALID_TABLE_AGGREGATIONS:
+        raise ValueError(f"不支持的指标聚合方式：{aggregation}")
+    if measure and measure not in analysis_fields:
+        raise ValueError(f"指标字段不存在：{table_key}.{measure}")
     expression, default_name = metric_sql(connection, table_key, aggregation, measure)
     return expression, str(metric.get("name") or default_name), metric
 
@@ -658,11 +690,11 @@ def custom_metric_formula_sql(
 def build_detail_query(connection: sqlite3.Connection, table_key: str, columns: list[str], payload: dict[str, Any]) -> dict[str, Any]:
     native_analysis_columns = analysis_field_names(connection, table_key, columns)
     relationships = external_detail_relationships(connection, table_key, native_analysis_columns)
-    external_columns = [
-        measure["outputField"]
+    external_columns = {
+        measure["outputField"]: measure
         for relationship in relationships
         for measure in relationship["preAggregation"]["measures"]
-    ]
+    }
     analysis_columns = [*native_analysis_columns, *external_columns]
     raw_columns = payload.get("columns")
     selected_columns = (
@@ -671,8 +703,18 @@ def build_detail_query(connection: sqlite3.Connection, table_key: str, columns: 
         else normalize_columns(analysis_columns, raw_columns)
     )
     filters = normalize_filters(analysis_columns, payload.get("filters", []))
-    filter_sql, filter_params = build_where_sql(filters, connection, table_key)
-    search_sql, search_params = build_search_sql(analysis_columns, payload.get("search", ""), payload.get("searchColumns"), connection, table_key)
+    search_columns = payload.get("searchColumns")
+    if str(payload.get("metricKey") or "").strip():
+        # Drilldown and export must resolve the same enabled, table-scoped
+        # definition as the aggregate, including any saved row filters.
+        _, metric_filters, _ = _single_measure_definition(connection, table_key, native_analysis_columns, payload)
+        filters = [*metric_filters, *filters]
+        # The aggregate searches native and calculated fields only.
+        search_columns = search_columns or native_analysis_columns
+    filter_sql, filter_params = build_where_sql(filters, connection, table_key, external_columns)
+    search_sql, search_params = build_search_sql(
+        analysis_columns, payload.get("search", ""), search_columns, connection, table_key, payload.get("searchTerms"),
+    )
     where_sql, params = combine_where_parts([(filter_sql, filter_params), (search_sql, search_params)])
     limit = normalize_limit(payload.get("limit"), default=100, maximum=10000)
     offset = normalize_offset(payload.get("offset"))
@@ -686,12 +728,10 @@ def build_detail_query(connection: sqlite3.Connection, table_key: str, columns: 
         ]
         if field in external_columns
     }
-    search_text = str(payload.get("search", "") or "").strip()
-    if search_text:
-        raw_search_columns = payload.get("searchColumns")
-        if isinstance(raw_search_columns, list) and raw_search_columns:
+    if search_sql:
+        if isinstance(search_columns, list) and search_columns:
             required_external_fields.update(
-                str(field).strip() for field in raw_search_columns if str(field).strip() in external_columns
+                str(field).strip() for field in search_columns if str(field).strip() in external_columns
             )
         else:
             required_external_fields.update(external_columns)
@@ -705,11 +745,10 @@ def build_detail_query(connection: sqlite3.Connection, table_key: str, columns: 
     for item in sort_rules:
         if item["field"] not in analysis_columns or item["field"] == "id":
             raise ValueError(f"排序字段不存在：{item['field']}")
-        sort_expression = (
-            numeric_field_expression(connection, table_key, item["field"])
-            if item["field"] in numeric_external_fields or is_numeric_analysis_field(connection, table_key, item["field"])
-            else field_expression(connection, table_key, item["field"])
-        )
+        field = item["field"]
+        numeric = (field in numeric_external_fields if field in joined_external_fields
+                   else is_numeric_analysis_field(connection, table_key, field))
+        sort_expression = (numeric_field_expression if numeric else field_expression)(connection, table_key, field)
         order_parts.append(f"{sort_expression} {item['direction'].upper()}")
     if order_parts and "id" in columns:
         order_parts.append(f"{qualified(table_key, 'id')} ASC")
@@ -759,6 +798,7 @@ def build_detail_query(connection: sqlite3.Connection, table_key: str, columns: 
         "offset": offset,
         "filters": filters,
         "search": str(payload.get("search", "") or "").strip(),
+        **({"searchTerms": payload["searchTerms"]} if payload.get("searchTerms") else {}),
         "sort": sort_rules,
         "externalFields": [field for field in external_columns if field in joined_external_fields],
     }
@@ -799,14 +839,17 @@ def build_aggregate_query(connection: sqlite3.Connection, table_key: str, column
     groups = normalize_group_fields(analysis_columns, payload.get("groupFields", []))
     filters = [*metric_filters, *normalize_filters(analysis_columns, payload.get("filters", []))]
     filter_sql, filter_params = build_where_sql(filters, connection, table_key)
-    search_sql, search_params = build_search_sql(analysis_columns, payload.get("search", ""), payload.get("searchColumns"), connection, table_key)
+    search_sql, search_params = build_search_sql(
+        analysis_columns, payload.get("search", ""), payload.get("searchColumns"), connection, table_key, payload.get("searchTerms"),
+    )
     where_sql, params = combine_where_parts([(filter_sql, filter_params), (search_sql, search_params)])
     select_parts = []
     group_parts = []
     group_output_names = []
     for group in groups:
         group_base_expression = field_expression(connection, table_key, group["field"])
-        expression = date_part_sql(group_base_expression, group["timeGrain"]) if group["timeGrain"] else group_base_expression
+        expression = (date_part_sql(group_base_expression, group["timeGrain"]) if group["timeGrain"]
+                      else group_value_sql(group_base_expression))
         select_parts.append(f"{expression} AS {quote_identifier(group['outputName'])}")
         group_parts.append(expression)
         group_output_names.append(group["outputName"])
@@ -814,6 +857,8 @@ def build_aggregate_query(connection: sqlite3.Connection, table_key: str, column
     group_sql = f" GROUP BY {', '.join(group_parts)}" if group_parts else ""
     sort_rules = normalize_sort(payload.get("sort", []))
     allowed_sort_fields = set(group_output_names) | set(metric_names)
+    if len({duckdb_identifier_key(name) for name in allowed_sort_fields}) != len(groups) + len(measures):
+        raise ValueError("分组字段和指标输出名称重复")
     order_parts = []
     for item in sort_rules:
         if item["field"] not in allowed_sort_fields:
@@ -854,6 +899,7 @@ def build_aggregate_query(connection: sqlite3.Connection, table_key: str, column
         "metricName": metric_name,
         "filters": filters,
         "search": str(payload.get("search", "") or "").strip(),
+        **({"searchTerms": payload["searchTerms"]} if payload.get("searchTerms") else {}),
         "sort": sort_rules,
         **metric_metadata,
     }
@@ -952,11 +998,11 @@ def build_histogram_query(
     filters = normalize_filters(analysis_columns, payload.get("filters", []))
     filter_sql, filter_params = build_where_sql(filters, connection, table_key)
     search_sql, search_params = build_search_sql(
-        analysis_columns, payload.get("search", ""), payload.get("searchColumns"), connection, table_key
+        analysis_columns, payload.get("search", ""), payload.get("searchColumns"), connection, table_key, payload.get("searchTerms"),
     )
     raw_expression = field_expression(connection, table_key, field)
     numeric_expression = numeric_field_expression(connection, table_key, field)
-    value_guard = f"({raw_expression}) IS NOT NULL AND TRIM(CAST(({raw_expression}) AS TEXT)) <> ''"
+    value_guard = f"{stripped_text_sql(raw_expression)} <> ''"
     base_where, params = combine_where_parts([
         (filter_sql, filter_params),
         (search_sql, search_params),
@@ -971,39 +1017,46 @@ def build_histogram_query(
     minimum = float(summary[0] or 0) if summary else 0.0
     maximum = float(summary[1] or 0) if summary else 0.0
     filtered_rows = int(summary[2] or 0) if summary else 0
+    if not math.isfinite(minimum) or not math.isfinite(maximum):
+        raise ValueError(f"直方图字段“{field}”包含非有限数值，请检查数据或筛选范围")
+    effective_bins = 1 if filtered_rows and maximum == minimum else bins
+    # Compare directly against the displayed edges. Dividing a rounded
+    # difference by a width can misplace a boundary or lose the last bin.
+    low, high = Decimal(str(minimum)), Decimal(str(maximum))
+    edges = [minimum, *(
+        float(low + (high - low) * index / effective_bins) for index in range(1, effective_bins)
+    ), maximum]
     if not filtered_rows:
         counts: dict[int, int] = {}
-        effective_bins = bins
-        width = 0.0
     elif maximum == minimum:
         counts = {0: filtered_rows}
-        effective_bins = 1
-        width = 0.0
     else:
-        effective_bins = bins
-        width = (maximum - minimum) / effective_bins
+        cases = " ".join(f"WHEN value < ? THEN {index}" for index in range(effective_bins - 1))
         rows = connection.execute(
             f"""
             WITH filtered_values AS (
                 SELECT {numeric_expression} AS value FROM {table_sql}{base_where}
             )
-            SELECT CASE
-                     WHEN value >= ? THEN ?
-                     ELSE CAST((value - ?) / ? AS INTEGER)
-                   END AS bin_index,
+            SELECT CASE {cases} ELSE {effective_bins - 1} END AS bin_index,
                    COUNT(*) AS row_count
             FROM filtered_values
             GROUP BY bin_index
             ORDER BY bin_index
             """,
-            [*params, maximum, effective_bins - 1, minimum, width],
+            [*params, *edges[1:-1]],
         ).fetchall()
         counts = {int(row[0]): int(row[1]) for row in rows}
+    # Round-trip precision keeps neighboring tiny bins distinguishable, even below 0.01.
+    labels = [str(edge).removesuffix(".0") for edge in edges]
     histogram_rows = []
     for index in range(effective_bins):
-        start = minimum if effective_bins == 1 else minimum + width * index
-        end = maximum if index == effective_bins - 1 else minimum + width * (index + 1)
-        label = f"{start:,.2f}" if effective_bins == 1 else f"{start:,.2f} - {end:,.2f}"
+        start, end = edges[index], edges[index + 1]
+        label = labels[index]
+        if effective_bins > 1:
+            bracket = "]" if index == effective_bins - 1 else ")"
+            label = f"[{label}, {labels[index + 1]}{bracket}"
+            if start == end:
+                label = f"{index + 1} · {label}"
         histogram_rows.append({
             "区间": label,
             "区间起点": start,
@@ -1024,6 +1077,7 @@ def build_histogram_query(
         "histogram": {"field": field, "bins": effective_bins, "minimum": minimum, "maximum": maximum},
         "filters": filters,
         "search": str(payload.get("search", "") or "").strip(),
+        **({"searchTerms": payload["searchTerms"]} if payload.get("searchTerms") else {}),
         "sort": [],
     }
 
@@ -1231,7 +1285,10 @@ def reconcile_analysis_widget(
         actual_query = build_table_query(connection, table_key, query_payload)
         actual_rows = actual_query.get("rows") or []
         actual_name = str(actual_query.get("metricName") or query_payload["metricFormulaName"])
-        actual_value = float((actual_rows[0] if actual_rows else {}).get(actual_name) or 0)
+        actual = (actual_rows[0] if actual_rows else {}).get(actual_name)
+        if actual is None or not str(actual).strip():
+            return {"status": "not-run", "reason": "指标结果为空，无法执行数值对账"}
+        actual_value = float(actual)
         clauses: list[str] = []
         parameters: list[Any] = []
         for condition in definition.get("conditions") or []:

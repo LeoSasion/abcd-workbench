@@ -35,7 +35,6 @@ from workspace_database import (
     WorkspaceDatabaseConnection,
     WorkspaceRow,
     add_database_column,
-    database_index_exists,
     database_table_column_defaults,
     database_table_columns,
 )
@@ -45,6 +44,7 @@ from workspace_snapshot_lifecycle import workspace_dangerous_operation_lifecycle
 
 
 IMPORT_FIRST_BATCH_TABLE = "首次批量导入预留"
+IMPORT_RELEASED_BATCH_TABLE = "首次批量导入已释放键"
 IMPORT_RUNTIME_SCHEMA = "abcd.import-job.v1"
 IMPORT_FIRST_BATCH_SCHEMA = "abcd.first-import-batch.v1"
 _FIRST_IMPORT_BATCH_OPEN_STATUSES = frozenset({"reserved", "active"})
@@ -548,11 +548,6 @@ def reusable_import_staging(
     return staging
 
 
-def _column_names(connection: sqlite3.Connection, table_name: str) -> set[str]:
-    _require_duckdb_connection(connection)
-    return set(database_table_columns(connection, table_name))
-
-
 def _upgrade_import_upload_schema(connection: WorkspaceDatabaseConnection) -> None:
     upload_defaults = database_table_column_defaults(connection, IMPORT_UPLOAD_TABLE)
     missing_columns = [
@@ -641,7 +636,30 @@ def _upgrade_import_upload_schema(connection: WorkspaceDatabaseConnection) -> No
 
 def ensure_import_runtime_tables(connection: sqlite3.Connection) -> None:
     _require_duckdb_connection(connection, writable=True)
-    if table_exists(connection, IMPORT_UPLOAD_TABLE):
+    # Read the control schema once per check. Do not cache across transactions:
+    # a rolled back migration must be retried on the next use.
+    tables = (IMPORT_UPLOAD_TABLE, IMPORT_EXECUTION_JOB_TABLE, IMPORT_FIRST_BATCH_TABLE)
+    columns: dict[str, set[str]] = {table: set() for table in tables}
+    for table, column in connection.execute(
+        """
+        SELECT c.table_name, c.column_name FROM duckdb_columns() c
+        JOIN duckdb_tables() t ON t.table_oid = c.table_oid AND t.database_oid = c.database_oid
+        WHERE c.database_name = current_database() AND c.schema_name = current_schema()
+          AND NOT t.temporary AND c.table_name IN (?, ?, ?)
+        """,
+        tables,
+    ).fetchall():
+        columns[table].add(column)
+    indexes = {(table, name) for table, name in connection.execute(
+        """
+        SELECT table_name, index_name FROM duckdb_indexes()
+        WHERE database_name = current_database() AND schema_name = current_schema()
+          AND table_name IN (?, ?)
+        """,
+        (IMPORT_UPLOAD_TABLE, IMPORT_EXECUTION_JOB_TABLE),
+    ).fetchall()}
+    upload_columns = columns[IMPORT_UPLOAD_TABLE]
+    if upload_columns:
         _upgrade_import_upload_schema(connection)
     else:
         if not connection.in_transaction:
@@ -670,11 +688,6 @@ def ensure_import_runtime_tables(connection: sqlite3.Connection) -> None:
         """
         )
     index_names = ("idx_abcd_import_upload_request", "idx_abcd_import_upload_scope")
-    existing_indexes = {
-        name
-        for name in index_names
-        if database_index_exists(connection, name, table_name=IMPORT_UPLOAD_TABLE)
-    }
     # Each workspace already owns a separate database, so indexes whose leading
     # scope columns are constant provide little selectivity.  The upload table
     # also owns an identical table-level UNIQUE constraint for request-key
@@ -685,10 +698,10 @@ def ensure_import_runtime_tables(connection: sqlite3.Connection) -> None:
     # BoundIndex::CreateDeltaIndex. Keep the constraints as the correctness
     # boundary and let DuckDB scan these small receipt tables.
     for index_name in index_names:
-        if index_name in existing_indexes:
+        if (IMPORT_UPLOAD_TABLE, index_name) in indexes:
             connection.execute(f"DROP INDEX {quote_identifier(index_name)}")
-    job_exists = table_exists(connection, IMPORT_EXECUTION_JOB_TABLE)
-    if not job_exists:
+    job_columns = columns[IMPORT_EXECUTION_JOB_TABLE]
+    if not job_columns:
         connection.execute(
             f"""
         CREATE TABLE IF NOT EXISTS {quote_identifier(IMPORT_EXECUTION_JOB_TABLE)} (
@@ -728,7 +741,6 @@ def ensure_import_runtime_tables(connection: sqlite3.Connection) -> None:
         )
         """
         )
-    job_columns = _column_names(connection, IMPORT_EXECUTION_JOB_TABLE)
     for column, definition in (
         ("操作者", "TEXT NOT NULL DEFAULT 'local-owner'"),
         ("角色", "TEXT NOT NULL DEFAULT 'owner'"),
@@ -737,15 +749,12 @@ def ensure_import_runtime_tables(connection: sqlite3.Connection) -> None:
         (IMPORT_PREVIEW_CLEANUP_PENDING_COLUMN, "INTEGER NOT NULL DEFAULT 0"),
         ("首次批次键", "TEXT NOT NULL DEFAULT ''"),
     ):
-        if column not in job_columns:
+        if job_columns and column not in job_columns:
             add_database_column(connection, IMPORT_EXECUTION_JOB_TABLE, column, definition)
-    job_index_exists = database_index_exists(
-        connection,
-        "idx_abcd_import_job_scope",
-        table_name=IMPORT_EXECUTION_JOB_TABLE,
-    )
-    if job_index_exists:
+    if (IMPORT_EXECUTION_JOB_TABLE, "idx_abcd_import_job_scope") in indexes:
         connection.execute('DROP INDEX "idx_abcd_import_job_scope"')
+    if columns[IMPORT_FIRST_BATCH_TABLE]:
+        return
     connection.execute(
         f"""
         CREATE TABLE IF NOT EXISTS {quote_identifier(IMPORT_FIRST_BATCH_TABLE)} (
@@ -837,18 +846,16 @@ def _require_first_import_batch(
     return _first_batch_from_row(row)
 
 
-def _set_first_import_batch_status(
-    connection: WorkspaceDatabaseConnection, user_workspace_key: str, workspace_key: str,
-    batch_key: str, status: Literal["active", "completed", "canceled"],
-) -> dict[str, Any]:
-    row = connection.execute(
-        f'UPDATE {quote_identifier(IMPORT_FIRST_BATCH_TABLE)} SET "状态" = ?, "更新时间" = ? '
-        f'WHERE {_FIRST_BATCH_SCOPE_AND_KEY_WHERE} RETURNING *',
-        (status, now_text(), user_workspace_key, workspace_key, batch_key),
-    ).fetchone()
-    if row is None:
-        raise ImportRuntimeNotFound("未找到批量首次导入预留")
-    return _first_batch_from_row(row)
+def _same_import_subject(receipt: Mapping[str, Any], actor: str, role: str, source: str) -> bool:
+    return (receipt["actor"], receipt["role"], receipt["source"]) == (actor, role, source)
+
+
+def _assert_import_subject(receipt: Mapping[str, Any], actor: str, role: str, source: str) -> None:
+    if not _same_import_subject(receipt, actor, role, source):
+        raise ImportRuntimeConflict(
+            "当前操作者、角色或请求来源与原导入不一致",
+            {"code": "IMPORT_SUBJECT_MISMATCH", "committed": False},
+        )
 
 
 def _assert_first_batch_workspace_unchanged(
@@ -883,22 +890,52 @@ def reserve_first_import_batch(
     stable_request_key = str(request_key or "").strip()
     if not stable_request_key or len(stable_request_key) > 200:
         raise ImportRuntimeError("批量首次导入 requestKey 必须为 1-200 个字符")
+
+    if table_exists(connection, IMPORT_RELEASED_BATCH_TABLE) and connection.execute(
+        f'SELECT 1 FROM {quote_identifier(IMPORT_RELEASED_BATCH_TABLE)} '
+        'WHERE "用户工作区键" = ? AND "沙盒工作区键" = ? AND ("批次键" = ? OR "请求幂等键" = ?) LIMIT 1',
+        (user_workspace_key, workspace_key, normalized_batch_key, stable_request_key),
+    ).fetchone():
+        raise ImportRuntimeConflict("该批次键或 requestKey 对应的首次导入已经释放", {"committed": False})
+
+    def validate_replay(existing: dict[str, Any]) -> dict[str, Any]:
+        _assert_import_subject(existing, actor, role, source)
+        if existing["status"] not in {"reserved", "active"}:
+            raise ImportRuntimeConflict("该批量首次导入已经结束，不能继续写入", {"status": existing["status"]})
+        _assert_first_batch_workspace_unchanged(connection, user_workspace_key, workspace_key, normalized_batch_key)
+        return existing
+
     existing_row = _first_batch_scope_row(connection, user_workspace_key, workspace_key)
     if existing_row is not None:
         existing = _first_batch_from_row(existing_row)
         if existing["batchKey"] == normalized_batch_key and existing["requestKey"] == stable_request_key:
-            if existing["status"] not in _FIRST_IMPORT_BATCH_OPEN_STATUSES:
-                raise ImportRuntimeConflict("该批量首次导入已经结束，不能继续写入", {"status": existing["status"]})
-            _assert_first_batch_workspace_unchanged(
-                connection, user_workspace_key, workspace_key, normalized_batch_key
-            )
-            return existing
+            return validate_replay(existing)
+        if existing["batchKey"] == normalized_batch_key or existing["requestKey"] == stable_request_key:
+            raise ImportRuntimeConflict("批次键或 requestKey 已用于另一项首次导入", {"committed": False})
         if existing["status"] == "canceled" and not _ordinary_import_table_keys(connection):
+            # Keep the single live reservation per scope. Archive even pre-upgrade
+            # cancellations when replacing them, in the same transaction as the new row.
+            history = quote_identifier(IMPORT_RELEASED_BATCH_TABLE)
+            connection.execute(f"""
+                CREATE TABLE IF NOT EXISTS {history} (
+                    "用户工作区键" TEXT NOT NULL, "沙盒工作区键" TEXT NOT NULL,
+                    "批次键" TEXT NOT NULL, "请求幂等键" TEXT NOT NULL,
+                    PRIMARY KEY ("用户工作区键", "沙盒工作区键", "批次键"),
+                    UNIQUE ("用户工作区键", "沙盒工作区键", "请求幂等键")
+                )
+            """)
             connection.execute(
-                f'DELETE FROM {quote_identifier(IMPORT_FIRST_BATCH_TABLE)} '
-                f'WHERE {_FIRST_BATCH_SCOPE_AND_KEY_WHERE}',
-                (user_workspace_key, workspace_key, existing["batchKey"]),
+                f'INSERT INTO {history} VALUES (?, ?, ?, ?)',
+                (user_workspace_key, workspace_key, existing["batchKey"], existing["requestKey"]),
             )
+            removed = connection.execute(
+                f'DELETE FROM {quote_identifier(IMPORT_FIRST_BATCH_TABLE)} '
+                f'WHERE {_FIRST_BATCH_SCOPE_AND_KEY_WHERE} '
+                f'AND "请求幂等键" COLLATE "binary" = ? AND {_IMPORT_STATUS_SQL} = ? RETURNING "批次键"',
+                (user_workspace_key, workspace_key, existing["batchKey"], existing["requestKey"], "canceled"),
+            ).fetchone()
+            if removed is None:
+                raise ImportRuntimeConflict("首次导入预留已变化，请重新核对")
         else:
             raise ImportRuntimeConflict(
                 "当前工作区已被另一项批量首次导入占用或已经完成首次导入",
@@ -947,8 +984,37 @@ def reserve_first_import_batch(
         existing = _first_batch_from_row(raced)
         if existing["batchKey"] != normalized_batch_key or existing["requestKey"] != stable_request_key:
             raise ImportRuntimeConflict("当前工作区已被另一项批量首次导入占用")
-        return existing
+        return validate_replay(existing)
     return _first_batch_from_row(inserted)
+
+
+def _set_first_import_batch_status(
+    connection: WorkspaceDatabaseConnection, user_workspace_key: str, workspace_key: str,
+    batch_key: str, status: Literal["active", "completed", "canceled"], *, expected_status: str | None = None,
+) -> dict[str, Any]:
+    if expected_status is None:
+        prior = _require_first_import_batch(connection, user_workspace_key, workspace_key, batch_key)
+        expected_status = prior["status"]
+    # Job creation runs outside the workspace lifecycle lock. Every enqueue,
+    # including active -> active, must contend with release on the same row.
+    try:
+        updated = connection.execute(
+            f'UPDATE {quote_identifier(IMPORT_FIRST_BATCH_TABLE)} '
+            'SET "状态" = ?, "更新时间" = ? '
+            f'WHERE {_FIRST_BATCH_SCOPE_AND_KEY_WHERE} AND {_IMPORT_STATUS_SQL} = ? RETURNING *',
+            (status, now_text(), user_workspace_key, workspace_key, batch_key, expected_status),
+        ).fetchone()
+    except load_duckdb().TransactionException as error:
+        raise ImportRuntimeConflict(
+            "首次导入预留已变化，请重新核对",
+            {"code": "IMPORT_FIRST_BATCH_CHANGED", "committed": False},
+        ) from error
+    if updated is None:
+        raise ImportRuntimeConflict(
+            "首次导入预留已变化，请重新核对",
+            {"code": "IMPORT_FIRST_BATCH_CHANGED", "committed": False},
+        )
+    return _first_batch_from_row(updated)
 
 
 def assert_first_import_batch_job_allowed(
@@ -975,6 +1041,9 @@ def assert_first_import_batch_job_allowed(
             "当前工作区正在执行批量首次导入，暂不接受其它导入写入",
             {"code": "IMPORT_FIRST_BATCH_RESERVED", "batchKey": active_reservation["batchKey"]},
         )
+    _assert_import_subject(
+        active_reservation, job.get("actor", "local-owner"), job.get("role", "owner"), job.get("source", "frontend"),
+    )
     if str(job.get("action") or "") not in {"create", "append"}:
         raise ImportRuntimeConflict("批量首次导入只允许新建或连续追加")
     owned = _assert_first_batch_workspace_unchanged(
@@ -982,8 +1051,10 @@ def assert_first_import_batch_job_allowed(
     )
     if str(job.get("action") or "") == "append" and str(job.get("tableKey") or "") not in owned:
         raise ImportRuntimeConflict("批量首次导入只能追加到本批次已创建的数据源")
-    if activate and active_reservation["status"] == "reserved":
-        _set_first_import_batch_status(connection, user_workspace_key, workspace_key, batch_key, "active")
+    if activate:
+        _set_first_import_batch_status(
+            connection, user_workspace_key, workspace_key, active_reservation["batchKey"], "active", expected_status=active_reservation["status"],
+        )
 
 
 def complete_first_import_batch(
@@ -991,9 +1062,14 @@ def complete_first_import_batch(
     user_workspace_key: str,
     workspace_key: str,
     batch_key: str,
+    *,
+    actor: str = "local-owner",
+    role: str = "owner",
+    source: str = "frontend",
 ) -> dict[str, Any]:
     receipt = _require_first_import_batch(connection, user_workspace_key, workspace_key, batch_key)
     batch_key = receipt["batchKey"]
+    _assert_import_subject(receipt, actor, role, source)
     if receipt["status"] == "completed":
         return receipt
     if receipt["status"] not in _FIRST_IMPORT_BATCH_OPEN_STATUSES:
@@ -1020,7 +1096,7 @@ def complete_first_import_batch(
     })
     if failed_statuses:
         raise ImportRuntimeConflict(
-            "批量首次导入仍有失败文件，请使用原批次重试",
+            "批量首次导入仍有失败文件，请核对已写入文件后释放预留",
             {"code": "IMPORT_FIRST_BATCH_INCOMPLETE", "statuses": failed_statuses},
         )
     succeeded_uploads = {
@@ -1036,7 +1112,7 @@ def complete_first_import_batch(
     })
     if canceled_only_uploads:
         raise ImportRuntimeConflict(
-            "批量首次导入仍有未成功写入的文件，请使用原批次重试",
+            "批量首次导入仍有未成功写入的文件，请核对已写入文件后释放预留",
             {"code": "IMPORT_FIRST_BATCH_INCOMPLETE", "uploadTokens": canceled_only_uploads},
         )
     owned = _assert_first_batch_workspace_unchanged(
@@ -1044,7 +1120,45 @@ def complete_first_import_batch(
     )
     if not owned:
         raise ImportRuntimeConflict("批量首次导入尚未创建任何数据源")
-    return _set_first_import_batch_status(connection, user_workspace_key, workspace_key, batch_key, "completed")
+    return _set_first_import_batch_status(
+        connection, user_workspace_key, workspace_key, receipt["batchKey"], "completed", expected_status=receipt["status"],
+    )
+
+
+def _batch_recovery_state(connection: sqlite3.Connection, batch: Mapping[str, Any]) -> dict[str, Any]:
+    jobs = connection.execute(
+        f'SELECT "任务键", "状态", "运行实例键" FROM {quote_identifier(IMPORT_EXECUTION_JOB_TABLE)} '
+        f'WHERE {_IMPORT_SCOPE_WHERE} AND "首次批次键" = ? ORDER BY "任务键"',
+        (batch["userWorkspaceKey"], batch["workspaceKey"], batch["batchKey"]),
+    ).fetchall()
+    # A new job can arrive without changing an already active reservation.
+    # Bind recovery to the exact tasks displayed, not only a wall-clock time.
+    snapshot = compact_sorted_json([batch, [tuple(row) for row in jobs]])
+    return {
+        "batchKey": batch["batchKey"],
+        "createdAt": batch["createdAt"],
+        "succeededFiles": sum(row["状态"] == "succeeded" for row in jobs),
+        "activeJobs": sum(
+            row["状态"] in IMPORT_ACTIVE_STATUSES and row["运行实例键"] == PROCESS_INSTANCE_KEY for row in jobs
+        ),
+        "revision": hashlib.sha256(snapshot.encode()).hexdigest(),
+    }
+
+
+def pending_first_import_batch(
+    connection: sqlite3.Connection, user_workspace_key: str, workspace_key: str,
+    *, actor: str, role: str, source: str,
+) -> dict[str, Any] | None:
+    """Read the caller's own unfinished reservation without starting or modifying any job."""
+    if not table_exists(connection, IMPORT_FIRST_BATCH_TABLE):
+        return None
+    row = _first_batch_scope_row(connection, user_workspace_key, workspace_key)
+    if row is None or row["状态"] not in {"reserved", "active"}:
+        return None
+    batch = _first_batch_from_row(row)
+    if not _same_import_subject(batch, actor, role, source):
+        return None
+    return _batch_recovery_state(connection, batch)
 
 
 def cancel_first_import_batch(
@@ -1052,12 +1166,25 @@ def cancel_first_import_batch(
     user_workspace_key: str,
     workspace_key: str,
     batch_key: str,
+    *,
+    actor: str = "local-owner",
+    role: str = "owner",
+    source: str = "frontend",
+    expected_revision: str | None = None,
 ) -> dict[str, Any]:
     receipt = _require_first_import_batch(connection, user_workspace_key, workspace_key, batch_key)
+    _assert_import_subject(receipt, actor, role, source)
     if receipt["status"] in {"completed", "canceled"}:
         return receipt
+    if expected_revision is not None:
+        state = _batch_recovery_state(connection, receipt)
+        if state["revision"] != expected_revision or state["activeJobs"]:
+            raise ImportRuntimeConflict(
+                "该批次已变化或仍有文件正在处理，请重新核对后再释放",
+                {"code": "IMPORT_FIRST_BATCH_CHANGED"},
+            )
     return _set_first_import_batch_status(
-        connection, user_workspace_key, workspace_key, receipt["batchKey"], "canceled"
+        connection, user_workspace_key, workspace_key, receipt["batchKey"], "canceled", expected_status=receipt["status"],
     )
 
 
@@ -2205,8 +2332,12 @@ def get_upload(
     require_file: bool = True,
     allow_expired: bool = False,
     project_root: Path | None = None,
+    ensure_tables: bool = True,
 ) -> dict[str, Any]:
-    ensure_import_runtime_tables(connection)
+    if ensure_tables:
+        ensure_import_runtime_tables(connection)
+    else:
+        _require_duckdb_connection(connection, writable=True)
     token = safe_token(upload_token, "上传令牌")
     return _validated_upload_row(
         _read_scoped_runtime_row(connection, IMPORT_UPLOAD_TABLE, "上传令牌", token, user_workspace_key, workspace_key),
@@ -2345,6 +2476,7 @@ def create_import_job(
         raise ImportRuntimeError("导入 requestKey 必须为 1-200 个字符")
 
     def validate_replay(existing: Mapping[str, Any]) -> dict[str, Any]:
+        _assert_import_subject(existing, actor, role, source)
         if existing["intentDigest"] != intent_digest:
             raise ImportRuntimeConflict("requestKey 已用于另一项导入任务")
         expected_intent = {
@@ -2378,24 +2510,29 @@ def create_import_job(
     if existing is not None:
         return validate_replay(existing), False
 
-    assert_first_import_batch_job_allowed(
-        connection,
-        {
+    # Only a replay miss followed by a refusal before INSERT rules out a
+    # durable job. A failure during commit or later polling remains uncertain.
+    try:
+        assert_first_import_batch_job_allowed(connection, {
+            **intent,
             "userWorkspaceKey": user_workspace_key,
             "workspaceKey": workspace_key,
-            "batchKey": normalized_batch_key,
-            "action": normalized_action,
-            "tableKey": intent["tableKey"],
-        },
-        activate=True,
-    )
-    upload = get_upload(
-        connection,
-        normalized_upload_token,
-        user_workspace_key,
-        workspace_key,
-        project_root=project_root,
-    )
+            "actor": actor,
+            "role": role,
+            "source": source,
+        }, activate=True)
+        upload = get_upload(
+            connection,
+            normalized_upload_token,
+            user_workspace_key,
+            workspace_key,
+            project_root=project_root,
+            ensure_tables=False,
+        )
+    except ImportRuntimeError as error:
+        if error.http_status < 500:
+            error.details.setdefault("committed", False)
+        raise
     job_key = fallback_job_key
     timestamp = now_text()
     expires_at = future_text(IMPORT_PREVIEW_TTL_SECONDS if normalized_execution == "preview" else IMPORT_UPLOAD_TTL_SECONDS)
@@ -2438,7 +2575,9 @@ def create_import_job(
         ),
     ).fetchone()
     if inserted is not None:
-        return get_import_job(connection, str(inserted["任务键"]), user_workspace_key, workspace_key), True
+        return get_import_job(
+            connection, str(inserted["任务键"]), user_workspace_key, workspace_key, ensure_tables=False,
+        ), True
 
     # Idempotent replay is an expected branch, not an exceptional write.  In
     # particular, DuckDB aborts the active transaction after a constraint
@@ -2709,7 +2848,7 @@ def import_cancel_needs_settlement(
 def _preview_cleanup_pending(connection: sqlite3.Connection, job: Mapping[str, Any]) -> bool:
     if (
         job["status"] != "canceled"
-        or IMPORT_PREVIEW_CLEANUP_PENDING_COLUMN not in _column_names(connection, IMPORT_EXECUTION_JOB_TABLE)
+        or IMPORT_PREVIEW_CLEANUP_PENDING_COLUMN not in database_table_columns(connection, IMPORT_EXECUTION_JOB_TABLE)
     ):
         return False
     row = connection.execute(
@@ -2744,7 +2883,7 @@ def record_import_job_cancel_request(
     user_workspace_key, workspace_key = str(job["userWorkspaceKey"]), str(job["workspaceKey"])
     status = job["status"]
     if status == "preview-ready":
-        if IMPORT_PREVIEW_CLEANUP_PENDING_COLUMN not in _column_names(connection, IMPORT_EXECUTION_JOB_TABLE):
+        if IMPORT_PREVIEW_CLEANUP_PENDING_COLUMN not in database_table_columns(connection, IMPORT_EXECUTION_JOB_TABLE):
             ensure_import_runtime_tables(connection)
         mark_import_job_canceled(connection, job_key, user_workspace_key, workspace_key)
         _set_preview_cleanup_pending(connection, job, True)
@@ -3449,6 +3588,7 @@ def prepare_synchronous_import_job(
     job = find_import_job_for_request(connection, stable_request_key, user_workspace_key, workspace_key)
     created = False
     if job is not None:
+        _assert_import_subject(job, actor, role, source)
         upload = get_upload(
             connection,
             str(job["uploadToken"]),

@@ -1,14 +1,12 @@
-import type { Layout } from 'react-grid-layout';
 import { deleteCalculatedFormula, saveCalculatedFormula } from './formulaApi';
 import { createRecommendedIndex, createTableView } from './sourceApi';
 import { isAgentWriteAction, normalizeAgentActionForReadOnly, normalizeAgentRelationshipDefinition, type AgentActionExecutionResult, type AgentCommandAction } from './agentActionModel';
 import { executeAgentDashboardAction } from './agentDashboardActionExecutor';
 import type { WidgetPreset } from './dashboardRecommendations';
-import type { DashboardCanvasWidthMode } from './dashboardLayout';
 import { findTableModule } from './dashboardModel';
 import { getRelationshipValidationIssues } from './relationshipValidation';
 import { previewRelationship, saveRelationship as saveRelationshipConfig } from './relationshipApi';
-import type { DashboardDataPayload, DashboardFilterRule, DashboardWidget, DomainEnhancementSource } from './types';
+import type { DashboardDataPayload, DashboardWidget, DomainEnhancementSource } from './types';
 import type { LatestRequestLease } from './useLatestRequest';
 import { getPayloadRequestScope, type WorkspaceRequestScope } from './workspaceClient';
 import type { Area, PanelKind } from './workspaceNavigation';
@@ -34,11 +32,8 @@ export type AgentActionExecutorContext = {
   payload: DashboardDataPayload;
   activeDashboardKey: string;
   area: Area;
-  widgets: DashboardWidget[];
-  layout: Layout;
-  filters: DashboardFilterRule[];
+  dashboardDirty: boolean;
   scopeMatches: (scope: WorkspaceRequestScope) => boolean;
-  canvasWidthMode: DashboardCanvasWidthMode;
   createDashboardWidget: (type: DashboardWidget['type'], preset?: WidgetPreset, idSuffix?: string | number) => DashboardWidget;
   openPanel: (kind: Exclude<PanelKind, null>) => void;
   closePanel: () => void;

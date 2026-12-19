@@ -1,3 +1,4 @@
+import { InterfaceSwitch } from './InterfaceMode';
 import { useEffect, useLayoutEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import Button from './Button';
 import Input from '@douyinfe/semi-ui/lib/es/input';
@@ -412,6 +413,7 @@ export function SettingsPanel({ payload, setPayload, onPreviewTheme }: SettingsP
 
   return (
     <div className="sheet-stack settings-panel">
+      <InterfaceSwitch />
       {renderTabList('settings-scope', '设置层级', SCOPES.map(({ key, label }) => [key, label] as const), scope, (key) => {
         setScope(key);
         setPreviewRequested(false);

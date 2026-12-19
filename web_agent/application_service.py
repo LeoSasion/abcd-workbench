@@ -40,6 +40,7 @@ from relationship_tools import (
     normalize_pre_aggregation,
     normalize_relation_filters,
     normalize_relationship_mappings,
+    relationship_widget_analysis,
 )
 from sqlite_helpers import quote_identifier, table_columns, table_exists
 from stored_json import decode_coerced_json_or_default
@@ -985,7 +986,7 @@ def capture_web_agent_confirmation_high_water(
         else {}
     )
     if policy.kind in {"insert-widget", "insert-recommended-widgets"} and not dashboard_baseline:
-        raise OperationValidationError("目标仪表盘缺少可绑定的确认前版本，请重新加载后再确认")
+        raise OperationValidationError("目标仪表盘尚无可核验版本，请先保存看板配置，再重新生成并确认操作")
     dashboard_effect_baseline = (
         _dashboard_effect_snapshot(connection, str(action.get("dashboardKey") or "").strip())
         if policy.kind in {"insert-widget", "insert-recommended-widgets"}
@@ -1630,6 +1631,11 @@ def _snapshot_widget_map(snapshot: Mapping[str, Any]) -> dict[str, dict[str, Any
     return mapped
 
 
+def _dashboard_sort_base(widgets: Mapping[str, Mapping[str, Any]]) -> int:
+    # CLI-created cards may use a global sequence with gaps between dashboards.
+    return max((int(row.get("排序") or 0) for row in widgets.values()), default=0)
+
+
 def _canonical_snapshot_widget(row: Mapping[str, Any]) -> str:
     normalized = dict(row)
     normalized["配置JSON"] = _parse_json_value(normalized.get("配置JSON"), {})
@@ -1729,6 +1735,21 @@ def _normalized_relationship_effect(
     return result
 
 
+def _widget_relationship_effect(
+    connection: sqlite3.Connection, value: Any, *, default_aggregation: str | None = None,
+) -> dict[str, Any] | None:
+    model = _normalized_relationship_effect(connection, value)
+    if model is None:
+        return None
+    # The join definition alone does not describe the chart being confirmed.
+    # Only the action builder supplies an aggregation default. A stored card
+    # missing its aggregation requires repair and cannot match a confirmed query.
+    return {
+        **model, "groupFields": [], "measure": None, "aggregation": default_aggregation,
+        "minimumGroupCount": 0, **relationship_widget_analysis(dict(value)),
+    }
+
+
 def _confirmed_widget_effect(
     connection: sqlite3.Connection,
     spec: Mapping[str, Any],
@@ -1738,7 +1759,9 @@ def _confirmed_widget_effect(
 ) -> dict[str, Any]:
     widget_type = _normalized_widget_type(spec.get("widgetType") or spec.get("type"))
     raw_relationship = spec.get("relationship") if isinstance(spec.get("relationship"), Mapping) else None
-    relationship = _normalized_relationship_effect(connection, raw_relationship)
+    relationship = _widget_relationship_effect(
+        connection, raw_relationship, default_aggregation=_normalized_widget_aggregation(spec.get("aggregation")),
+    )
     table_key = str(
         (raw_relationship or {}).get("leftTableKey")
         or spec.get("tableKey")
@@ -1887,7 +1910,7 @@ def _persisted_widget_effect(
             "textContent": str(config.get("textContent") or ""),
             "dataMode": str(config.get("dataMode") or "table"),
             "viewKey": str(config.get("viewKey") or ""),
-            "relationship": _normalized_relationship_effect(connection, config.get("relationship")),
+            "relationship": _widget_relationship_effect(connection, config.get("relationship")),
             "dimension": str(config.get("dimension") or ""),
             "secondaryDimension": str(config.get("secondaryDimension") or ""),
             "timeGrain": str(config.get("timeGrain") or ""),
@@ -1998,6 +2021,21 @@ def _layout_items_collide(left: Mapping[str, Any], right: Mapping[str, Any]) -> 
         and int(left["y"]) < int(right["y"]) + int(right["h"])
         and int(left["y"]) + int(left["h"]) > int(right["y"])
     )
+
+
+def _visible_dashboard_layout(widgets: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    # Disabled cards still participate in the signed baseline and ordering,
+    # but only enabled cards occupy the canvas rendered by the client.
+    occupied: list[dict[str, Any]] = []
+    for row in widgets.values():
+        if row.get("启用") != 1:
+            continue
+        config = _parse_json_value(row.get("配置JSON"), {})
+        layout = config.get("layout") if isinstance(config.get("layout"), Mapping) else {}
+        occupied.append(dict(layout) if layout else _default_dashboard_layout(
+            str(row.get("图表类型") or "metric"), str(row.get("模块键") or ""), len(occupied),
+        ))
+    return occupied
 
 
 def _append_dashboard_layout(occupied: list[dict[str, Any]], candidate: Mapping[str, Any]) -> dict[str, Any]:
@@ -2160,13 +2198,8 @@ def _assert_dashboard_grant_payload(
             "WEB_AGENT_GRANT_INTENT_MISMATCH",
             "新增组件数量与已确认的完整集合不一致",
         )
-    occupied: list[dict[str, Any]] = []
-    for index, row in enumerate(current_widgets.values()):
-        config = _parse_json_value(row.get("配置JSON"), {})
-        layout = config.get("layout") if isinstance(config.get("layout"), Mapping) else {}
-        occupied.append(dict(layout) if layout else _default_dashboard_layout(
-            str(row.get("图表类型") or "metric"), str(row.get("模块键") or ""), index,
-        ))
+    occupied = _visible_dashboard_layout(current_widgets)
+    sort_base = _dashboard_sort_base(current_widgets)
     for index, (widget_id, expected_effect) in enumerate(zip(added_ids, expected_effects)):
         row = proposed_widgets[widget_id]
         if _canonical_json(_persisted_widget_effect(connection, row)) != _canonical_json(expected_effect):
@@ -2174,7 +2207,7 @@ def _assert_dashboard_grant_payload(
                 "WEB_AGENT_GRANT_INTENT_MISMATCH",
                 "新增组件效果与已确认的完整语义不一致",
             )
-        expected_sort = (len(current_widgets) + index + 1) * 10
+        expected_sort = sort_base + (index + 1) * 10
         if int(row.get("排序") or 0) != expected_sort:
             raise WebAgentExecutionGrantError(
                 "WEB_AGENT_GRANT_INTENT_MISMATCH",
@@ -2182,7 +2215,7 @@ def _assert_dashboard_grant_payload(
             )
         expected_layout = _append_dashboard_layout(
             occupied,
-            _default_dashboard_layout(str(row.get("图表类型") or "metric"), widget_id, len(current_widgets) + index),
+            _default_dashboard_layout(str(row.get("图表类型") or "metric"), widget_id, len(occupied)),
         )
         config = _parse_json_value(row.get("配置JSON"), {})
         actual_layout = config.get("layout") if isinstance(config.get("layout"), Mapping) else {}
@@ -2301,13 +2334,8 @@ def _verify_dashboard_widget(
     ):
         return _failed_action_verification(kind, "新增组件数量与确认时冻结的完整集合不一致")
 
-    occupied: list[dict[str, Any]] = []
-    for index, row in enumerate(baseline_effect_widgets.values()):
-        config = _parse_json_value(row.get("配置JSON"), {})
-        layout = config.get("layout") if isinstance(config.get("layout"), Mapping) else {}
-        occupied.append(dict(layout) if layout else _default_dashboard_layout(
-            str(row.get("图表类型") or "metric"), str(row.get("模块键") or ""), index,
-        ))
+    occupied = _visible_dashboard_layout(baseline_effect_widgets)
+    sort_base = _dashboard_sort_base(before_widgets)
     persisted_receipts: list[dict[str, Any]] = []
     for index, (widget_id, expected_effect, expected_spec) in enumerate(
         zip(added_widget_ids, widget_effects, expected_specs)
@@ -2319,14 +2347,14 @@ def _verify_dashboard_widget(
         historical_row["领域增强来源JSON"] = compact_sorted_json(expected_effect.get("domainEnhancementSource") or {})
         if _canonical_json(_persisted_widget_effect(connection, historical_row)) != _canonical_json(expected_effect):
             return _failed_action_verification(kind, "持久化组件效果与确认时冻结的完整语义不一致")
-        if int(row.get("排序") or 0) != (len(before_widgets) + index + 1) * 10:
+        if int(row.get("排序") or 0) != sort_base + (index + 1) * 10:
             return _failed_action_verification(kind, "持久化组件顺序与确认时冻结的集合不一致")
         expected_layout = _append_dashboard_layout(
             occupied,
             _default_dashboard_layout(
                 str(row.get("图表类型") or "metric"),
                 widget_id,
-                len(before_widgets) + index,
+                len(occupied),
             ),
         )
         config = _parse_json_value(row.get("配置JSON"), {})

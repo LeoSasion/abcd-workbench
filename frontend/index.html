@@ -149,6 +149,11 @@
           var keyPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
           var rawUserKey = window.localStorage.getItem('biActiveUserWorkspaceKey');
           var rawWorkspaceKey = window.localStorage.getItem('biActiveWorkspaceKey');
+          var pinned = window.history.state?.biScope;
+          if (pinned !== undefined) {
+            if (!Array.isArray(pinned) || pinned.length !== 2 || !pinned.every(function(k) { return typeof k === 'string' && keyPattern.test(k); })) return;
+            rawUserKey = pinned[0]; rawWorkspaceKey = pinned[1];
+          }
           var userKey = (rawUserKey === null ? 'user-main' : rawUserKey).trim().toLowerCase();
           var workspaceKey = (rawWorkspaceKey === null ? 'main' : rawWorkspaceKey).trim().toLowerCase();
           var cachedTheme = keyPattern.test(userKey) && keyPattern.test(workspaceKey)

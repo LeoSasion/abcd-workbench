@@ -1,0 +1,7 @@
+.relationship-mapping-row[data-selected=true] { outline: 1px solid var(--bi-accent-border); }
+.relationship-output-row { grid-template-columns: auto minmax(70px,1fr) minmax(100px,1fr) minmax(70px,1fr) auto; }
+.relationship-output-row input { min-width: 0; width: 100%; background: var(--bi-panel); color: var(--bi-text); border: 1px solid var(--bi-border); border-radius: 4px; padding: 4px; }
+@media (max-width: 640px) {
+  .relationship-filter-row.relationship-output-row { grid-template-columns: 34px minmax(0, 1fr) 34px; }
+  .relationship-output-row input { grid-column: 2; }
+}

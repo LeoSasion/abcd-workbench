@@ -15,6 +15,7 @@ from collections.abc import Callable
 from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import openpyxl
 
@@ -5217,6 +5218,86 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-intent-terminal-failure-
 
 print("workspace terminal audit failure recovery evidence regression passed")
 
+with tempfile.TemporaryDirectory(prefix="abcd-workspace-clone-recovery-") as temporary:
+    root = Path(temporary)
+    main_db = root / "financial_reports.sqlite"
+    main_db.touch()
+    source_db = create_default_business_database(root, ("CREATE TABLE sample AS SELECT 42 AS n",))
+    load_workspace_registry(root, main_db)
+
+    def interrupt_before_first_write(source, target):
+        assert source == source_db and target.is_relative_to(root)
+        target.touch(exist_ok=False)
+        raise KeyboardInterrupt
+
+    def retry_empty_clone():
+        return create_workspace(root, main_db, "首写前中断", mode="clone", request_key="clone-before-first-write")
+
+    with patch("storage_engine.shutil.copy2", side_effect=interrupt_before_first_write):
+        expect_typed_error(retry_empty_clone, KeyboardInterrupt)
+    empty_intent, = list_workspace_mutation_intents(root, statuses={"pending_repair"})
+    empty_target = root / empty_intent["payload"]["targetDatabasePath"]
+    assert empty_target.stat().st_size == 0
+    orphan_log = empty_target.with_name(empty_target.name + ".wal")
+    orphan_log.write_bytes(b"preserve")
+    expect_typed_error(retry_empty_clone, WorkspaceMutationRepairRequired)
+    assert orphan_log.read_bytes() == b"preserve" and empty_target.stat().st_size == 0
+    orphan_log.unlink()
+    recovered_empty = retry_empty_clone()
+    assert recovered_empty["key"] == empty_intent["workspaceKey"] == retry_empty_clone()["key"]
+    with registered_workspace_connection(root, main_db, recovered_empty["key"], read_only=True) as (_, _, db):
+        assert db.execute("SELECT n FROM sample").fetchone()[0] == 42
+
+    def retry_clone():
+        return create_workspace(root, main_db, "中断后克隆", mode="clone", request_key="clone-before-registration")
+
+    with patch("trade_history_store.bind_workspace_copy", side_effect=KeyboardInterrupt):
+        expect_typed_error(retry_clone, KeyboardInterrupt)
+    pending_clone, = list_workspace_mutation_intents(root, statuses={"pending_repair"})
+    candidate = root / pending_clone["payload"]["targetDatabasePath"]
+    temp = candidate.parent / "temp"
+    assert candidate.is_file() and temp.is_dir()
+    original = checksum(candidate)
+    for foreign in (temp / "unknown", candidate.parent / "unknown"):
+        foreign.write_bytes(b"preserve")
+        expect_typed_error(retry_clone, WorkspaceMutationRepairRequired)
+        assert checksum(candidate) == original and foreign.read_bytes() == b"preserve"
+        foreign.unlink()
+    wal = candidate.with_name(candidate.name + ".wal")
+    os.link(source_db, wal)
+    expect_typed_error(retry_clone, WorkspaceMutationRepairRequired)
+    assert checksum(candidate) == original and wal.samefile(source_db)
+    wal.unlink()
+    expect_typed_error(
+        lambda: workspace_registry_module._cleanup_unregistered_workspace_artifacts(
+            root, main_db, source_db, DEFAULT_USER_WORKSPACE_KEY, DEFAULT_WORKSPACE_KEY,
+        ),
+        WorkspaceMutationRepairRequired,
+    )
+    expect_typed_error(
+        lambda: workspace_registry_module._reconcile_workspace_mutation_intent(
+            root, main_db, {**pending_clone, "userWorkspaceKey": "other-owner"},
+        ),
+        WorkspaceMutationRepairRequired,
+    )
+    assert checksum(candidate) == original and source_db.exists()
+    recovered = retry_clone()
+    assert recovered["key"] == pending_clone["workspaceKey"] == retry_clone()["key"]
+    assert not list_workspace_mutation_intents(root, statuses={"pending_repair"})
+    with registered_workspace_connection(root, main_db, recovered["key"], read_only=True) as (_, database, connection):
+        assert database == candidate and connection.execute("SELECT n FROM sample").fetchone()[0] == 42
+
+    with patch("trade_history_store.bind_workspace_copy", side_effect=RuntimeError("bind failed")):
+        expect_typed_error(
+            lambda: create_workspace(root, main_db, "普通失败克隆", mode="clone", request_key="clone-bind-error"),
+            RuntimeError,
+        )
+    failed_clone, = list_workspace_mutation_intents(root, statuses={"failed"})
+    assert not (root / failed_clone["payload"]["targetDatabasePath"]).parent.exists()
+    assert source_db.is_file() and candidate.is_file()
+
+print("workspace interrupted clone retry and scoped compensation regression passed")
+
 with tempfile.TemporaryDirectory(prefix="abcd-workspace-snapshot-startup-recovery-") as temporary:
     from unittest.mock import patch
 
@@ -5579,16 +5660,15 @@ with tempfile.TemporaryDirectory(prefix="abcd-blank-workspace-", dir=fixture_tem
         inherited_business_tables = set(database_table_names(connection)) & {"资金", "订单", "售后单", "业务数据"}
         assert inherited_business_tables == set(), inherited_business_tables
     for command in ("status", "validate-config"):
-        completed = subprocess.run(
-            [sys.executable, str(project_root / "bi_cli.py"), "--db", str(blank_db), "--json", command],
-            cwd=project_root,
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
-        )
-        payload = json.loads(completed.stdout)
+        # Even an explicit --db path consults the registry for its password gate.
+        with (
+            patch.object(bi_cli_module, "ROOT", root),
+            patch.object(bi_cli_module, "DB_PATH", copied_main),
+            patch.object(sys, "argv", ["bi_cli.py", "--db", str(blank_db), "--json", command]),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            bi_cli_module.main()
+        payload = json.loads(output.getvalue())
         assert payload["ok"] is True, (command, payload)
 
 print("blank workspace application schema regression passed")

@@ -20,8 +20,8 @@ export function cloneDashboardStateForCopy(
   widgets: DashboardWidget[],
   layout: Layout,
   filters: DashboardFilterRule[],
+  copySeed: string,
 ): { widgets: DashboardWidget[]; layout: Layout; filters: DashboardFilterRule[] } {
-  const copySeed = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const idMap = new Map<string, string>();
   const copiedWidgets = widgets.map((widget, index) => {
     const nextId = `${widget.type}-copy-${copySeed}-${index + 1}`;
@@ -53,13 +53,13 @@ export function cloneDashboardStateForCopy(
   return { widgets: copiedWidgets, layout: copiedLayout, filters: copiedFilters };
 }
 
-export function buildBusinessDashboardDraft(payload: DashboardDataPayload): {
+export function buildBusinessDashboardDraft(payload: DashboardDataPayload, selected?: WidgetRecommendation[]): {
   recommendations: WidgetRecommendation[];
   widgets: DashboardWidget[];
   layout: Layout;
 } {
   const tableModules = payload.config.navigation.filter(isWorkspaceTableModule);
-  const templates = buildBusinessAnalysisTemplates(payload, tableModules);
+  const templates = selected ?? buildBusinessAnalysisTemplates(payload, tableModules);
   const textTemplates = templates.filter((template) => template.type === 'text');
   const dataTemplates = templates.filter((template) => template.type !== 'text');
   const orderedTemplates = [...textTemplates, ...dataTemplates];

@@ -103,7 +103,7 @@ requirePattern(
 );
 requirePattern(
   panelBodySection,
-  /useEffect\(\(\) => \{[\s\S]*?setFormulaEditor\(null\)[\s\S]*?setFormulaPreview\(null\)[\s\S]*?return cancel;\s*\}, \[userWorkspaceKey, workspaceKey, cancel\]/,
+  /useEffect\(\(\) => \{[\s\S]*?setFormulaEditor\(null\)[\s\S]*?setFormulaPreview\(null\)[\s\S]*?return cancel;\s*\}, \[userWorkspaceKey, workspaceKey, calculatedTableKey, cancel\]/,
   'formula-workspace-request-reset-missing',
   'Switching workspaces should cancel formula requests and discard editor state from the previous workspace.',
 );
@@ -401,6 +401,121 @@ for (const [functionName, args, route] of [
 await formulaApi.previewFormula({ ...formula, scope: 'row', tableKey: table });
 assert.equal(seenRequests.at(-1).headers.get('X-BI-User-Workspace-Key'), ambientScope.userWorkspaceKey);
 assert.equal(seenRequests.at(-1).headers.get('X-BI-Workspace-Key'), ambientScope.workspaceKey);
+
+{
+// Drive the actual panel callbacks and API serialization using synthetic data only.
+async function checkMetricScope() {
+  const require = createRequire(path.join(projectRoot, 'frontend/package.json'));
+  const ts = require('typescript');
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const cells = [], requests = [];
+  let cursor = 0;
+  const hooks = {
+    ...React, useMemo: fn => fn(), useEffect() {}, useRef: current => ({ current }),
+    useState(initial) {
+      const i = cursor++;
+      if (i === cells.length) cells.push(typeof initial === 'function' ? initial() : initial);
+      return [cells[i], next => { cells[i] = typeof next === 'function' ? next(cells[i]) : next; }];
+    },
+  };
+  const modules = new Map([
+    ['react', hooks],
+    ['./Button', ({ children }) => children],
+    ['./AppDialogFrame', { AppDialogFrame: ({ children }) => children }],
+    ['./FormulaCatalogLists', { FormulaMetricList: 'metrics', FormulaRowFieldList: 'fields' }],
+    ['./useLatestRequest', { useLatestRequest: () => ({
+      begin: () => ({ controller: new AbortController() }), cancel() {}, finish() {}, isCurrent: () => true,
+    }) }],
+    ['./workspaceClient', { getWorkspaceRequestScope: () => ({ userWorkspaceKey: 'user-main', workspaceKey: 'main' }), isCurrentWorkspaceRequestScope: () => true, getPayloadRequestScopeKey: () => 'user-main:main' }],
+    ['./apiClient', { postJson: async (url, body) => {
+      requests.push([url, JSON.parse(JSON.stringify(body))]);
+      return { formulaPreview: body };
+    } }],
+  ]);
+  function load(id) {
+    if (modules.has(id)) return modules.get(id);
+    if (id.endsWith('/toast')) return { success() {}, warning() {}, error(message) { throw Error(message); } };
+    if (id.startsWith('@douyinfe/')) return id.endsWith('semi-icons') ? { IconPlus: () => null } : () => null;
+    if (!id.startsWith('.')) return require(id);
+    const src = path.join(projectRoot, 'frontend/src', id);
+    const code = fs.readFileSync(fs.existsSync(src + '.ts') ? src + '.ts' : src + '.tsx', 'utf8');
+    const js = ts.transpileModule(code, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+    }).outputText;
+    const exports = {};
+    modules.set(id, exports);
+    new Function('require', 'exports', js)(load, exports);
+    return exports;
+  }
+  const FormulaManagementPanel = load('./FormulaManagementPanel').default;
+  const { FormulaEditorDialog } = load('./FormulaEditorDialog');
+  const filters = [
+    { field: '金额', operator: 'between', value: ['', 10] },
+    { field: '状态', operator: 'equals', value: '成交' },
+    { field: '金额', operator: 'gt', value: 0, enabled: false },
+  ];
+  const metric = { tableKey: 'sales', metricType: 'formula', metricKey: 'm', name: '收入', formulaText: 'SUM([金额])', timeField: '支付日期', filters };
+  const data = {
+    config: { navigation: [{ type: 'table', tableKey: 'sales' }], metricDefinitions: [metric] },
+    tableColumns: { sales: ['下单日期', '支付日期', '状态', '金额'] },
+  };
+  function flatten(element) {
+    if (!React.isValidElement(element)) return [];
+    return [element, ...React.Children.toArray(element.props.children).flatMap(flatten)];
+  }
+  function panel() {
+    cursor = 0;
+    return flatten(FormulaManagementPanel({ contextTableKey: 'sales', payload: data, onCalculatedFieldsSaved() {} }));
+  }
+  const dialog = () => panel().find(node => node.type === FormulaEditorDialog);
+  const invoke = async callback => { callback(); await new Promise(resolve => setImmediate(resolve)); };
+  panel().find(node => node.props.children === '新建公式').props.onClick();
+  await invoke(dialog().props.onPreview);
+  const [, rowPreview] = requests.shift();
+  assert.equal(rowPreview.scope, 'row');
+  assert(!('filters' in rowPreview) && !('groupField' in rowPreview));
+  dialog().props.onClose();
+  panel().find(node => node.props.id === 'formula-scope-tab-metric').props.onClick();
+  for (const mode of ['edit', 'copy', 'create']) {
+    if (mode === 'create') panel().find(node => node.props.children === '新建公式').props.onClick();
+    else panel().find(node => node.type === 'metrics').props.onOpen(mode, metric);
+    const expected = mode === 'create' ? [] : filters;
+    dialog().props.onChange({ formulaText: 'AVG([金额])', groupField: '状态' });
+    await invoke(dialog().props.onSubmit);
+    assert.equal(requests.length, 0, 'saving an unpreviewed change must not send a request');
+    const html = renderToStaticMarkup(dialog());
+    await invoke(dialog().props.onPreview);
+    const [previewUrl, preview] = requests.shift();
+    assert.equal(previewUrl, '/api/formula-preview');
+    assert.equal(preview.groupField, '状态');
+    for (const [total, shown] of [[0, '0'], [null, '—'], [7.5, '7.5']]) {
+      const result = renderToStaticMarkup(React.cloneElement(dialog(), {
+        preview: {
+          ...preview, columns: ['指标'], rows: [{ 指标: total }],
+          groupColumns: ['状态', '指标'], groupRows: [{ 状态: '成交', 指标: 10 }],
+        },
+      }));
+      assert.ok(result.includes('整体结果　' + shown) && result.includes('<td>10</td>'), result);
+    }
+    await invoke(dialog().props.onSubmit);
+    const [saveUrl, { metric: saved }] = requests.shift();
+    assert.equal(saveUrl, '/api/metric-formulas/sales');
+    assert.equal(saved.metricKey, mode === 'edit' ? 'm' : undefined);
+    assert.deepEqual({ preview: preview.filters, save: saved.filters, timeField: saved.timeField },
+      { preview: expected, save: expected, timeField: mode === 'create' ? '' : '支付日期' });
+    assert.equal(saved.formulaText, 'AVG([金额])');
+    if (mode !== 'create') {
+      assert.match(html, /时间字段为「支付日期」/);
+      assert.match(html, /金额 介于 最小 至 10/);
+      assert.match(html, /状态 等于 成交/);
+    } else assert.doesNotMatch(html, /保存时保留原有口径/);
+  }
+}
+try { await checkMetricScope(); } catch (error) {
+  findings.push({ rule: 'formula-preserved-scope', detail: error.stack || String(error) });
+}
+}
 
 const payload = {
   ok: findings.length === 0,

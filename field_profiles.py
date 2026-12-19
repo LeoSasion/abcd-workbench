@@ -7,7 +7,7 @@ from typing import Any, Callable, Mapping
 from calculated_fields import calculated_field_expression, list_calculated_fields
 from field_profile_analysis import analyze_profile
 
-from sqlite_helpers import quote_identifier, table_columns, table_data_columns
+from sqlite_helpers import quote_identifier, stripped_text_sql, table_columns, table_data_columns
 from workspace_database import WorkspaceDatabaseConnection, engine_identity_column_sql
 from workspace_schema import SEMANTIC_FIELD_TABLE, TABLE_FIELD_TABLE
 
@@ -47,7 +47,7 @@ def _is_numeric_text(value: str) -> bool:
 
 
 def _query_non_empty_condition(column_sql: str) -> str:
-    return f"{column_sql} IS NOT NULL AND TRIM(CAST({column_sql} AS TEXT)) <> ''"
+    return f"{column_sql} IS NOT NULL AND {stripped_text_sql(column_sql)} <> ''"
 
 
 def _calculated_field_source_fingerprint(
@@ -106,19 +106,20 @@ def compute_field_profile(
 
     profile_rows = connection.execute(
         f"""
-        WITH value_counts AS (
+        WITH value_counts AS MATERIALIZED (
             SELECT CAST({column_sql} AS TEXT) AS value, COUNT(*) AS value_count
             FROM {table_sql}
             WHERE {non_empty_condition}
             GROUP BY CAST({column_sql} AS TEXT)
+        ), totals AS (
+            SELECT SUM(value_count) AS non_empty_count, COUNT(*) AS exact_distinct_count
+            FROM value_counts
+        ), top_values AS (
+            SELECT * FROM value_counts ORDER BY value_count DESC, value LIMIT ?
         )
-        SELECT value,
-               value_count,
-               SUM(value_count) OVER () AS non_empty_count,
-               COUNT(*) OVER () AS exact_distinct_count
-        FROM value_counts
+        SELECT value, value_count, non_empty_count, exact_distinct_count
+        FROM top_values CROSS JOIN totals
         ORDER BY value_count DESC, value
-        LIMIT ?
         """,
         (max(1, int(value_limit)),),
     ).fetchall()
@@ -198,6 +199,7 @@ def load_or_refresh_field_profiles(
     field_expressions: dict[str, str] | None = None,
     field_value_types: dict[str, str] | None = None,
     force_refresh: bool = False,
+    before_field: Callable[[int, str], None] | None = None,
 ) -> list[dict[str, Any]]:
     if not table_key or not columns:
         return []
@@ -231,8 +233,10 @@ def load_or_refresh_field_profiles(
         if field in requested
     }
     profiles: list[dict[str, Any]] = []
-    changed = False
-    for field in columns:
+    pending = {}
+    for index, field in enumerate(columns):
+        if before_field:
+            before_field(index, field)
         profile = cached.get(field)
         expected_fingerprint = fingerprints.get(field, "")
         if expected_fingerprint and profile and profile.get("sourceFingerprint") != expected_fingerprint:
@@ -250,29 +254,26 @@ def load_or_refresh_field_profiles(
                 source_fingerprint=expected_fingerprint,
                 semantic_role=roles.get(field, ""),
             )
-            connection.execute(
-                f"""
-                INSERT INTO {quote_identifier(FIELD_PROFILE_CACHE_TABLE)}
-                    ("数据表键", "字段名", "行数", "画像JSON", "更新时间")
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT("数据表键", "字段名")
-                DO UPDATE SET
-                    "行数" = excluded."行数",
-                    "画像JSON" = excluded."画像JSON",
-                    "更新时间" = excluded."更新时间"
-                """,
-                (
-                    table_key,
-                    field,
-                    int(row_count),
-                    json_dumps_compact(profile),
-                    profile.get("updatedAt") or datetime.now().isoformat(timespec="seconds"),
-                ),
-            )
-            changed = True
+            pending[field] = (json_dumps_compact(profile),
+                              profile.get("updatedAt") or datetime.now().isoformat(timespec="seconds"))
         profiles.append(profile)
 
-    if changed:
+    if pending:
+        # Send one cache update for a completed analysis, never commit a cancelled prefix.
+        connection.execute(
+            f"""
+            INSERT INTO {quote_identifier(FIELD_PROFILE_CACHE_TABLE)}
+                ("数据表键", "字段名", "行数", "画像JSON", "更新时间")
+            SELECT ?, UNNEST(?), ?, UNNEST(?), UNNEST(?)
+            ON CONFLICT("数据表键", "字段名")
+            DO UPDATE SET
+                "行数" = excluded."行数",
+                "画像JSON" = excluded."画像JSON",
+                "更新时间" = excluded."更新时间"
+            """,
+            (table_key, list(pending), int(row_count), [p[0] for p in pending.values()],
+             [p[1] for p in pending.values()]),
+        )
         connection.commit()
     return profiles
 
@@ -337,6 +338,8 @@ def analyze_table_fields(
     requested: list[Any] | None,
     *,
     on_analyzing: Callable[[int], None],
+    before_field: Callable[[int, str, int], None] | None = None,
+    requested_only: bool = False,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Refresh the requested fields and return the available saved profiles in schema order."""
     raw_fields = table_data_columns(connection, table_key)
@@ -347,7 +350,7 @@ def analyze_table_fields(
     }
     all_fields = [*raw_fields, *[field for field in calculated_by_name if field not in raw_fields]]
     requested_fields = list(dict.fromkeys(
-        str(field or "").strip() for field in (requested or all_fields) if str(field or "").strip()
+        str(field or "").strip() for field in (all_fields if requested is None else requested) if str(field or "").strip()
     ))
     unknown_fields = [field for field in requested_fields if field not in all_fields]
     if unknown_fields:
@@ -366,7 +369,7 @@ def analyze_table_fields(
             expressions[field] = calculated_field_expression(connection, table_key, field)
             value_types[field] = str(calculated.get("valueType") or "")
     on_analyzing(len(requested_fields))
-    load_or_refresh_field_profiles(
+    profiles = load_or_refresh_field_profiles(
         connection,
         table_key,
         requested_fields,
@@ -374,7 +377,10 @@ def analyze_table_fields(
         field_expressions=expressions,
         field_value_types=value_types,
         force_refresh=True,
+        before_field=(lambda index, field: before_field(index, field, len(requested_fields))) if before_field else None,
     )
+    if requested_only or requested_fields == all_fields:
+        return requested_fields, profiles
     return requested_fields, load_cached_field_profiles(connection, table_key, all_fields, row_count)
 
 
@@ -474,6 +480,41 @@ class FieldValueProfileSampler:
                 self._connection, table_key, columns, max_distinct=max_distinct,
             )
         return self._profiles[key]
+
+
+class RequestValueProfiles:
+    """Reuse only within a single read-only planning call, including empty results."""
+
+    def __init__(self, connection: WorkspaceDatabaseConnection, table_key: str = ""):
+        self.connection = connection
+        self.table_key = table_key
+        self._profiles: dict[str, dict[str, dict | None]] = {}
+        self.considered = self.grouped = 0
+
+    def read(self, table: str, columns: list[str]) -> list[dict]:
+        if self.table_key and self.table_key != table:
+            return []
+        store = self._profiles.setdefault(table, {})
+        missing = list(dict.fromkeys(c for c in columns if c not in store))
+        for i in range(0, len(missing), 48):
+            batch = missing[i:i + 48]
+            self.considered += len(batch)
+            # More than 15 *observed* SQL values rules out eligibility. A small
+            # sample never establishes eligibility or supplies counts to the UI.
+            names = ", ".join(f"CAST({quote_identifier(c)} AS TEXT)" for c in batch)
+            sample = self.connection.execute(
+                f"SELECT {names} FROM {quote_identifier(table)} LIMIT 96"
+            ).fetchall()
+            remaining = []
+            for j, field in enumerate(batch):
+                distinct = {row[j] for row in sample if row[j] is not None and row[j].strip()}
+                if len(distinct) <= FIELD_PROFILE_MAX_DISTINCT:
+                    remaining.append(field)
+            self.grouped += len(remaining)
+            profiles = sample_field_value_profiles(self.connection, table, remaining)
+            store.update(dict.fromkeys(batch))
+            store.update({p["field"]: p for p in profiles if p.get("groupable")})
+        return [p for c in columns if (p := store.get(c)) is not None]
 
 
 def sample_field_value_profiles(
@@ -621,6 +662,7 @@ def match_value_filter_candidates(
     max_distinct: int = FIELD_PROFILE_MAX_DISTINCT,
     limit: int = 8,
     value_profiles: FieldValueProfileSampler | None = None,
+    profiles_for_request: RequestValueProfiles | None = None,
 ) -> list[dict[str, Any]]:
     normalized_prompt = normalize_profile_text(prompt)
     terms = prompt_value_terms(prompt)
@@ -649,7 +691,9 @@ def match_value_filter_candidates(
             columns = fallback_columns(current_table_key)
         if not columns or not current_table_key:
             continue
-        profiles = value_profiles.sample(current_table_key, columns, max_distinct=max_distinct)
+        profiles = (profiles_for_request.read(current_table_key, columns)
+                    if profiles_for_request is not None and max_distinct == FIELD_PROFILE_MAX_DISTINCT
+                    else value_profiles.sample(current_table_key, columns, max_distinct=max_distinct))
         for profile in profiles:
             if not profile.get("groupable"):
                 continue

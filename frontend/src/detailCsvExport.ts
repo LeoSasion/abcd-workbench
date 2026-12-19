@@ -1,19 +1,20 @@
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
 import { downloadCsv } from './fileDownload';
 import { queryTable } from './sourceApi';
-import type { DashboardDataPayload, TableQueryRequest } from './types';
+import type { DashboardDataPayload, TableQueryRequest, TableQueryResult } from './types';
 import type { useOperationRequest } from './useOperationRequest';
-import { TABLE_QUERY_EXPORT_LIMIT } from './useTableQueryResult';
+import { matchesExportPreview, TABLE_QUERY_EXPORT_LIMIT } from './useTableQueryResult';
 import { getPayloadRequestScope, isCurrentWorkspaceRequestScope } from './workspaceClient';
 
 type ExportRequest = Pick<ReturnType<typeof useOperationRequest>, 'begin' | 'complete' | 'fail' | 'canPublish'>;
-type DetailCsvQuery = Pick<TableQueryRequest, 'tableKey' | 'filters' | 'search' | 'sort'> & { columns: string[] };
+type DetailCsvQuery = Pick<TableQueryRequest, 'tableKey' | 'filters' | 'search' | 'searchTerms' | 'searchColumns' | 'sort' | 'metricKey'> & { columns: string[] };
 
 export async function exportDetailCsv(
   request: ExportRequest,
   payload: DashboardDataPayload,
   query: DetailCsvQuery,
   messages: { fileName: string; success: (count: number) => string; failure: string; truncated?: string },
+  preview?: TableQueryResult,
 ) {
   const requestScope = getPayloadRequestScope(payload);
   if (!requestScope || !isCurrentWorkspaceRequestScope(requestScope)) return;
@@ -24,6 +25,11 @@ export async function exportDetailCsv(
       { signal: lease.controller.signal, operationKey: lease.operationKey, requestScope },
     );
     if (!request.canPublish(lease)) return;
+    if (preview && !matchesExportPreview(preview, tableQuery)) {
+      request.complete(lease, operation);
+      Toast.warning('匹配结果发生变化，未导出。正在刷新预览，请核对后重试');
+      return 'stale' as const;
+    }
     const { rows, filteredRows } = tableQuery;
     downloadCsv(`${messages.fileName}_${new Date().toISOString().slice(0, 10)}`, query.columns, rows);
     const truncated = filteredRows > rows.length

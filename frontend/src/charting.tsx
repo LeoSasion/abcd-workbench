@@ -112,14 +112,14 @@ function chartLegend(showLegend: boolean): EChartsOption['legend'] {
 
 function chartTooltip(valueFormatter: (value: number) => string): EChartsOption['tooltip'] {
   return {
+    // Stay in the chart's scaled coordinate space, including on narrow viewports.
     confine: true,
-    appendToBody: true,
-    backgroundColor: readCssToken('--bi-surface', '#FFFFFF'),
-    borderColor: readCssToken('--bi-border', '#D9E5E2'),
+    backgroundColor: 'var(--bi-surface)',
+    borderColor: 'var(--bi-border)',
     borderWidth: 1,
     padding: [8, 10],
     textStyle: {
-      color: readCssToken('--bi-text', '#172033'),
+      color: 'var(--bi-text)',
       fontFamily: chartFontFamily(),
       fontSize: 12,
       fontWeight: 600,
@@ -141,9 +141,10 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
   const showLabel = widget.showDataLabel === true;
   const isPie = widget.type === 'pie';
   const isHorizontalBar = widget.type === 'bar' && widget.barOrientation === 'horizontal';
-  const labelFormatter = (value: number) => formatWidgetValue(value, widget);
+  const countInterval = widget.aggregation === 'count' || widget.aggregation === 'count-distinct' ? 1 : undefined;
+  const labelFormatter = (value: number) => Number.isFinite(value) ? formatWidgetValue(value, widget) : '—';
   const axisLabel = { ...labelStyle, color: chartAxis };
-  const valueAxis = { type: 'value' as const, axisLabel: { ...axisLabel, formatter: labelFormatter }, splitLine: gridLine };
+  const valueAxis = { show: showAxis, type: 'value' as const, axisLabel: { ...axisLabel, formatter: labelFormatter }, splitLine: gridLine };
   const axisName = (name: string | undefined, nameGap: number) => ({
     name: name || undefined, nameLocation: 'middle' as const, nameGap, nameTextStyle: axisNameStyle,
   });
@@ -179,13 +180,13 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
         emphasis: { focus: 'series' as const },
         data: categories.map((category) => ({
           name: category,
-          filterName: category,
-          value: values.get(category) ?? 0,
+          secondary: name,
+          value: values.get(category) ?? '-',
         })),
       };
     });
     const categoryAxis = {
-      type: 'category' as const,
+      show: showAxis, type: 'category' as const,
       data: categories,
       axisLabel: { ...axisLabel, formatter: (value: unknown) => truncateCategoryLabel(value, 16) },
       axisLine: gridLine,
@@ -198,8 +199,8 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
       legend: chartLegend(showLegend),
       grid: { top: showLegend ? 38 : 18, right: 20, bottom: 42, left: horizontal ? 110 : 54, containLabel: true },
       tooltip: { ...chartTooltip(labelFormatter), trigger: 'axis', axisPointer: { type: 'shadow' } },
-      xAxis: showAxis ? (horizontal ? linedValueAxis : categoryAxis) : undefined,
-      yAxis: showAxis ? (horizontal ? categoryAxis : linedValueAxis) : undefined,
+      xAxis: horizontal ? linedValueAxis : categoryAxis,
+      yAxis: horizontal ? categoryAxis : linedValueAxis,
       series,
     };
   }
@@ -212,10 +213,7 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
       grid: { top: showLegend && groupedRows.size > 1 ? 38 : 18, right: 20, bottom: 44, left: 58, containLabel: true },
       tooltip: {
         trigger: 'item',
-        confine: true,
-        backgroundColor: readCssToken('--bi-surface', '#FFFFFF'),
-        borderColor: chartGrid,
-        textStyle: { color: chartText, fontFamily, fontSize: 12, fontWeight: 600 },
+        ...chartTooltip(labelFormatter),
         formatter: (rawParams: unknown) => {
           const candidate = Array.isArray(rawParams) ? rawParams[0] : rawParams;
           const params = candidate && typeof candidate === 'object'
@@ -226,14 +224,14 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
           return `${label}<br/>X: ${labelFormatter(Number(pair[0] ?? 0))}<br/>Y: ${labelFormatter(Number(pair[1] ?? 0))}`;
         },
       },
-      xAxis: showAxis ? {
+      xAxis: {
         ...valueAxis,
         ...axisName(xAxisTitle, 30),
-      } : undefined,
-      yAxis: showAxis ? {
+      },
+      yAxis: {
         ...valueAxis,
         ...axisName(yAxisTitle, 44),
-      } : undefined,
+      },
       series: Array.from(groupedRows, ([name, rows]) => ({
         name,
         type: 'scatter',
@@ -255,7 +253,7 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
     const minimum = chartRows.reduce((min, item) => Math.min(min, item.value), 0);
     const maximum = chartRows.reduce((max, item) => Math.max(max, item.value), 0);
     const heatmapAxis = (data: string[]) => ({
-      type: 'category' as const,
+      show: showAxis, type: 'category' as const,
       data,
       axisLabel: { ...axisLabel, formatter: (value: unknown) => truncateCategoryLabel(value, 12) },
       splitArea: { show: true },
@@ -264,9 +262,10 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
       backgroundColor: 'transparent',
       grid: { top: 18, right: 70, bottom: 48, left: 74, containLabel: true },
       tooltip: { ...chartTooltip(labelFormatter), trigger: 'item' },
-      xAxis: showAxis ? heatmapAxis(xCategories) : undefined,
-      yAxis: showAxis ? heatmapAxis(yCategories) : undefined,
-      visualMap: showLegend ? {
+      xAxis: heatmapAxis(xCategories),
+      yAxis: heatmapAxis(yCategories),
+      visualMap: {
+        show: showLegend,
         min: minimum,
         max: maximum === minimum ? minimum + 1 : maximum,
         calculable: true,
@@ -276,13 +275,13 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
         itemHeight: 100,
         inRange: { color: [mixHex(colors[0], readCssToken('--bi-surface', '#FFFFFF'), 0.84), colors[0]] },
         textStyle: labelStyle,
-      } : undefined,
+      },
       series: [{
         name: legendName,
         type: 'heatmap',
         data: chartRows.map((item) => ({
           name: item.name,
-          filterName: item.filterName || item.name,
+          secondary: item.series,
           value: [xIndexes.get(item.name), yIndexes.get(item.series || '未分类'), item.value],
         })),
         label: { show: showLabel, color: chartText, fontFamily, fontSize: 10 },
@@ -313,13 +312,13 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
       legend: showLegend ? { ...chartLegend(true), data: ['增加', '减少'] } : undefined,
       grid: { top: showLegend ? 38 : 18, right: 18, bottom: 44, left: 58, containLabel: true },
       tooltip: { ...chartTooltip(labelFormatter), trigger: 'axis', axisPointer: { type: 'shadow' } },
-      xAxis: showAxis ? {
-        type: 'category',
+      xAxis: {
+        show: showAxis, type: 'category',
         data: chartRows.map((item) => item.name),
         axisLabel: { ...axisLabel, formatter: (value: unknown) => truncateCategoryLabel(value, 14) },
         axisLine: gridLine,
-      } : undefined,
-      yAxis: showAxis ? valueAxis : undefined,
+      },
+      yAxis: valueAxis,
       series: [
         { type: 'bar', stack: 'bridge', silent: true, itemStyle: { color: 'transparent' }, emphasis: { itemStyle: { color: 'transparent' } }, data: baseline },
         {
@@ -342,7 +341,7 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
       ? Array.from(parents, ([parent, rows]) => ({
           name: parent,
           filterName: parent,
-          children: rows.map((item) => ({ name: item.name, filterName: item.filterName || parent, value: Math.max(0, item.value) })),
+          children: rows.map(item => ({ name: item.name, secondary: item.name, filterName: item.filterName || parent, value: Math.max(0, item.value) })),
         }))
       : chartRows.map((item) => ({ name: item.name, filterName: item.filterName || item.name, value: Math.max(0, item.value) }));
     return {
@@ -368,18 +367,18 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
       color: colors,
       grid: { top: 18, right: 16, bottom: 50, left: 54, containLabel: true },
       tooltip: { ...chartTooltip(labelFormatter), trigger: 'axis', axisPointer: { type: 'shadow' } },
-      xAxis: showAxis ? {
-        type: 'category',
+      xAxis: {
+        show: showAxis, type: 'category',
         data: chartRows.map((item) => item.name),
         axisLabel: { ...axisLabel, interval: 'auto', rotate: chartRows.length > 8 ? 28 : 0 },
         axisLine: gridLine,
-      } : undefined,
-      yAxis: showAxis ? {
-        type: 'value',
+      },
+      yAxis: {
+        show: showAxis, type: 'value',
         minInterval: 1,
         axisLabel,
         splitLine: gridLine,
-      } : undefined,
+      },
       series: [{
         name: legendName,
         type: 'bar',
@@ -431,14 +430,15 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
         ...chartTooltip(labelFormatter),
         trigger: 'axis',
       },
-      xAxis: showAxis ? {
+      xAxis: {
         ...valueAxis,
         ...axisName(xAxisTitle, 28),
+        minInterval: countInterval,
         axisLine: gridLine,
         axisTick: gridLine,
-      } : undefined,
-      yAxis: showAxis ? {
-        type: 'category',
+      },
+      yAxis: {
+        show: showAxis, type: 'category',
         inverse: true,
         name: yAxisTitle || undefined,
         nameTextStyle: axisNameStyle,
@@ -451,7 +451,7 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
         },
         axisLine: gridLine,
         axisTick: gridLine,
-      } : undefined,
+      },
       series: [{
         name: legendName,
         type: 'bar',
@@ -474,8 +474,8 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
       ...chartTooltip(labelFormatter),
       trigger: 'axis',
     },
-    xAxis: showAxis ? {
-      type: 'category',
+    xAxis: {
+      show: showAxis, type: 'category',
       ...axisName(xAxisTitle, 36),
       data: chartRows.map((item) => item.name),
       axisLabel: {
@@ -486,13 +486,14 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
       },
       axisLine: gridLine,
       axisTick: gridLine,
-    } : undefined,
-    yAxis: showAxis ? {
+    },
+    yAxis: {
       ...valueAxis,
-        ...axisName(yAxisTitle, 42),
-        axisLine: gridLine,
-        axisTick: gridLine,
-    } : undefined,
+      ...axisName(yAxisTitle, 42),
+      minInterval: countInterval,
+      axisLine: gridLine,
+      axisTick: gridLine,
+    },
     series: [{
       name: legendName,
       type: isLine ? 'line' : 'bar',
@@ -510,22 +511,40 @@ export function buildChartOption(widget: DashboardWidget, chartRows: ChartDatum[
   };
 }
 
-function getPrimaryCategoryAxis(option: EChartsOption): { axis: 'x' | 'y'; data: string[] } | null {
-  const readAxisData = (axis: unknown): string[] => {
-    const primaryAxis = Array.isArray(axis) ? axis[0] : axis;
-    if (!primaryAxis || typeof primaryAxis !== 'object') return [];
-    const data = (primaryAxis as { data?: unknown }).data;
-    return Array.isArray(data) ? data.map((item) => String(item ?? '')) : [];
-  };
-  const xData = readAxisData((option as { xAxis?: unknown }).xAxis);
-  if (xData.length) return { axis: 'x', data: xData };
-  const yData = readAxisData((option as { yAxis?: unknown }).yAxis);
-  if (yData.length) return { axis: 'y', data: yData };
-  return null;
+type ChartPoint = { name: string; secondary?: string; seriesIndex: number; dataIndex: number };
+
+function chartNavigation(option: EChartsOption) {
+  const series = option.series as { data?: (ChartPoint & { value: unknown })[] }[];
+  if (series?.[0]?.data?.[0]?.secondary != null) {
+    const points: ChartPoint[] = [];
+    series.forEach(({ data }, seriesIndex) => data?.forEach(({ name, secondary, value }, dataIndex) => {
+      if (value !== '-') points.push({ name, secondary, seriesIndex, dataIndex });
+    }));
+    return { points };
+  }
+  const data = (axis: unknown): string[] => (Array.isArray(axis) ? axis[0] : axis)?.data ?? [];
+  const x = data(option.xAxis);
+  return { axis: x.length ? 0 : 1, points: (x.length ? x : data(option.yAxis))
+    .map((name, dataIndex): ChartPoint => ({ name, seriesIndex: 0, dataIndex })) };
+}
+
+function smallChartOption(source: EChartsOption): EChartsOption {
+  if (!source.grid || Array.isArray(source.grid) || Array.isArray(source.xAxis) || Array.isArray(source.yAxis)) return source;
+  const series = Array.isArray(source.series) ? source.series : [source.series];
+  const legend = series.length > 1 ? source.legend : undefined;
+  const labels = { hideOverlap: true, rotate: 0, fontSize: 11 };
+  return {
+    ...source, legend,
+    grid: { ...source.grid, top: legend ? 29 : 10, bottom: 5, left: 8, right: source.visualMap ? 65 : 12 },
+    xAxis: source.xAxis && { ...source.xAxis, name: '', splitNumber: 3,
+      axisLabel: { ...source.xAxis.axisLabel, ...labels, interval: 'auto' } },
+    yAxis: source.yAxis && { ...source.yAxis, name: '', splitNumber: 2,
+      axisLabel: { ...source.yAxis.axisLabel, ...labels, interval: 'auto' } },
+  } as EChartsOption;
 }
 
 export function Chart({
-  option,
+  option: supplied,
   ariaLabel,
   interactive,
   onPointClick,
@@ -533,44 +552,42 @@ export function Chart({
   option: EChartsOption;
   ariaLabel: string;
   interactive?: boolean;
-  onPointClick?: (name: string) => void;
+  onPointClick?: (name: string, secondary?: string) => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<ReturnType<typeof echarts.init> | null>(null);
+  const [compact, setCompact] = useState(false);
+  const option = useMemo(() => compact ? smallChartOption(supplied) : supplied, [compact, supplied]);
   const lastPointClickRef = useRef<{ name: string; at: number } | null>(null);
-  const onPointClickRef = useRef(onPointClick);
-  onPointClickRef.current = onPointClick;
   const needsAdvancedRuntime = useMemo(() => optionNeedsAdvancedCharts(option), [option]);
   const [advancedRuntimeReady, setAdvancedRuntimeReady] = useState(false);
   const runtimeReady = !needsAdvancedRuntime || advancedRuntimeReady;
-  const categoryAxis = useMemo(() => getPrimaryCategoryAxis(option), [option]);
+  const { axis, points } = useMemo(() => chartNavigation(option), [option]);
   const [keyboardIndex, setKeyboardIndex] = useState(0);
-  const keyed = interactive && !!categoryAxis?.data.length;
+  const keyed = interactive && points.length > 0;
+  const describe = (p?: ChartPoint) => p?.secondary ? p.name + ' / ' + p.secondary : p?.name || '空值';
   const accessibleSummary = useMemo(() => {
-    const categories = categoryAxis?.data ?? [];
-    const samples = categories.slice(0, 5).map((value) => value || '空值').join('、');
-    return `${ariaLabel}，${categories.length} 点${samples ? `：${samples}` : ''}。${keyed ? '方向键浏览，回车应用筛选；鼠标双击数据点应用筛选。' : ''}`;
-  }, [ariaLabel, categoryAxis, keyed]);
-  const emitPointClick = useCallback((name: string) => {
-    if (!onPointClickRef.current || !name) return;
+    const samples = points.slice(0, 5).map(describe).join('、');
+    return `${ariaLabel}，${points.length} 点${samples ? `：${samples}` : ''}。${keyed ? '方向键浏览，回车或鼠标双击选择数据点。' : ''}`;
+  }, [ariaLabel, points, keyed]);
+  const emitPointClick = useCallback((name: string, secondary?: string) => {
+    if (!onPointClick || !name) return;
     const now = Date.now();
     const lastClick = lastPointClickRef.current;
-    if (lastClick && lastClick.name === name && now - lastClick.at < 120) return;
+    if (!secondary && lastClick?.name === name && now - lastClick.at < 120) return;
     lastPointClickRef.current = { name, at: now };
-    onPointClickRef.current(name);
-  }, []);
+    chartRef.current?.dispatchAction({ type: 'hideTip' });
+    onPointClick(name, secondary);
+  }, [onPointClick]);
   const emitCategoryAtChartPixel = useCallback((point: [number, number]) => {
     const chart = chartRef.current;
-    if (!chart || !categoryAxis) return;
+    if (!chart || axis == null) return;
     try {
       const converted = chart.convertFromPixel({ gridIndex: 0 }, point);
-      const categoryIndex = Array.isArray(converted)
-        ? Math.round(Number(converted[categoryAxis.axis === 'x' ? 0 : 1]))
-        : Number.NaN;
-      emitPointClick(categoryAxis.data[categoryIndex] ?? '');
+      if (Array.isArray(converted)) emitPointClick(points[Math.round(converted[axis])]?.name);
     } catch {
     }
-  }, [categoryAxis, emitPointClick]);
+  }, [axis, points, emitPointClick]);
   function handleChartDoubleClick(event: ReactMouseEvent<HTMLDivElement>) {
     const chart = chartRef.current;
     const physicalRect = event.currentTarget.getBoundingClientRect();
@@ -582,16 +599,16 @@ export function Chart({
   }
   function showKeyboardCategory(index: number) {
     const chart = chartRef.current;
-    const categories = categoryAxis?.data ?? [];
-    if (!chart || !categories.length) return;
-    const nextIndex = Math.max(0, Math.min(categories.length - 1, index));
-    chart.dispatchAction({ type: 'downplay', seriesIndex: 0 });
-    chart.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: nextIndex });
-    chart.dispatchAction({ type: 'showTip', seriesIndex: 0, dataIndex: nextIndex });
+    if (!chart || !points.length) return;
+    const nextIndex = Math.max(0, Math.min(points.length - 1, index));
+    const { seriesIndex, dataIndex } = points[nextIndex];
+    chart.dispatchAction({ type: 'downplay' });
+    chart.dispatchAction({ type: 'highlight', seriesIndex, dataIndex });
+    chart.dispatchAction({ type: 'showTip', seriesIndex, dataIndex });
     setKeyboardIndex(nextIndex);
   }
   function handleChartKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    if (!interactive || !onPointClickRef.current || !categoryAxis?.data.length) return;
+    if (!keyed || !onPointClick) return;
     if (['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(event.key)) {
       event.preventDefault();
       const direction = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
@@ -600,7 +617,8 @@ export function Chart({
     }
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      emitPointClick(categoryAxis.data[keyboardIndex] ?? '');
+      const point = points[keyboardIndex];
+      if (point) emitPointClick(point.name, point.secondary);
     }
   }
   useEffect(() => {
@@ -615,8 +633,10 @@ export function Chart({
     if (!runtimeReady || !ref.current) return;
     const chart = echarts.init(ref.current, undefined, { renderer: 'canvas' });
     chartRef.current = chart;
+    setCompact(chart.getHeight() < 178);
     let resizeFrame = 0;
     const resize = () => {
+      setCompact((ref.current?.clientHeight ?? 0) < 178);
       window.cancelAnimationFrame(resizeFrame);
       resizeFrame = window.requestAnimationFrame(() => chart.resize());
     };
@@ -639,38 +659,31 @@ export function Chart({
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !onPointClick) return;
-    const chartDoubleClickHandler = (params: { name?: unknown; data?: unknown }) => {
-      const data = params.data && typeof params.data === 'object' ? params.data as { filterName?: unknown } : undefined;
-      const rawName = data?.filterName ?? params.name;
-      const name = rawName === null || rawName === undefined ? '' : String(rawName);
-      emitPointClick(name);
+    const chartDoubleClickHandler = ({ name, data }: { name?: string; data?: unknown }) => {
+      const point = data as { filterName?: string; secondary?: string } | null;
+      emitPointClick(point?.filterName ?? name ?? '', point?.secondary);
     };
-    const zrDoubleClickHandler = categoryAxis
-      ? (event: { offsetX?: unknown; offsetY?: unknown }) => {
-          const offsetX = Number(event.offsetX);
-          const offsetY = Number(event.offsetY);
-          if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY)) return;
-          emitCategoryAtChartPixel([offsetX, offsetY]);
-        }
-      : undefined;
+    const zrDoubleClickHandler = ({ offsetX, offsetY }: { offsetX: number; offsetY: number }) =>
+      emitCategoryAtChartPixel([offsetX, offsetY]);
     const zrender = chart.getZr();
     chart.on('dblclick', chartDoubleClickHandler);
-    if (zrDoubleClickHandler) zrender.on('dblclick', zrDoubleClickHandler);
+    if (axis != null) zrender.on('dblclick', zrDoubleClickHandler);
     return () => {
       chart.off('dblclick', chartDoubleClickHandler);
-      if (zrDoubleClickHandler) zrender.off('dblclick', zrDoubleClickHandler);
+      if (axis != null) zrender.off('dblclick', zrDoubleClickHandler);
     };
-  }, [categoryAxis, emitCategoryAtChartPixel, emitPointClick, onPointClick]);
+  }, [runtimeReady, axis, emitCategoryAtChartPixel, emitPointClick, onPointClick]);
   return (
     <div
       ref={ref}
       className={interactive ? 'chart-canvas interactive' : 'chart-canvas'}
       role={keyed ? 'group' : 'img'}
-      aria-label={`${accessibleSummary}${keyed ? ` 当前数据点：${categoryAxis.data[keyboardIndex] || '空值'}。` : ''}`}
+      aria-label={`${accessibleSummary}${keyed ? ` 当前数据点：${describe(points[keyboardIndex])}。` : ''}`}
       tabIndex={keyed ? 0 : undefined}
-      onDoubleClick={interactive ? handleChartDoubleClick : undefined}
+      onDoubleClick={interactive && axis != null ? handleChartDoubleClick : undefined}
       onKeyDown={keyed ? handleChartKeyDown : undefined}
       onFocus={() => { if (keyed) showKeyboardCategory(keyboardIndex); }}
+      onBlur={() => chartRef.current?.dispatchAction({ type: 'hideTip' })}
     />
   );
 }

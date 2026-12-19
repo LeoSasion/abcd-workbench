@@ -1,6 +1,9 @@
 param(
     [string]$Python = $env:BI_PYTHON,
-    [string]$Url = $env:UI_AUDIT_URL,
+    [string]$Url,
+    [switch]$Publish,
+    [string]$Receipt,
+    [switch]$AllowRestoreDrill,
     [switch]$SkipRestart,
     [switch]$SkipRestoreDrill,
     [switch]$SkipGitCleanCheck,
@@ -16,7 +19,14 @@ if ($PSVersionTable.PSVersion.Major -lt 6) {
 
 $Python = & (Get-CheckScriptInvocationPath (Join-Path $PSScriptRoot "lib\resolve_check_python.ps1")) -Python $Python
 
+if (-not $Publish -or -not $Receipt) {
+    throw "This command publishes a release. Use run_preflight_checks.ps1 for local tests. A release requires -Publish -Receipt."
+}
+if (-not $SkipRestoreDrill -and -not $AllowRestoreDrill) { throw "Request separate restore drill approval or pass -SkipRestoreDrill" }
+if ($Url -and $Url -notin @("http://localhost:8765/", "http://127.0.0.1:8765/")) { throw "Only the local release target is supported" }
 $targetUrl = if ($Url) { $Url } else { "http://localhost:8765/" }
+& $Python -I -X utf8 -B scripts/isolated_regression.py --verify-receipt $Receipt --require-ui
+if ($LASTEXITCODE -ne 0) { throw "Stale or invalid receipt" }
 
 if ($SkipRestart -and -not $SkipRestoreDrill) {
     throw "The full workspace restore drill requires a bounded stop/restart window. Pass -SkipRestoreDrill together with -SkipRestart."
@@ -76,22 +86,18 @@ Add-Step "PowerShell script syntax" ("powershell -ExecutionPolicy Bypass -Comman
     Invoke-External "PowerShell script syntax" { powershell -ExecutionPolicy Bypass -Command $syntaxCommand }
 }
 
-Add-Step "Frontend build" "npm --prefix frontend run build" {
-    Invoke-External "Frontend build" { npm --prefix frontend run build }
+Add-Step "Frontend build" "scripts/build_frontend.ps1" {
+    & (Get-CheckScriptInvocationPath (Join-Path $PSScriptRoot "build_frontend.ps1"))
 }
 
 $deployCommand = Get-WindowsPowerShellCheckCommand (Join-Path $PSScriptRoot "deploy_frontend.ps1") -SkipBuild
 Add-Step "Deploy frontend build" ("powershell -ExecutionPolicy Bypass -Command '{0}'" -f $deployCommand.Replace("'", "''")) {
+    Invoke-External "Verify tested build" { & $Python -I -B scripts/isolated_regression.py --verify-receipt $Receipt --check-build }
     Invoke-External "Deploy frontend build" { powershell -ExecutionPolicy Bypass -Command $deployCommand }
 }
 
-Add-Step "Config validation" "$Python bi_cli.py --json validate-config" {
-    Invoke-External "Config validation" { & $Python bi_cli.py --json validate-config | Out-Host }
-}
-
-Add-Step "Status summary" "$Python bi_cli.py --json status" {
-    Invoke-External "Status summary" { & $Python bi_cli.py --json status | Out-Host }
-}
+# CLI status, validate-config, keyboard and theme checks are covered by the
+# verified isolated run. Do not rerun business queries on the live instance.
 
 $restartScript = Get-WindowsPowerShellCheckCommand (Join-Path $PSScriptRoot "restart_dashboard_server.ps1")
 $verifyBackupScript = Get-WindowsPowerShellCheckCommand (Join-Path $PSScriptRoot "verify_local_backup.ps1")
@@ -172,36 +178,12 @@ if (-not $SkipRestart) {
         }
     }
 
-    Add-Step "Keyboard accessibility" "node scripts\accessibility-keyboard-check.mjs" {
-        $oldUrl = $env:UI_AUDIT_URL
-        try {
-            $env:UI_AUDIT_URL = $targetUrl
-            Invoke-External "Keyboard accessibility" { node scripts\accessibility-keyboard-check.mjs }
-        } finally {
-            if ($null -eq $oldUrl) { Remove-Item Env:\UI_AUDIT_URL -ErrorAction SilentlyContinue } else { $env:UI_AUDIT_URL = $oldUrl }
-        }
-    }
-
     Add-Step "Large-data smoke benchmark" "$Python scripts\benchmark_large_data.py --sizes 100000" {
         Invoke-External "Large-data smoke benchmark" { & $Python scripts\benchmark_large_data.py --sizes 100000 }
     }
 }
 
-if (-not $SkipVisual) {
-    Add-Step "Runtime initial theme" "node scripts\regression_runtime_initial_theme.mjs" {
-        $oldUrl = $env:UI_AUDIT_URL
-        try {
-            $env:UI_AUDIT_URL = $targetUrl
-            Invoke-External "Runtime initial theme" { node scripts\regression_runtime_initial_theme.mjs }
-        } finally {
-            if ($null -eq $oldUrl) {
-                Remove-Item Env:\UI_AUDIT_URL -ErrorAction SilentlyContinue
-            } else {
-                $env:UI_AUDIT_URL = $oldUrl
-            }
-        }
-    }
-}
+if ($SkipVisual) { Write-Host "No live UI checks. A dual-interface regression receipt is still required." }
 
 Write-Host "Release check target URL: $targetUrl"
 for ($index = 0; $index -lt $steps.Count; $index += 1) {

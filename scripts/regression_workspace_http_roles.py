@@ -426,6 +426,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
             content_type: str,
             content_length: int,
             scope_headers: dict[str, str],
+            body: bytes = b"",
         ) -> tuple[int, dict]:
             connection = socket.create_connection(("127.0.0.1", server.server_port), timeout=5)
             try:
@@ -439,7 +440,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
                     "",
                     "",
                 ]
-                connection.sendall("\r\n".join(request_lines).encode("ascii"))
+                connection.sendall("\r\n".join(request_lines).encode("ascii") + body)
                 chunks: list[bytes] = []
                 while chunk := connection.recv(64 * 1024):
                     chunks.append(chunk)
@@ -451,6 +452,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
                     for line in head.decode("iso-8859-1").split("\r\n")[1:]
                     for name, value in [line.split(":", 1)]
                 }
+                assert response_headers.get("connection") == "close", response_headers
                 assert len(body) == int(response_headers["content-length"]), raw_response
                 return 400, json.loads(body.decode("utf-8"))
             finally:
@@ -826,6 +828,11 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
             ),
         ]
         post_scope_required_rejections.extend([
+            # More than the handler's read-ahead buffer. An immediate socket
+            # close can otherwise reset the client before it sees the 400.
+            unread_body_scope_rejection(
+                "application/json", 16384, {}, b"{}".ljust(16384),
+            ),
             unread_body_scope_rejection(
                 "application/json",
                 dashboard_server.MAX_JSON_BODY_BYTES + 1,
@@ -2863,6 +2870,13 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
                 ("protected-talent-connector",),
             ).fetchone()[0] == ""
 
+        viewer_scope = dict(user_workspace_key=user_key, workspace_key=workspace_key, token=viewer_token)
+        status, _ = request_json(base_url, "POST", "/api/field-profiles/history", {}, **viewer_scope)
+        assert status == 400, "查看者可以到达历史记录入口，但必须明确指定读取对象"
+        for endpoint in ("/api/field-checks", "/api/field-profiles/analyze"):
+            status, _ = request_json(base_url, "POST", endpoint, {}, **viewer_scope)
+            assert status == 403, "查看者无权提交全表检查或刷新缓存"
+
         status, _ = request_json(
             base_url,
             "POST",
@@ -2904,6 +2918,56 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
         )
         assert status == 200 and editor_login["role"] == "editor"
         editor_token = editor_login["token"]
+
+        # A valid digest identifies the plan, not the person who confirmed it.
+        # Another member must not be able to enqueue work audited as the owner.
+        import_scope = dict(user_workspace_key=user_key, workspace_key=workspace_key)
+        upload_request = Request(
+            f"{base_url}/api/import-uploads", data=b"sku,amount\nA,12\n",
+            headers={"Content-Type": "application/octet-stream", "X-BI-Filename": "member-preview.csv",
+                     "X-BI-Request-Key": "member-preview-upload", "X-BI-User-Workspace-Key": user_key,
+                     "X-BI-Workspace-Key": workspace_key, "X-BI-User-Workspace-Token": owner_token},
+        )
+        with urlopen(upload_request, timeout=10) as upload_response:
+            upload = json.load(upload_response)["upload"]
+        status, created = request_json(
+            base_url, "POST", "/api/import-jobs",
+            {"uploadToken": upload["uploadToken"], "execution": "preview", "action": "create"},
+            request_key="member-preview-job", token=owner_token, **import_scope,
+        )
+        assert status == 202, created
+        job_path = f"/api/import-jobs/{created['job']['jobKey']}"
+        deadline = time.monotonic() + 15
+        while True:
+            status, preview = request_json(base_url, "GET", job_path, token=owner_token, **import_scope)
+            assert status == 200 and time.monotonic() < deadline, preview
+            if preview["job"]["status"] == "preview-ready":
+                break
+            assert preview["job"]["status"] in dashboard_server.IMPORT_ACTIVE_STATUSES, preview
+            time.sleep(0.05)
+        status, denied = request_json(
+            base_url, "POST", f"{job_path}/commit", {"planDigest": preview["job"]["planDigest"]},
+            token=editor_token, **import_scope,
+        )
+        assert status == 404 and denied["code"] == "IMPORT_RUNTIME_NOT_FOUND", status
+        assert denied["committed"] is False
+        status, unchanged = request_json(base_url, "GET", job_path, token=owner_token, **import_scope)
+        assert status == 200 and unchanged["job"]["status"] == "preview-ready", unchanged
+        status, canceled = request_json(base_url, "POST", f"{job_path}/cancel", token=owner_token, **import_scope)
+        assert status == 200 and canceled["job"]["status"] == "canceled", canceled
+
+        for member_token in (viewer_token, editor_token):
+            scope = dict(user_workspace_key=user_key, workspace_key=workspace_key, token=member_token)
+            status, history = request_json(base_url, "GET", "/api/dashboard-versions?dashboardKey=default", **scope)
+            assert status == 200 and history["canRestore"] is False, history
+            status, impact = request_json(
+                base_url, "GET", "/api/dashboard-versions?dashboardKey=default&previewVersionId=1", **scope,
+            )
+            assert status == 403 and "currentSignature" not in impact, impact
+            status, denied = request_json(
+                base_url, "POST", "/api/dashboard-versions/restore", {"dashboardKey": "default", "versionId": 1}, **scope,
+            )
+            assert status == 403, denied
 
         role_matrix_registry_before = json.dumps(
             load_workspace_registry(project_root, main_db),
@@ -3335,6 +3399,47 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
             token=editor_token,
         )
         assert status == 201 and editor_create["workspace"]["userWorkspaceKey"] == user_key
+
+        # Batch transition refusals are definitive. A client must not keep
+        # retrying an occupied slot as if the reservation reply had been lost.
+        batch_scope = dict(user_workspace_key=user_key, workspace_key=editor_create["workspace"]["key"])
+        batch_key = "member-first-batch-01"
+        batch_path = f"/api/import-batches/{batch_key}"
+        status, reserved = request_json(
+            base_url, "POST", "/api/import-batches", {"batchKey": batch_key},
+            request_key="reserve-member", token=editor_token, **batch_scope,
+        )
+        assert status == 200 and reserved["batch"]["status"] == "reserved", reserved
+        # Reopening a page must let the original member recover a reservation
+        # even if the previous tab vanished before the first job was created.
+        for hidden_scope in ({**batch_scope, "token": owner_token}, {**import_scope, "token": editor_token}):
+            status, hidden = request_json(base_url, "GET", "/api/import-batches", **hidden_scope)
+            assert status == 200 and hidden["batch"] is None, hidden
+        status, recovery = request_json(base_url, "GET", "/api/import-batches", token=editor_token, **batch_scope)
+        assert status == 200 and recovery["batch"]["batchKey"] == batch_key, recovery
+        pending = recovery["batch"]
+        assert pending["succeededFiles"] == pending["activeJobs"] == 0
+        assert set(pending) == {"batchKey", "createdAt", "succeededFiles", "activeJobs", "revision"}
+        for path, payload, token, expected in (
+            ("/api/import-batches", {"batchKey": "member-first-batch-02"}, owner_token, 409),
+            (f"{batch_path}/complete", {}, editor_token, 409),
+            (f"{batch_path}/cancel", {}, owner_token, 409),
+            (f"{batch_path}/cancel", {"expectedRevision": "old"}, editor_token, 409),
+            (f"{batch_path}/cancel", {"expectedRevision": None}, editor_token, 400),
+            ("/api/import-batches/member-first-batch-02/cancel", {}, editor_token, 404),
+        ):
+            status, rejected = request_json(
+                base_url, "POST", path, payload, token=token, request_key="reject-member", **batch_scope,
+            )
+            assert status == expected and rejected.get("committed") is False, (path, status, rejected)
+        for _ in range(2):
+            status, released = request_json(
+                base_url, "POST", f"{batch_path}/cancel", {"expectedRevision": pending["revision"]},
+                token=editor_token, **batch_scope,
+            )
+            assert status == 200 and released["batch"]["status"] == "canceled", released
+        status, cleared = request_json(base_url, "GET", "/api/import-batches", token=editor_token, **batch_scope)
+        assert status == 200 and cleared["batch"] is None, cleared
 
         with closing(open_business_database(protected_db, user_key, workspace_key)) as connection:
             connection.execute(
@@ -3775,6 +3880,11 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
                                               **dashboard_scope, request_key="http-roles-dashboard-keeper")
             assert status == 200, keeper
             for action, payload, response_key, action_label in dashboard_refresh_cases:
+                if action == "delete":
+                    status, versions = request_json(base_url, "GET", f"/api/dashboard-versions?dashboardKey={dashboard_key}", **dashboard_scope)
+                    assert status == 200 and [version["version"] for version in versions["versions"]] == [
+                        saved_version + 1, saved_version, saved_version - 1,
+                    ], versions
                 if action == "update":
                     status, saved_modules = request_json(base_url, "POST", "/api/dashboard-modules", {
                         "dashboardKey": dashboard_key, "dashboardName": "仪表盘刷新回归",
@@ -3808,7 +3918,13 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
                         f"{action_label}已提交，但运行时载荷文件刷新失败：injected post-commit payload failure",
                     ], result
             status, versions = request_json(base_url, "GET", f"/api/dashboard-versions?dashboardKey={dashboard_key}", **dashboard_scope)
-            assert status == 200 and [version["version"] for version in versions["versions"]] == [saved_version, saved_version - 1], versions
+            assert status == 200 and versions["count"] == 0 and versions["versions"] == [], versions
+            with closing(open_business_database(protected_db, user_key, workspace_key)) as connection:
+                history = connection.execute(
+                    'SELECT "版本号" FROM "仪表盘版本" WHERE "仪表盘键" = ? ORDER BY "版本号" DESC',
+                    (dashboard_key,),
+                ).fetchall()
+                assert [row[0] for row in history] == [saved_version + 1, saved_version, saved_version - 1], history
             assert [call.args for call in cache_refresh.call_args_list] == [("snapshot_replace_target",)] * 9
 
         dashboard_server.invalidate_table_query_cache = fail_post_commit_cache_refresh

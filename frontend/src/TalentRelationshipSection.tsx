@@ -8,19 +8,7 @@ import type { DashboardDataPayload, DataRelationshipConfig } from './types';
 import { getPayloadRequestScopeKey } from './workspaceClient';
 import './talent-management.css';
 
-export type TalentRelationshipSaveHandler = (relationship: {
-  relationKey?: string;
-  name: string;
-  leftTableKey: string;
-  rightTableKey: string;
-  fieldMappings: Array<{ leftField: string; rightField: string }>;
-  relationFilters: DataRelationshipConfig['relationFilters'];
-  preAggregation?: DataRelationshipConfig['preAggregation'];
-  validation?: DataRelationshipConfig['validation'];
-  talentSync?: DataRelationshipConfig['talentSync'];
-  joinType: DataRelationshipConfig['joinType'];
-  enabled: boolean;
-}) => Promise<boolean> | boolean;
+export type TalentRelationshipSaveHandler = (relationship: import('./types').RelationshipSaveDraft) => Promise<boolean> | boolean;
 
 function fieldScore(field: string): number {
   const normalized = field.trim().toLocaleLowerCase('zh-CN');
@@ -152,6 +140,7 @@ export function TalentRelationshipSection({
       const mappingChanged = Boolean(current && JSON.stringify(current.fieldMappings) !== JSON.stringify(nextMappings));
       const saved = await onSaveRelationship(current ? {
         relationKey: current.relationKey,
+        expectedRelationshipRevision: current.relationshipRevision,
         name: current.name,
         leftTableKey: current.leftTableKey,
         rightTableKey: current.rightTableKey,

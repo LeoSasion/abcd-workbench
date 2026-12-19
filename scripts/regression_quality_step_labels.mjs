@@ -41,10 +41,12 @@ function checkQualityRuntimePipeline(filePath) {
   const text = fs.readFileSync(filePath, 'utf8');
   const orderedMarkers = [
     { key: 'run_regression_checks.ps1', label: 'full regression checks' },
-    { key: '"deploy_frontend.ps1")) -SkipBuild', label: 'frontend deploy after regression build' },
-    { key: 'restart_dashboard_server.ps1', label: 'dashboard service restart after deploy' },
-    { key: 'regression_frontend_deploy_freshness.mjs', label: 'deployed freshness before runtime checks' },
-    { key: 'regression_system_status_contract.py', label: 'system status contract' },
+    { key: 'build_frontend.ps1', label: 'fresh deployment build after isolated regression' },
+    { key: 'regression_frontend_bundle_budget.mjs', label: 'deployment bundle budget' },
+    { key: 'deploy_frontend.ps1")) -SkipBuild', label: 'frontend deploy after local build' },
+    { key: 'regression_frontend_deploy_freshness.mjs', label: 'deployed freshness before restarting' },
+    { key: 'restart_dashboard_server.ps1")) -PythonPath $Python', label: 'restart with the validated Python interpreter' },
+    { key: 'regression_system_status_contract.py --live-base-url $targetUrl', label: 'system status for the selected instance' },
     { key: 'regression_runtime_initial_theme.mjs', label: 'runtime initial theme check' },
     { key: 'regression_runtime_theme_preference_roundtrip.mjs', label: 'runtime theme preference roundtrip' },
     { key: 'visual-check.mjs', label: 'visual audit after runtime checks' },
@@ -109,6 +111,14 @@ function checkPreflightParameterForwarding(filePath) {
     !/\$stepArgs\s*=\s*@\(\)/.test(text) && !/@stepArgs\b/.test(text),
     'run_preflight_checks.ps1 must use hashtable splatting, not a positional argument array.',
   );
+  assert(!/deploy_frontend|restart_dashboard_server|:8765|bi_cli\.py|\bPublish\b/.test(text),
+    'Preflight may never publish, restart, or probe a live workspace.');
+  assert(text.includes('run_isolated_regression.ps1') && text.includes('$stepParameters.SkipDeployRestart = $true'),
+    'All runtime scopes belong in an isolated tree.');
+  const quality = fs.readFileSync(path.join(projectRoot, 'scripts', 'run_quality_checks.ps1'), 'utf8');
+  assert(quality.includes('if ($Publish) {') && quality.includes('--verify-receipt $Receipt --check-build')
+    && quality.includes('if (-not $Synthetic) { $SkipVisual = $true }'),
+    'Quality must require a verified build for publishing and synthetic-only runtime checks.');
   assert(text.includes('$stepParameters = @{}'), 'run_preflight_checks.ps1 should build named parameter hashtables.');
   assert(
     text.includes('\\.agents/skills/.*'),
@@ -129,8 +139,28 @@ function checkPreflightAutoScope(filePath) {
   const cases = [
     { name: 'backend-risk-only', paths: ['bi_cli.py'], expected: 'risky' },
     { name: 'visual-only', paths: ['frontend/src/styles-dashboard-editor.css'], expected: 'visual' },
+    { name: 'dual-ui-script', paths: ['scripts/check_dual_ui.py'], expected: 'visual' },
+    { name: 'keyboard', paths: ['scripts/accessibility-keyboard-check.mjs'], expected: 'visual' },
+    { name: 'move-from-query', paths: ['table_query_tools.py', 'docs/notes.md'], expected: 'risky' },
     { name: 'frontend-only', paths: ['frontend/src/Foo.tsx'], expected: 'frontend' },
-    { name: 'code-only', paths: ['calculated_fields.py'], expected: 'code' },
+    { name: 'code-only', paths: ['query_observability.py'], expected: 'code' },
+    ...['bi_metadata.py', 'scripts/initialize_workspace.py', 'calculated_fields.py'].flatMap(file => [
+      { name: file, paths: [file], expected: 'risky' },
+      { name: file + '-frontend', paths: [file, 'frontend/src/TablePanel.tsx'], expected: 'full' },
+    ]),
+    { name: 'trades', paths: ['trade_history.py'], expected: 'risky' },
+    ...[
+      'field_equivalence_worker.py', 'field_equivalence_store.py', 'relationship_effect.py',
+      'relationship_tools.py', 'semantic_query_planner.py', 'import_dashboard_data.py',
+      'import_job_runtime.py', 'source_lifecycle.py', 'dashboard_templates.py', 'product_hardening.py',
+      'operation_worker.py', 'operation_runtime.py', 'storage_migration.py', 'runtime_dependencies.py',
+      'field_profile_analysis.py', 'field_checks.py', 'semantic_vocabulary.py', 'equivalence_templates.py',
+      'table_query_tools.py', 'query_admission.py', 'query_cache.py', 'view_edits.py', 'formula_engine.py',
+      'tabular_file_utils.py', 'multipart_stream.py', 'connector_sync.py',
+      'scripts/build_frontend.ps1', 'scripts/lib/fixture_url.mjs', 'scripts/restart_dashboard_server.ps1',
+    ].map(file => ({ name: file, paths: [file], expected: 'risky' })),
+    { name: 'new-plan', paths: ['analysis_planner.py', 'frontend/src/App.tsx'], expected: 'full' },
+    { name: 'checks', paths: ['scripts/run_preflight_checks.ps1'], expected: 'risky' },
     { name: 'no-changes', paths: [], expected: 'docs' },
     { name: 'documentation-only', paths: ['docs/quality/checks.md'], expected: 'docs' },
     { name: 'root-instructions', paths: ['AGENTS.md'], expected: 'docs' },
@@ -191,16 +221,16 @@ ConvertTo-Json -InputObject @($results) -Compress
 function checkPreflightConfigScope(filePath) {
   const executable = process.platform === 'win32' ? 'powershell' : 'pwsh';
   const cases = [
-    ['readonly', 'bi_cli.py --json validate-config'],
-    ['code', '-m scripts.lib.regression_fixtures validate-config'],
-    ['frontend', '-m scripts.lib.regression_fixtures validate-config'],
+    ['readonly', '-Scope readonly'],
+    ['code', '-Scope code'],
+    ['frontend', '-Scope frontend'],
   ];
   for (const [scope, expected] of cases) {
     const result = spawnSync(executable, [
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', filePath, '-Scope', scope, '-PlanOnly',
     ], { cwd: projectRoot, encoding: 'utf8' });
     assert(result.status === 0, `Preflight ${scope} plan failed: ${result.stderr || result.stdout}`);
-    const commands = result.stdout.split(/\r?\n/).filter((line) => line.includes('validate-config'));
+    const commands = result.stdout.split(/\r?\n/).filter((line) => line.includes('run_isolated_regression.ps1 -Scope'));
     assert(commands.length === 1 && commands[0].includes(expected), `Unexpected ${scope} config validation: ${commands}`);
   }
   return { label: 'run_preflight_checks.ps1 config validation scope', cases: cases.length };
@@ -274,16 +304,15 @@ function checkPreflightGitPaths(filePath) {
     const owner = 'product_hardening.py';
     const frontend = 'frontend/src/Foo.tsx';
     const visual = 'frontend/src/styles.css';
-    const nonOwners = ['storage_engine_notes.py', 'web_agent/workspace_recovery.py'];
+    const nonOwners = ['storage_engine_notes.py', 'tools/workspace_recovery.py'];
     const synthetic = 'Full fixed regression suite';
-    const deploy = 'Deploy built frontend';
-    const validate = 'Synthetic config validation';
+    const full = 'Full handoff quality checks';
     for (const nonOwner of nonOwners) write(nonOwner, '# Synthetic non-owner change only\n');
-    checkPlan('code', [documentationPath, ...nonOwners], { steps: ['Python syntax', validate] });
+    checkPlan('code', [documentationPath, ...nonOwners], { steps: ['Isolated code checks'] });
     for (const nonOwner of nonOwners) fs.unlinkSync(path.join(fixture, nonOwner));
 
     const lifecycleOwners = [
-      'workspace_registry.py', 'workspace_control_store.py', 'workspace_snapshot.py',
+      'web_agent/workspace_recovery.py', 'workspace_registry.py', 'workspace_control_store.py', 'workspace_snapshot.py',
       'workspace_snapshot_artifacts.py', 'workspace_snapshot_lifecycle.py', 'workspace_recovery.py',
       'source_lifecycle.py', 'import_dashboard_data.py',
     ];
@@ -297,9 +326,9 @@ function checkPreflightGitPaths(filePath) {
     checkPlan('risky', [documentationPath, owner], { steps: [synthetic] });
 
     write(frontend, '// Synthetic frontend source change only\n');
-    checkPlan('frontend', [documentationPath, owner, frontend], { steps: [synthetic, deploy, validate] });
+    checkPlan('full', [documentationPath, owner, frontend], { steps: [full] });
     checkPlan('frontend', [documentationPath, owner, frontend], {
-      requested: 'frontend', steps: ['Frontend build', deploy, validate],
+      requested: 'frontend', steps: ['Isolated frontend checks'],
     });
     const originalServer = fs.readFileSync(path.join(fixture, 'dashboard_server.py'));
     write('dashboard_server.py', '# Synthetic pre-existing high-risk change\n');
@@ -308,10 +337,9 @@ function checkPreflightGitPaths(filePath) {
     fs.unlinkSync(path.join(fixture, frontend));
 
     write(visual, '/* Synthetic visual source change only */\n');
-    const visualSteps = [deploy, 'Restart dashboard service', 'Runtime initial theme', 'Visual UI audit', 'Theme palette visual audit'];
-    checkPlan('visual', [documentationPath, owner, visual], { steps: [synthetic, ...visualSteps] });
+    checkPlan('full', [documentationPath, owner, visual], { steps: [full] });
     checkPlan('visual', [documentationPath, owner, visual], {
-      requested: 'visual', steps: ['Frontend build', ...visualSteps],
+      requested: 'visual', steps: ['Isolated visual checks'],
     });
     fs.unlinkSync(path.join(fixture, visual));
     fs.unlinkSync(path.join(fixture, owner));
@@ -321,7 +349,7 @@ function checkPreflightGitPaths(filePath) {
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });
   }
-  return { label: 'run_preflight_checks.ps1 git path integration', cases: 19 };
+  return { label: 'run_preflight_checks.ps1 git path integration', cases: 20 };
 }
 
 function checkRuntimeRegressionSelection(filePath) {
@@ -386,6 +414,7 @@ exit 0
       encoding: 'utf8',
       env: {
         ...process.env,
+        ABCD_ISOLATED_REGRESSION_ROOT: fixture,
         KEEP_REGRESSION_DB: '',
         ABCD_TEST_RUNTIME_FAILURE: failure,
         ABCD_TEST_RUNTIME_CLEANUP_FAILURE: cleanupFailure,
@@ -604,6 +633,13 @@ exit $LASTEXITCODE
             'Synthetic deployment target must be a physical child of the fixture.');
           fs.writeFileSync(path.join(root, marker), root === intended ? 'prior frontend' : 'prior sibling');
           fs.writeFileSync(path.join(dist, 'index.html'), root === intended ? built : 'different sibling build');
+          for (const dir of [dist, target]) {
+            fs.mkdirSync(path.join(dir, 'assets'), { recursive: true });
+            fs.writeFileSync(path.join(dir, 'favicon.svg'), '<svg/>');
+          }
+          for (const check of ['interfaces', 'bundle_budget']) {
+            fs.writeFileSync(path.join(root, 'scripts', 'regression_frontend_' + check + '.mjs'), 'process.exit(0);');
+          }
           fs.writeFileSync(path.join(dist, asset), 'export const fixture = true;');
           fs.copyFileSync(path.join(projectRoot, 'scripts', scriptName), path.join(root, 'scripts', scriptName));
         }
@@ -700,7 +736,7 @@ if ($PSVersionTable.PSVersion.Major -lt 6) { $entry = [WildcardPattern]::Escape(
 if ($env:ABCD_TEST_RELEASE_MODE -eq 'backup') {
     & $entry -Python $env:ABCD_TEST_RELEASE_PYTHON
 } else {
-    & $entry -Python $env:ABCD_TEST_RELEASE_PYTHON -SkipGitCleanCheck -SkipVisual -SkipRestoreDrill:($env:ABCD_TEST_RELEASE_MODE -eq 'skip-drill')
+    & $entry -Python $env:ABCD_TEST_RELEASE_PYTHON -Publish -Receipt fixture.json -AllowRestoreDrill -SkipGitCleanCheck -SkipVisual -SkipRestoreDrill:($env:ABCD_TEST_RELEASE_MODE -eq 'skip-drill')
 }
 `);
     for (const engine of [windowsPowerShell, 'pwsh']) {
@@ -714,7 +750,7 @@ if ($env:ABCD_TEST_RELEASE_MODE -eq 'backup') {
         const scripts = path.join(root, 'scripts');
         fs.mkdirSync(path.join(scripts, 'lib'), { recursive: true });
         for (const file of [...validationHelpers, portListenersPath, 'release_check.ps1', 'create_local_backup.ps1']) copyScript(root, file);
-        for (const file of ['regression_powershell_script_syntax.ps1', 'deploy_frontend.ps1']) {
+        for (const file of ['regression_powershell_script_syntax.ps1', 'deploy_frontend.ps1', 'build_frontend.ps1']) {
           fs.writeFileSync(path.join(scripts, file), 'exit 0');
         }
         fs.writeFileSync(path.join(scripts, 'restart_dashboard_server.ps1'), `param([switch]$StopOnly, [string]$PythonPath)
@@ -883,7 +919,7 @@ function global:netstat {
 }
 function global:Stop-Process {
     param($InputObject,[switch]$Force,$ErrorAction)
-    if ($env:ABCD_TEST_RESTART_MODE -eq 'stale' -and $InputObject.Count -eq 1 -and $InputObject[0].Id -eq 424242) { return }
+    if ($env:ABCD_TEST_RESTART_MODE -eq 'stale' -and @($InputObject).Count -eq 1 -and @($InputObject)[0].Id -eq 424242) { return }
     throw 'Refusing to stop any process'
 }
 function global:Get-Process {
@@ -902,7 +938,7 @@ function global:Get-CimInstance {
         if ($Filter -eq 'ProcessId = 424243') { $entry = $env:ABCD_TEST_RESTART_SIBLING }
         if ($env:ABCD_TEST_RESTART_MODE -eq 'old-relative') { $entry = '.\\dashboard_server.py' }
         $arguments = if ($env:ABCD_TEST_RESTART_MODE -eq 'old-option') { '-c pass "{0}"' -f $entry } else { '"{0}"' -f $entry }
-        return [pscustomobject]@{ Name = 'python.exe'; CommandLine = '"C:\\Fixture Python\\python.exe" ' + $arguments + ' --port 49167' }
+        return [pscustomobject]@{ ProcessId = [int]($Filter -replace '^ProcessId = ', ''); Name = 'python.exe'; CommandLine = '"C:\\Fixture Python\\python.exe" ' + $arguments + ' --port 49167' }
     }
     $marker = Get-Content -LiteralPath $env:ABCD_TEST_RESTART_MARKER -Raw | ConvertFrom-Json
     if ($env:ABCD_TEST_RESTART_MODE -eq 'foreign' -and $Filter -eq 'ProcessId = 424241') {
@@ -914,7 +950,10 @@ function global:Get-CimInstance {
     }
     throw 'Unexpected listener process query'
 }
-function global:Invoke-WebRequest { throw 'Refusing to call HTTP' }
+function global:Invoke-WebRequest {
+    if ($env:ABCD_TEST_RESTART_MODE -notin @('stale', 'old-replaced')) { throw 'Unexpected probe' }
+    return [pscustomobject]@{ StatusCode=200; Headers=@{'X-ABCD-Restart-State'='idle'} }
+}
 function global:Start-Sleep {}
 function global:Start-Process {
     param($FilePath,$ArgumentList,$WorkingDirectory,$WindowStyle,[switch]$PassThru)
@@ -981,10 +1020,10 @@ if ($env:ABCD_TEST_RESTART_MODE -eq 'environment') {
         assert(rejected.status === 1 && rejected.stderr.includes(message), rejected.stderr || rejected.stdout || String(rejected.error));
       }
       for (const [mode, message] of [
-        ['old-mixed', 'Cannot confirm listener PID 424243'],
-        ['old-relative', 'Cannot confirm listener PID 424242'],
-        ['old-option', 'Cannot confirm listener PID 424242'],
-        ['old-replaced', 'Listeners on port 49167 changed during ownership verification'],
+        ['old-mixed', 'Refusing to stop PID 424243'],
+        ['old-relative', 'Refusing to stop PID 424242'],
+        ['old-option', 'Refusing to stop PID 424242'],
+        ['old-replaced', 'Listener changed during the restart check'],
       ]) {
         const rejected = run(mode);
         assert(rejected.status === 1 && rejected.stderr.includes(message) && !fs.existsSync(marker),
@@ -1113,6 +1152,15 @@ function checkFrontendSourceInventory() {
 }
 
 const regressionPath = path.join(projectRoot, 'scripts', 'run_regression_checks.ps1');
+import { fixtureUrl } from './lib/fixture_url.mjs';
+
+for (const target of ['', 'http://localhost:8765', 'http://127.0.0.1:8765/', 'http://127.0.0.1:70000',
+  'http://127.0.0.1:24560/dashboard', 'http://example.com:21000']) {
+  let rejected = false;
+  try { fixtureUrl(target); } catch { rejected = true; }
+  assert(rejected, 'Unexpected UI regression target accepted');
+}
+assert(fixtureUrl('http://127.0.0.1:21000') === 'http://127.0.0.1:21000/', 'Synthetic port required');
 const regression = checkLabels(
   regressionPath,
   /Write-Host "\[(?<step>\d+)\/(?<total>\d+)\][^"]*"/g,

@@ -41,6 +41,9 @@ def exercise_row_conversion() -> None:
     }
     assert row.reads == len(row), "each named column must only be read once"
     assert row_to_dict(WorkspaceRow([], [])) == {}
+    unicode_row = WorkspaceRow(["Ä", "ä", "Straße", "STRASSE", "销售Amount"], [1, 2, 3, 4, 5])
+    assert row_to_dict(unicode_row) == {"Ä": 1, "ä": 2, "Straße": 3, "STRASSE": 4, "销售Amount": 5}
+    assert unicode_row["销售AMOUNT"] == 5 and unicode_row["straße"] == 3 and unicode_row["strasse"] == 4
     ordinary = WorkspaceRow(["中文", "null", "zero", "false"], ["  原样保留  ", None, 0, False])
     with patch.object(WorkspaceRow, "__getitem__", side_effect=AssertionError("unique columns need no named lookup")):
         assert row_to_dict(ordinary) == {"中文": "  原样保留  ", "null": "", "zero": 0, "false": False}
@@ -72,6 +75,9 @@ def exercise() -> None:
         )
         try:
             table_name = 'sales"2026'
+            separate = connection.execute('SELECT 10 AS "Ä", 99 AS "ä", 2 AS "ß", 3 AS "ss", 4 AS "销售Amount"').fetchone()
+            assert row_to_dict(separate) == {"Ä": 10, "ä": 99, "ß": 2, "ss": 3, "销售Amount": 4}
+            assert separate["销售amount"] == 4 and separate["SS"] == 3
             assert quote_identifier(table_name) == '"sales""2026"'
             assert not table_exists(connection, table_name)
             assert table_columns(connection, table_name) == table_data_columns(connection, table_name) == []

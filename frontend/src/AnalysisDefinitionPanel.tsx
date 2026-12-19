@@ -79,7 +79,7 @@ export default function AnalysisDefinitionPanel({
           <span>系统执行口径</span>
           <strong id={`analysis-definition-${definition.definitionKey}`}>本次分析口径</strong>
         </div>
-        <Tag className={`analysis-receipt-tag ${presentation.tone}`} prefixIcon={presentation.icon}>{presentation.label}</Tag>
+        <Tag className={`analysis-receipt-tag ${presentation.tone}`} prefixIcon={presentation.icon}>{compact && receipt ? '保存时 · ' : ''}{presentation.label}</Tag>
       </div>
       <div className="analysis-definition-summary">
         <div>

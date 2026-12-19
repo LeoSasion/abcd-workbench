@@ -1,0 +1,8 @@
+.view-preset { display: grid; gap: 9px; color: var(--bi-text); font-size: 14px; }
+.view-preset > div { display: flex; gap: 8px; flex-wrap: wrap; }
+.view-preset button {
+  padding: 7px 11px; background: var(--bi-surface); color: var(--bi-muted-strong);
+  border: 1px solid var(--bi-border); border-radius: var(--bi-radius-sm); font-size: 13px; cursor: pointer;
+}
+.view-preset button[aria-pressed=true] { background: var(--bi-accent-soft); color: var(--bi-dark-readable-accent,var(--bi-accent-deep)); border-color: var(--bi-accent-border); }
+.view-preset p { color: var(--bi-muted-strong); margin: 0; line-height: 1.7; font-size: 13px; }

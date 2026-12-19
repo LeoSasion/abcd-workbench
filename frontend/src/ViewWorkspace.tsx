@@ -6,12 +6,9 @@ import Tag from '@douyinfe/semi-ui/lib/es/tag';
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
 import {
   IconClose,
-  IconCopyStroked,
-  IconDeleteStroked,
   IconDownload,
   IconEdit,
   IconHandle,
-  IconMoreStroked,
   IconPlus,
   IconSaveStroked,
 } from '@douyinfe/semi-icons';
@@ -25,7 +22,6 @@ import {
   relationshipFieldSemantic,
 } from './fieldSemantics';
 import { exportDetailCsv } from './detailCsvExport';
-import { DisclosureMenu } from './DisclosureMenu';
 import {
   getCalculatedFieldsForTable,
   getFieldConfigMap,
@@ -40,20 +36,22 @@ import { useViewDraftReceipt } from './useViewDraftReceipt';
 import { getPayloadRequestScopeKey } from './workspaceClient';
 import type {
   DashboardDataPayload,
+  DashboardFilterRule,
   TableQueryRequest,
-  TableViewConfig,
 } from './types';
 import { TABLE_QUERY_EXPORT_LIMIT, usePaginatedTableQuery } from './useTableQueryResult';
-import { getViewColumns, getViewFilters, getViewSearch, getViewSort } from './viewModel';
+import { dashboardDataRevision } from './dashboardMetricValue';
+import { RepairSearchColumns, ViewSearchConditions } from './ViewSearchConditions';
+import { detailViewIssue, getViewColumns, getViewFilters, getViewSearch, getViewSearchScope, getViewSort } from './viewModel';
 import { renderTabList } from './renderTabList';
 import { getViewAnalysisType } from './pivotModel';
-import { PivotViewWorkspace } from './PivotViewWorkspace';
+import { PivotViewWorkspace, viewActionsMenu } from './PivotViewWorkspace';
 import type { PivotViewWorkspaceProps } from './PivotViewWorkspace';
 import { getVirtualViewport } from './viewportFloor';
 import { WorkspaceContextStrip } from './WorkspaceContextStrip';
 import { ViewDraftFilterEditor } from './ViewDraftFilterEditor';
 
-const VIEW_FIELD_TYPE_ORDER = ['时间字段', '标识字段', '数值字段', '分类字段', '文本字段'] as const;
+const VIEW_FIELD_TYPE_ORDER = ['时间字段', '编号字段', '数值字段', '分类字段', '文本字段'] as const;
 const VIEW_FIELD_ORIGIN_PRIORITY = {
   relationship: 0,
   external: 1,
@@ -105,6 +103,7 @@ function buildViewFieldOrigins(
     });
     if (relationship.leftTableKey !== tableKey || !relationship.preAggregation?.enabled) return;
     relationship.preAggregation.measures.forEach((measure) => {
+      if (payload.detailFieldSources && payload.detailFieldSources[tableKey]?.[measure.outputField] !== relationship.relationKey) return;
       const rightFieldProfile = getFieldProfilesForTable(payload, relationship.rightTableKey).get(measure.field);
       const rightFieldSemantic = relationshipFieldSemantic(payload, relationship.rightTableKey, measure.field);
       const passthroughType = rightFieldProfile
@@ -124,15 +123,6 @@ function buildViewFieldOrigins(
   return origins;
 }
 
-
-function getDetailConfig(view: TableViewConfig, columns: string[]) {
-  return {
-    columns: getViewColumns(view, columns),
-    filters: getViewFilters(view, columns),
-    sort: getViewSort(view, columns),
-    search: getViewSearch(view),
-  };
-}
 
 function nextSortDirection(current: TableQueryRequest['sort'], field: string): 'asc' | 'desc' {
   const active = current?.[0];
@@ -183,7 +173,7 @@ export function ViewWorkspace(props: ViewWorkspaceProps) {
 
 function DetailViewWorkspace({
   payload,
-  view,
+  view, viewDrafts, onInspectRelation,
   readOnly = false,
   onRename,
   onDuplicate,
@@ -201,7 +191,7 @@ function DetailViewWorkspace({
   );
   const fieldOrigins = useMemo(
     () => buildViewFieldOrigins(payload, view.tableKey, new Set(rawColumns)),
-    [payload.config.navigation, payload.config.relationships, rawColumns, view.tableKey],
+    [payload.config.navigation, payload.config.relationships, payload.detailFieldSources, rawColumns, view.tableKey],
   );
   const columns = useMemo(
     () => uniqueFieldNames([
@@ -214,18 +204,13 @@ function DetailViewWorkspace({
   const sampleRows = payload.tableData[view.tableKey] ?? [];
   const tableModule = findTableModule(payload, view.tableKey);
   const fieldConfigMap = useMemo(() => getFieldConfigMap(payload, view.tableKey), [payload, view.tableKey]);
-  const savedConfig = useMemo(() => getDetailConfig(view, columns), [columns, view]);
-  const savedConfigSignature = useMemo(() => JSON.stringify(savedConfig), [savedConfig]);
-  const sourceSignature = useMemo(
-    () => JSON.stringify([view.viewKey, view.tableKey, columns]),
-    [columns, view.tableKey, view.viewKey],
-  );
-  const savedSort = savedConfig.sort?.[0];
-  const [draftColumns, setDraftColumns] = useState(savedConfig.columns);
-  const [draftFilters, setDraftFilters] = useState(savedConfig.filters);
-  const [draftSortField, setDraftSortField] = useState(savedSort?.field ?? '');
-  const [draftSortDirection, setDraftSortDirection] = useState(savedSort?.direction ?? 'asc');
-  const [search, setSearch] = useState(savedConfig.search);
+  const [initial] = useState(() => viewDrafts?.initial(view) ?? view);
+  const [draftColumns, setDraftColumns] = useState<string[]>(() => getViewColumns(initial, columns, true));
+  const [draftFilters, setDraftFilters] = useState<DashboardFilterRule[]>(() => getViewFilters(initial, columns, true));
+  const [draftSortField, setDraftSortField] = useState(() => getViewSort(initial, columns, true)?.[0]?.field ?? '');
+  const [draftSortDirection, setDraftSortDirection] = useState<'asc' | 'desc'>(() => getViewSort(initial, columns, true)?.[0]?.direction ?? 'asc');
+  const [search, setSearch] = useState(getViewSearch(initial));
+  const [scope, setScope] = useState(() => getViewSearchScope(initial));
   const [fitHeader, setFitHeader] = useState(false);
   const [fitCells, setFitCells] = useState(false);
   const [forcedFitColumn, setForcedFitColumn] = useState('');
@@ -257,9 +242,9 @@ function DetailViewWorkspace({
   const fieldGroups = useMemo(() => {
     const profileMap = getFieldProfilesForTable(payload, view.tableKey);
     const semantics = getFieldSemanticsForTable(payload, view.tableKey);
-    const calculatedNames = new Set(calculatedFieldConfigs.map((field) => field.name));
+    const addedTypes = new Map(calculatedFieldConfigs.map(f => [f.name, f.valueType]));
     const items = columns.map((column, sourceIndex) => {
-      const calculated = calculatedNames.has(column);
+      const calculated = addedTypes.has(column);
       const origin = calculated ? undefined : fieldOrigins.get(column);
       const originKind: ViewFieldOriginKind = calculated
         ? 'calculated'
@@ -273,7 +258,7 @@ function DetailViewWorkspace({
       return {
         column,
         label: getFieldLabel(fieldConfigMap, column),
-        typeLabel: origin?.tone === 'external' ? origin.typeLabel ?? '数值字段' : fieldProfileTypeLabel(profile, semantic, () => getFieldValueProfile(sampleRows, column, 15, 0).groupable),
+        typeLabel: addedTypes.get(column) === 'number' ? '数值字段' : origin?.tone === 'external' ? origin.typeLabel ?? '数值字段' : fieldProfileTypeLabel(profile, semantic, () => getFieldValueProfile(sampleRows, column, 15, 0).groupable),
         calculated,
         origin,
         originKind,
@@ -292,30 +277,36 @@ function DetailViewWorkspace({
   }, [calculatedFieldConfigs, columns, fieldConfigMap, fieldOrigins, payload, sampleRows, view.tableKey]);
   const hasStyledFields = fieldGroups.some((group) => group.fields.some((field) => field.origin || field.calculated));
   const hasExternalFields = [...fieldOrigins.values()].some((origin) => origin.tone === 'external');
-  const viewFilters = useMemo(() => (
-    draftFilters.filter((filter) => filter.field && columns.includes(filter.field))
-  ), [columns, draftFilters]);
+  const terms = scope.searchTerms ?? [];
+  const viewFilters = draftFilters;
+  const issue = detailViewIssue(columns, draftColumns, viewFilters, draftSortField, scope.searchColumns);
+  const dormant = !issue || !onInspectRelation ? [] : payload.config.relationships.filter(rule =>
+    !rule.enabled && rule.leftTableKey === view.tableKey && rule.preAggregation?.enabled
+      && rule.preAggregation.measures.some(m => issue.fields.includes(m.outputField)));
   const viewSort = useMemo<TableQueryRequest['sort']>(() => (
-    draftSortField && columns.includes(draftSortField)
+    draftSortField
       ? [{ field: draftSortField, direction: draftSortDirection }]
       : []
   ), [columns, draftSortDirection, draftSortField]);
   const {
     query, pageIndex: viewPageIndex, pageSize: viewPageSize, setPageIndex: setViewPageIndex, setPageSize: setViewPageSize,
   } = usePaginatedTableQuery(payload, useMemo<TableQueryRequest | null>(() => (
-    visibleColumns.length ? {
+    !issue && visibleColumns.length ? {
       mode: 'detail',
       tableKey: view.tableKey,
       columns: visibleColumns,
       filters: viewFilters,
       sort: viewSort,
       search: deferredSearch,
+      ...scope,
     } : null
-  ), [deferredSearch, view.tableKey, viewFilters, viewSort, visibleColumns]),
-  [deferredSearch, view.viewKey, viewFilters, viewSort, visibleColumns]);
-  const totalRows = query.result?.totalRows ?? payload.summary.tableCounts[view.tableKey] ?? 0;
-  const filteredRows = query.result?.filteredRows ?? 0;
-  const previewRows = query.result?.rows ?? [];
+  ), [deferredSearch, scope, issue, view.tableKey, viewFilters, viewSort, visibleColumns]),
+  [deferredSearch, scope, view.viewKey, viewFilters, viewSort, visibleColumns], dashboardDataRevision(payload));
+  const confirmed = !issue && search === deferredSearch && !query.hasPreviousResult && query.status === 'succeeded'
+    ? query.result : null;
+  const totalRows = confirmed?.totalRows ?? payload.summary.tableCounts[view.tableKey] ?? 0;
+  const filteredRows = confirmed?.filteredRows ?? 0;
+  const previewRows = confirmed?.rows ?? [];
   const previewColumnWidths = useMemo(() => new Map(visibleColumns.map((column) => {
     const fitColumnCells = fitCells || forcedFitColumn === column;
     let width = VIEW_DEFAULT_COLUMN_WIDTH;
@@ -324,15 +315,27 @@ function DetailViewWorkspace({
     return [column, width] as const;
   })), [fieldConfigMap, fitCells, fitHeader, forcedFitColumn, previewRows, visibleColumns]);
   const previewTableWidth = visibleColumns.reduce((total, column) => total + (previewColumnWidths.get(column) ?? VIEW_DEFAULT_COLUMN_WIDTH), 0);
+  const sourceSignature = useMemo(() => JSON.stringify([view.viewKey, view.tableKey, columns]), [view.viewKey, view.tableKey, columns]);
+  const savedConfigSignature = useMemo(() => JSON.stringify({
+    columns: getViewColumns(view, columns, true),
+    filters: getViewFilters(view, columns, true),
+    sort: getViewSort(view, columns, true),
+    search: getViewSearch(view),
+    ...getViewSearchScope(view),
+  }), [columns, view]);
   const draftConfigSignature = useMemo(() => JSON.stringify({
-    columns: visibleColumns,
+    columns: draftColumns,
     filters: viewFilters,
     sort: viewSort,
     search: search.trim(),
-  }), [search, viewFilters, viewSort, visibleColumns]);
-  const hasDraftChanges = savedConfigSignature !== draftConfigSignature;
-  const { savingConfig, save } = useViewDraftReceipt({
-    view,
+    ...scope,
+  }), [draftColumns, scope, search, viewFilters, viewSort]);
+  const draftConfig = useMemo(() => ({
+    ...view.config, columns: draftColumns, filters: viewFilters, sort: viewSort?.[0] ?? {},
+    search: search.trim(), ...scope, rowHeight: view.config.rowHeight ?? 'standard',
+  }), [view, draftColumns, viewFilters, viewSort, search, scope]);
+  const { savingConfig, save, hasDraftChanges } = useViewDraftReceipt({
+    view, viewDrafts, draftConfig,
     onSaveConfig,
     savedSignature: savedConfigSignature,
     sourceSignature,
@@ -438,42 +441,40 @@ function DetailViewWorkspace({
     setDraftSortDirection(nextSortDirection(currentSort, column));
   }
   async function exportViewRows() {
+    if (!confirmed || !filteredRows || exportingView) return;
     if (!visibleColumns.length) {
       Toast.warning('当前视图没有可导出的字段');
       return;
     }
-    return exportDetailCsv(exportRequest, payload, {
+    const outcome = await exportDetailCsv(exportRequest, payload, {
       tableKey: view.tableKey,
       columns: visibleColumns,
       filters: viewFilters,
       sort: viewSort,
       search: search.trim(),
+      ...scope,
     }, {
       fileName: `${view.name}_匹配明细`,
       success: (count) => `已导出 ${count} 行视图匹配数据`,
       failure: '导出视图失败',
-    });
+    }, confirmed);
+    if (outcome === 'stale') query.retry();
   }
   function resetDraftConfig() {
-    setDraftColumns(savedConfig.columns);
-    setDraftFilters(savedConfig.filters);
+    const savedSort = getViewSort(view, columns, true)?.[0];
+    setDraftColumns(getViewColumns(view, columns, true));
+    setDraftFilters(getViewFilters(view, columns, true));
     setDraftSortField(savedSort?.field ?? '');
     setDraftSortDirection(savedSort?.direction ?? 'asc');
-    setSearch(savedConfig.search);
+    setSearch(getViewSearch(view));
+    setScope(getViewSearchScope(view));
   }
   function saveDraftConfig() {
-    const config = {
-      ...view.config,
-      columns: visibleColumns,
-      filters: viewFilters,
-      sort: viewSort?.[0] ?? {},
-      search: search.trim(),
-      rowHeight: view.config.rowHeight ?? 'standard',
-    };
-    return save(config, JSON.stringify(getDetailConfig({ ...view, config }, columns)));
+    if (confirmed) return save();
   }
+  const saveButton = <Button icon={<IconSaveStroked />} theme="solid" loading={savingConfig} disabled={!hasDraftChanges || !confirmed} onClick={saveDraftConfig}>保存配置</Button>;
   return (
-    <section className="source-workspace view-workspace">
+    <section className="source-workspace view-workspace" {...(savingConfig ? { inert: '', 'aria-busy': true } : {})}>
       <div className="workspace-toolbar">
         <div className="toolbar-title">
           <span>分析视图</span>
@@ -491,18 +492,14 @@ function DetailViewWorkspace({
           </Button>}
           {!readOnly && <Button
             icon={<IconPlus />}
-            onClick={() => onAddToDashboard(view)}
-            disabled={hasDraftChanges}
+            onClick={() => onAddToDashboard(view, 'table', visibleColumns.length)}
+            disabled={hasDraftChanges || !confirmed}
             title={hasDraftChanges ? '请先保存当前视图配置，再加入仪表盘' : '把当前保存视图作为明细表组件加入仪表盘'}
           >
             加入仪表盘
           </Button>}
-          {!readOnly && <Button icon={<IconSaveStroked />} theme="solid" loading={savingConfig} disabled={!hasDraftChanges} onClick={saveDraftConfig}>保存配置</Button>}
-          {!readOnly && <DisclosureMenu className="topbar-more-menu workspace-more-menu" label="打开视图更多操作" title="视图更多操作" summary={<><IconMoreStroked /><span>更多</span></>}>
-              <button type="button" onClick={() => onRename(view)}><IconEdit /><span>重命名</span></button>
-              <button type="button" onClick={() => onDuplicate(view)}><IconCopyStroked /><span>复制视图</span></button>
-              <button type="button" className="danger" onClick={() => onDelete(view)}><IconDeleteStroked /><span>删除视图</span></button>
-          </DisclosureMenu>}
+          {!readOnly && saveButton}
+          {!readOnly && viewActionsMenu(view, onRename, onDuplicate, onDelete)}
         </div>
       </div>
       <WorkspaceContextStrip
@@ -510,7 +507,7 @@ function DetailViewWorkspace({
         ariaLabel="视图摘要"
         summary={[
           { label: '源表', value: formatCompactNumber(totalRows) },
-          { label: '匹配', value: formatCompactNumber(filteredRows) },
+          { label: '匹配', value: confirmed ? formatCompactNumber(filteredRows) : '—' },
           { label: '字段', value: visibleColumns.length },
           { label: '筛选', value: activeFilterCount },
         ]}
@@ -518,7 +515,7 @@ function DetailViewWorkspace({
         <Tag className="bi-info-tag">{tableModule?.name ?? view.tableKey}</Tag>
         {view.tagName && <Tag className="bi-info-tag" color="green">{view.tagName}</Tag>}
         <AssetOriginBadge createdBy={view.createdBy} />
-        <span className="workspace-context-description">保存视图口径</span>
+        <span className="workspace-context-description">{hasDraftChanges && viewDrafts ? '草稿仅保留在当前标签页' : '保存视图口径'}</span>
       </WorkspaceContextStrip>
       <div className={`view-workbench ${configOpen ? 'config-open' : 'config-closed'}`}>
         <div className="view-data-pane">
@@ -526,7 +523,7 @@ function DetailViewWorkspace({
             <div className="view-preview-title">
               <strong>数据预览</strong>
               <span>
-                {formatCompactNumber(filteredRows)} 行
+                {confirmed ? formatCompactNumber(filteredRows) + ' 行' : issue ? '等待修复' : query.error ? '未取得结果' : visibleColumns.length ? '等待查询' : '未选择字段'}
                 {viewSort?.[0] ? ` · ${viewSort[0].field} ${viewSort[0].direction === 'asc' ? '升序' : '降序'}` : ''}
               </span>
             </div>
@@ -552,6 +549,10 @@ function DetailViewWorkspace({
                 >适应单元格</Button>
               </div>
               <Input placeholder="搜索当前视图" value={search} onChange={setSearch} showClear />
+              {search.trim() && <button type="button" className="table-action-button" title="保留当前关键词，再输入一个关键词缩小结果" onClick={() => {
+                setScope({ ...scope, searchTerms: [...new Set([...terms, search.trim()])] });
+                setSearch('');
+              }}>叠加搜索</button>}
               <button
                 type="button"
                 className="table-action-button primary"
@@ -560,11 +561,29 @@ function DetailViewWorkspace({
                 title={`导出全部匹配结果，最多 ${formatCompactNumber(TABLE_QUERY_EXPORT_LIMIT)} 行`}
                 onClick={exportViewRows}
               >
-                <IconDownload />
+                <IconDownload aria-hidden="true" />
                 <span>导出</span>
               </button>
             </div>
           </div>
+          <ViewSearchConditions scope={scope} onChange={setScope} />
+          {issue && <div className="view-field-issue" role="alert">
+            <div>
+              <span>{issue.message} 已暂停查询和导出。</span>
+              {dormant.length > 0 && <div className="view-related-rules">
+                已停用的关系中有同名字段
+                {dormant.map(rule => <Button key={rule.relationKey} size="small" title={rule.relationKey}
+                  onClick={() => onInspectRelation?.(rule.relationKey)}>检查「{rule.name || rule.relationKey}」</Button>)}
+              </div>}
+            </div>
+            {issue.tab === 'search' ? (
+              <RepairSearchColumns columns={columns} scope={scope} onChange={setScope} />
+            ) : !readOnly && (issue.tab === 'fields'
+              ? <Button size="small" onClick={() => setDraftColumns(visibleColumns)}>从草稿移除失效列</Button>
+              : <Button size="small" onClick={() => { setConfigOpen(true); setConfigTab(issue.tab); }}>
+                  {issue.tab === 'filters' ? '检查筛选' : '检查排序'}
+                </Button>)}
+          </div>}
           <QueryOperationFeedback query={query} />
           <ExportOperationFeedback request={exportRequest} onRetry={() => void exportViewRows()} />
           <div className="full-table-wrap">
@@ -598,7 +617,7 @@ function DetailViewWorkspace({
                 {!visibleColumns.length && (
                   <tr><td className="view-table-empty" colSpan={1}>请选择要显示的字段</td></tr>
                 )}
-                {visibleColumns.length > 0 && !query.loading && !query.error && !previewRows.length && (
+                {confirmed && !previewRows.length && (
                   <tr><td className="view-table-empty" colSpan={Math.max(1, visibleColumns.length)}>没有匹配的数据</td></tr>
                 )}
               </tbody>
@@ -606,13 +625,13 @@ function DetailViewWorkspace({
           </div>
           <div className="view-preview-footer">
             <span>{visibleColumns.length} 个字段</span>
-            <TablePaginationControls
+            {confirmed && <TablePaginationControls
               pageIndex={viewPageIndex}
               pageSize={viewPageSize}
               filteredRows={filteredRows}
               onPageIndexChange={setViewPageIndex}
               onPageSizeChange={setViewPageSize}
-            />
+            />}
           </div>
         </div>
         {!readOnly && <aside id="view-config-inspector" className="view-config-panel" aria-label="视图配置">
@@ -779,7 +798,7 @@ function DetailViewWorkspace({
           </div>
           <div className="view-config-footer">
             <Button onClick={resetDraftConfig} disabled={!hasDraftChanges}>还原</Button>
-            <Button icon={<IconSaveStroked />} theme="solid" loading={savingConfig} disabled={!hasDraftChanges} onClick={saveDraftConfig}>保存配置</Button>
+            {saveButton}
           </div>
         </aside>}
       </div>

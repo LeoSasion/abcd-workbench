@@ -91,6 +91,7 @@ export type PivotMatrix = {
   truncatedRows: boolean;
   truncatedColumns: boolean;
   queryLimitReached: boolean;
+  missingTotals: boolean;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -116,7 +117,7 @@ export function getViewAnalysisType(view: Pick<TableViewConfig, 'config'> | null
   return view?.config?.analysisType === 'pivot' ? 'pivot' : 'detail';
 }
 
-function getPivotAllFields(payload: DashboardDataPayload, tableKey: string): string[] {
+export function getPivotAllFields(payload: DashboardDataPayload, tableKey: string): string[] {
   return uniqueFieldNames(getMetricColumns(payload, tableKey));
 }
 
@@ -184,32 +185,25 @@ export function normalizePivotDefinition(
 ): PivotViewDefinition {
   const tableKey = view.tableKey;
   const rawPivot = asRecord(view.config.pivot);
-  const allFields = getPivotAllFields(payload, tableKey);
-  const { dimensionFields: dimensions, measureFields } = getPivotFieldOptions(payload, tableKey, allFields);
-  const dimensionSet = new Set(dimensions);
-  const allFieldSet = new Set(allFields);
-  const usedDimensions = new Set<string>();
+  const { dimensionFields: dimensions } = getPivotFieldOptions(payload, tableKey);
   const normalizeGroups = (value: unknown, maximum: number): TableQueryGroupField[] => {
     if (!Array.isArray(value)) return [];
     const groups: TableQueryGroupField[] = [];
     for (const rawGroup of value) {
       const group = asRecord(rawGroup);
       const field = String(group?.field ?? '').trim();
-      if (!field || !dimensionSet.has(field) || usedDimensions.has(field)) continue;
       const rawGrain = String(group?.timeGrain ?? '') as TableQueryTimeGrain;
       const timeGrain = VALID_TIME_GRAINS.has(rawGrain) && isPivotTimeField(payload, tableKey, field)
         ? rawGrain
         : undefined;
       groups.push({ field, ...(timeGrain ? { timeGrain } : {}) });
-      usedDimensions.add(field);
       if (groups.length >= maximum) break;
     }
     return groups;
   };
   let rows = normalizeGroups(rawPivot?.rows, PIVOT_MAX_ROW_FIELDS);
-  if (!rows.length && dimensions[0]) {
+  if (!rows.length && dimensions[0] && !rawPivot?.rows) {
     rows = [{ field: dimensions[0] }];
-    usedDimensions.add(dimensions[0]);
   }
   const columns = normalizeGroups(rawPivot?.columns, PIVOT_MAX_COLUMN_FIELDS);
   const rawValues = Array.isArray(rawPivot?.values) ? rawPivot.values : [];
@@ -218,15 +212,10 @@ export function normalizePivotDefinition(
   for (const [index, rawValue] of rawValues.entries()) {
     const item = asRecord(rawValue);
     const rawAggregation = String(item?.aggregation ?? 'count') as PivotValueAggregation;
-    const aggregation = PIVOT_AGGREGATION_LABELS.has(rawAggregation) ? rawAggregation : 'count';
-    const field = String(item?.field ?? '').trim();
-    const requiresNumericField = pivotAggregationNeedsNumericField(aggregation);
-    const validField = aggregation === 'count'
-      ? ''
-      : requiresNumericField
-        ? measureFields.includes(field) ? field : measureFields[0] ?? ''
-        : allFieldSet.has(field) ? field : dimensions[0] ?? measureFields[0] ?? '';
-    if (aggregation !== 'count' && !validField) continue;
+    // Keep unavailable fields in the editor. Never substitute another amount
+    // or silently convert an existing aggregation to a count.
+    const aggregation = rawAggregation;
+    const validField = aggregation === 'count' ? '' : String(item?.field ?? '').trim();
     const rawFormat = String(item?.valueFormat ?? 'auto') as DashboardValueFormat;
     values.push({
       id: String(item?.id ?? `pivot-value-${index + 1}`),
@@ -239,7 +228,7 @@ export function normalizePivotDefinition(
     });
     if (values.length >= PIVOT_MAX_VALUES) break;
   }
-  if (!values.length) {
+  if (!values.length && !rawPivot?.values) {
     values.push({
       id: 'pivot-value-1',
       field: '',
@@ -257,6 +246,30 @@ export function normalizePivotDefinition(
     showRowTotals: rawPivot?.showRowTotals !== false,
     showColumnTotals: rawPivot?.showColumnTotals !== false,
   };
+}
+
+export function pivotFieldIssue(
+  definition: PivotViewDefinition, filters: DashboardFilterRule[], all: string[], dimensions: string[], measures: string[],
+) {
+  const brokenFilter = filters.find(item => item.enabled !== false && !all.includes(item.field));
+  if (brokenFilter) return { tab: 'filters' as const, message: '筛选字段「' + brokenFilter.field + '」不可用，请调整或停用。' };
+  if (!definition.rows.length) return { tab: 'rows' as const, message: '请添加行维度。' };
+  const used = new Set<string>();
+  for (const tab of ['rows', 'columns'] as const) {
+    for (const { field } of definition[tab]) {
+      if (!dimensions.includes(field) || used.has(field)) return { tab, message: '维度「' + field + '」不可用或重复，请重新选择。' };
+      used.add(field);
+    }
+  }
+  if (!definition.values.length) return { tab: 'values' as const, message: '请添加汇总值。' };
+  for (const { field, aggregation } of definition.values) {
+    if (!PIVOT_AGGREGATION_LABELS.has(aggregation)) return { tab: 'values' as const, message: '汇总方式不可用，请重新选择。' };
+    const choices = pivotAggregationNeedsNumericField(aggregation) ? measures : all;
+    if (aggregation !== 'count' && !choices.includes(field)) {
+      return { tab: 'values' as const, message: '数值字段「' + field + '」不可用，请核对汇总字段。' };
+    }
+  }
+  return null;
 }
 
 function getPivotQueryGroups(groups: TableQueryGroupField[], axis: 'row' | 'column'): TableQueryGroupField[] {
@@ -277,6 +290,7 @@ export function buildPivotAggregateRequest(
   filters: DashboardFilterRule[],
   groupFields: TableQueryGroupField[],
   search = '',
+  scope: Pick<TableQueryRequest, 'searchTerms' | 'searchColumns'> = {},
 ): TableQueryRequest {
   const firstValue = definition.values[0];
   const firstMetricName = definition.values.length === 1 ? defaultMetricOutputName(firstValue) : '__pivot_value_0';
@@ -285,6 +299,7 @@ export function buildPivotAggregateRequest(
     tableKey,
     filters,
     search,
+    ...scope,
     groupFields,
     limit: PIVOT_QUERY_LIMIT,
     sort: groupFields.length ? [{ field: firstMetricName, direction: definition.sortDirection }] : [],
@@ -307,22 +322,23 @@ export function buildPivotQueryBundle(
   definition: PivotViewDefinition,
   filters: DashboardFilterRule[],
   search = '',
+  scope: Pick<TableQueryRequest, 'searchTerms' | 'searchColumns'> = {},
 ): PivotQueryBundle {
   const rowGroups = getPivotQueryGroups(definition.rows, 'row');
   const columnGroups = getPivotQueryGroups(definition.columns, 'column');
-  if (!rowGroups.length || !definition.values.length) {
+  if (!tableKey || !rowGroups.length || !definition.values.length) {
     return { main: null, rowTotals: null, columnTotals: null, grandTotal: null };
   }
   const hasColumns = columnGroups.length > 0;
   const needsGrandTotal = definition.showColumnTotals;
   return {
-    main: buildPivotAggregateRequest(tableKey, definition, filters, [...rowGroups, ...columnGroups], search),
-    rowTotals: hasColumns ? buildPivotAggregateRequest(tableKey, definition, filters, rowGroups, search) : null,
+    main: buildPivotAggregateRequest(tableKey, definition, filters, [...rowGroups, ...columnGroups], search, scope),
+    rowTotals: hasColumns ? buildPivotAggregateRequest(tableKey, definition, filters, rowGroups, search, scope) : null,
     columnTotals: hasColumns && definition.showColumnTotals
-      ? buildPivotAggregateRequest(tableKey, definition, filters, columnGroups, search)
+      ? buildPivotAggregateRequest(tableKey, definition, filters, columnGroups, search, scope)
       : null,
     grandTotal: needsGrandTotal
-      ? buildPivotAggregateRequest(tableKey, definition, filters, [], search)
+      ? buildPivotAggregateRequest(tableKey, definition, filters, [], search, scope)
       : null,
   };
 }
@@ -353,6 +369,7 @@ export function buildPivotMatrix(
   const rowMap = new Map<string, PivotMatrixRow>();
   const columnMap = new Map<string, PivotMatrixColumn>();
   const allColumnKey = '__pivot_all__';
+  const missing = definition.values.map(() => null);
   if (!hasColumnDimension) columnMap.set(allColumnKey, { key: allColumnKey, label: '', rawValue: undefined });
   for (const sourceRow of main?.rows ?? []) {
     const rawValues = definition.rows.map((_, index) => sourceRow[`__pivot_row_${index}`]);
@@ -367,7 +384,7 @@ export function buildPivotMatrix(
       labels: rawValues.map(labelValue),
       rawValues,
       cells: {},
-      totals: definition.values.map(() => null),
+      totals: missing,
     };
     matrixRow.cells[columnKey] = readMain(sourceRow);
     rowMap.set(rowKey, matrixRow);
@@ -380,7 +397,7 @@ export function buildPivotMatrix(
     if (matrixRow) matrixRow.totals = readRowTotals(sourceRow);
   }
   if (!hasColumnDimension) {
-    for (const row of rowMap.values()) row.totals = row.cells[allColumnKey] ?? definition.values.map(() => null);
+    for (const row of rowMap.values()) row.totals = row.cells[allColumnKey];
   }
 
   const rawColumnTotals: Record<string, Array<number | null>> = {};
@@ -406,14 +423,17 @@ export function buildPivotMatrix(
   });
   const rows = allRows.slice(0, PIVOT_MAX_DISPLAY_ROWS);
   const columns = allColumns.slice(0, hasColumnDimension ? PIVOT_MAX_DISPLAY_COLUMNS : 1);
-  const visibleColumnTotals = Object.fromEntries(columns.map((column) => [
-    column.key,
-    rawColumnTotals[column.key] ?? definition.values.map(() => null),
-  ]));
+  // A returned group of nulls has its own array. Only absent keys use missing.
+  const missingTotals = rows.length > 0 && (
+    (definition.showRowTotals && rows.some(row => row.totals === missing))
+    || (definition.showColumnTotals && (!grandTotal?.rows.length
+      || (hasColumnDimension && columns.some(col => !rawColumnTotals[col.key]))))
+  );
   return {
-    rows,
+    missingTotals,
+    rows: missingTotals ? [] : rows,
     columns,
-    columnTotals: visibleColumnTotals,
+    columnTotals: Object.fromEntries(columns.map(({ key }) => [key, rawColumnTotals[key] ?? missing])),
     grandTotals,
     hasColumnDimension,
     truncatedRows: allRows.length > rows.length,
@@ -423,7 +443,7 @@ export function buildPivotMatrix(
 }
 
 export function createPivotValueFormatter(definition: PivotViewValue): (value: number | null) => string {
-  const { valueFormat, decimalPlaces, aggregation } = definition;
+  const { valueFormat, decimalPlaces } = definition;
   const styled = valueFormat === 'currency' || valueFormat === 'percent';
   const fixedDecimals = styled || valueFormat === 'plain';
   let formatter: Intl.NumberFormat;
@@ -432,15 +452,15 @@ export function createPivotValueFormatter(definition: PivotViewValue): (value: n
     formatter ??= new Intl.NumberFormat('zh-CN', {
       ...(styled ? { style: valueFormat, currency: 'CNY' } : valueFormat === 'compact' ? { notation: 'compact' } : {}),
       minimumFractionDigits: fixedDecimals ? decimalPlaces : 0,
-      maximumFractionDigits: fixedDecimals || !aggregation.includes('count') ? decimalPlaces : 0,
+      maximumFractionDigits: decimalPlaces,
     });
     return formatter.format(value);
   };
 }
 
-function nextDateBoundary(value: string, grain: TableQueryTimeGrain): { start: string; end: string } | null {
+export function dateRangeForTimeGrain(value: string, grain?: TableQueryTimeGrain): [string, string] | null {
+  if (!grain || !/^\d{4}/.test(value) || value !== value.trim()) return null;
   const year = Number(value.slice(0, 4));
-  if (!Number.isInteger(year)) return null;
   let month = 0;
   let day = 1;
   if (grain === 'day') {
@@ -456,14 +476,13 @@ function nextDateBoundary(value: string, grain: TableQueryTimeGrain): { start: s
     const match = value.match(/^(\d{4})-Q([1-4])$/);
     if (!match) return null;
     month = (Number(match[2]) - 1) * 3;
-  }
-  const startDate = new Date(Date.UTC(year, month, day));
+  } else if (value.length !== 4) return null;
+  const startDate = new Date(0);
+  startDate.setUTCFullYear(year, month, day);
+  if (startDate.getUTCFullYear() !== year || startDate.getUTCMonth() !== month || startDate.getUTCDate() !== day) return null;
   const endDate = new Date(startDate);
-  if (grain === 'day') endDate.setUTCDate(endDate.getUTCDate() + 1);
-  else if (grain === 'month') endDate.setUTCMonth(endDate.getUTCMonth() + 1);
-  else if (grain === 'quarter') endDate.setUTCMonth(endDate.getUTCMonth() + 3);
-  else endDate.setUTCFullYear(endDate.getUTCFullYear() + 1);
-  return { start: startDate.toISOString().slice(0, 10), end: endDate.toISOString().slice(0, 10) };
+  if (grain !== 'day') endDate.setUTCMonth(month + (grain === 'month' ? 1 : grain === 'quarter' ? 3 : 12), 0);
+  return [startDate.toISOString().slice(0, 10), endDate.toISOString().slice(0, 10)];
 }
 
 function groupFilters(group: TableQueryGroupField, rawValue: unknown, prefix: string): DashboardFilterRule[] {
@@ -472,11 +491,11 @@ function groupFilters(group: TableQueryGroupField, rawValue: unknown, prefix: st
   }
   const value = String(rawValue);
   if (group.timeGrain) {
-    const boundary = nextDateBoundary(value, group.timeGrain);
+    const boundary = dateRangeForTimeGrain(value, group.timeGrain);
     if (boundary) {
       return [
-        { id: `${prefix}-start`, field: group.field, operator: 'gte', value: boundary.start, enabled: true },
-        { id: `${prefix}-end`, field: group.field, operator: 'lt', value: boundary.end, enabled: true },
+        { id: `${prefix}-start`, field: group.field, operator: 'gte', value: boundary[0], enabled: true },
+        { id: `${prefix}-end`, field: group.field, operator: 'lte', value: boundary[1], enabled: true },
       ];
     }
   }

@@ -51,6 +51,7 @@ const persistentImportTask = fs.readFileSync(persistentImportTaskPath, 'utf8');
 const batchImportModel = fs.readFileSync(batchImportModelPath, 'utf8');
 const batchImportTask = fs.readFileSync(batchImportTaskPath, 'utf8');
 const batchImportFlow = fs.readFileSync(batchImportFlowPath, 'utf8');
+const groupedImportPanel = fs.readFileSync(path.join(projectRoot, 'frontend/src/GroupedImportPanel.tsx'), 'utf8');
 const batchImportContract = `${batchImportModel}\n${batchImportTask}`;
 const importTaskReceipt = fs.readFileSync(importTaskReceiptPath, 'utf8');
 const operationFeedback = fs.readFileSync(operationFeedbackPath, 'utf8');
@@ -212,7 +213,7 @@ for (const endpoint of [
 }
 requirePattern(
   persistentImportTask,
-  /cached\?\.signature !== signature \|\| !hasSameScope\(cached\.requestScope, request\.requestScope\)[\s\S]*?uploadImportFile\(file, request\)[\s\S]*?sealedJob = !knownJob && previewEnvelope\?\.job\.status === 'preview-ready'[\s\S]*?if \(sealedJob && !isCurrentWorkspaceRequestScope\(sealedJob\)\) return null;[\s\S]*?commitImportJob\(sealedJob\.jobKey/,
+  /cached\?\.signature !== signature \|\| !hasSameScope\(cached\.requestScope, request\.requestScope\)[\s\S]*?uploadImportFile\(file, request\)[\s\S]*?sealedJob = !knownJob && state\.phase === 'preview-ready' && previewEnvelope\?\.job\.status === 'preview-ready'[\s\S]*?if \(sealedJob && !isCurrentWorkspaceRequestScope\(sealedJob\)\) return null;[\s\S]*?commitImportJob\(sealedJob\.jobKey/,
   'import-token-or-preview-commit-reuse-missing',
   'The selected file upload token and preview staging must be reused through commit.',
 );
@@ -248,7 +249,7 @@ requirePattern(
 );
 requirePattern(
   batchImportTask,
-  /const settle = async [\s\S]*?currentJobKeyRef\.current = job\.job\.jobKey;[\s\S]*?await settleImportJob\(job, controller\.signal, \(envelope\) => patchItem\(index, \{\s*status,[\s\S]*?currentJobKeyRef\.current = '';/,
+  /const settle = async [\s\S]*?currentJobKeyRef\.current = initial\.job\.jobKey;[\s\S]*?await settleImportJob\(initial, signal, \(\{ job \}\) => patchItem\(index, \{\s*status,[\s\S]*?currentJobKeyRef\.current = '';/,
   'batch-import-settlement-owner-missing',
   'The shared batch settlement must keep the active job, per-item observer, and batch request signal.',
 );
@@ -457,13 +458,13 @@ requirePattern(
 );
 requirePattern(
   batchImportFlow,
-  /ariaLabel="批量首次导入警告"[\s\S]*?确认规则并选择文件[\s\S]*?仅适用于新工作区首次批量导入[\s\S]*?不比较记录交集、不去重、不覆盖[\s\S]*?表头不同的文件不会混合/,
+  /ariaLabel="批量首次导入警告"[\s\S]*?type="danger"[\s\S]*?确认规则并选择文件[\s\S]*?仅适用于新工作区首次批量导入[\s\S]*?按完整字段集合分组，忽略字段顺序。每组建一张表[\s\S]*?连续追加，不查重、不覆盖/,
   'batch-import-red-confirmation-missing',
   'Multi-file selection must remain behind an explicit warning that explains grouping, append and no-dedup semantics.',
 );
 requirePattern(
   batchImportFlow,
-  /initialSelection[\s\S]*?确认文件夹首次批量导入[\s\S]*?仅链接，文件夹在原路径[\s\S]*?导入文件夹副本到项目[\s\S]*?表头匹配的同格式月表[\s\S]*?不比较记录交集、不去重、不覆盖[\s\S]*?表头不同的文件不会混合，只合并同类表/,
+  /initialSelection[\s\S]*?确认文件夹首次批量导入[\s\S]*?confirmFolderSelection\(false\)[\s\S]*?仅链接，文件夹在原路径[\s\S]*?type="danger"[\s\S]*?confirmFolderSelection\(true\)[\s\S]*?导入文件夹副本到项目[\s\S]*?按完整字段集合分组[\s\S]*?连续追加，不查重、不覆盖[\s\S]*?失败整批回滚[\s\S]*?逐个导入，失败时保留已完成的数据源/,
   'folder-import-red-copy-confirmation-missing',
   'Folder import must remain paused after selection until the user explicitly chooses whether to create a full project copy and accepts the red grouping rules.',
 );
@@ -511,13 +512,13 @@ forbidPattern(
 );
 requirePattern(
   batchImportTask,
-  /completed append and its inspection job share one staging table[\s\S]*?before the next large file is parsed[\s\S]*?cancelImportJob\(analyzed\.job\.jobKey/,
+  /result: appended\.importResult,[\s\S]*?await cancelImportJob\(analyzed\.job\.jobKey/,
   'batch-import-redundant-preview-cleanup-missing',
   'A redundant preview must be canceled immediately after its append converges so large folder imports keep bounded durable staging.',
 );
 requirePattern(
   batchImportTask,
-  /businessMutationInFlightRef\.current = true[\s\S]*?createImportJob\([\s\S]*?phase: 'outcome-unknown'[\s\S]*?使用原批次核对[\s\S]*?if \(businessMutationInFlightRef\.current\) cancelOutcomeUnknownRef\.current = true/,
+  /businessMutationInFlightRef\.current = true[\s\S]*?createImportJob\([\s\S]*?phase: unknown \? 'outcome-unknown'[\s\S]*?使用原批次核对[\s\S]*?if \(businessMutationInFlightRef\.current\) cancelOutcomeUnknownRef\.current = true/,
   'batch-import-cancel-outcome-unknown-missing',
   'Canceling while a business mutation request is in flight must preserve the stable batch intent and reconcile instead of claiming a false cancellation.',
 );
@@ -529,7 +530,7 @@ requirePattern(
 );
 requirePattern(
   batchImportTask,
-  /reserveFirstImportBatch\([\s\S]*?batch\.reserved[\s\S]*?createImportJob\(\{[\s\S]*?batchKey[\s\S]*?action: 'append'[\s\S]*?batchKey[\s\S]*?completeFirstImportBatch\(batchKey/,
+  /const finishBatch = async [\s\S]*?completeFirstImportBatch\(batchKey[\s\S]*?reserveFirstImportBatch\([\s\S]*?selection\.reserved = true;[\s\S]*?createImportJob\(\{[\s\S]*?batchKey[\s\S]*?action: 'append'[\s\S]*?batchKey[\s\S]*?return await finishBatch\(\);\s*\} catch/,
   'batch-import-server-reservation-wiring-missing',
   'The same stable batch key must reserve the workspace, bind every create/append job, and complete only after every group succeeds.',
 );
@@ -544,14 +545,32 @@ if (/cancelImportFolderCopy|cleanupIncompleteFolderCopy/.test(batchFailureSectio
   });
 }
 requirePattern(
+  groupedImportPanel,
+  /const locked = busy \|\| uncertain[\s\S]*?block\(locked\)[\s\S]*?submitFileGroups\(review\.intent, review\.seal, key, scope, uncertain\)[\s\S]*?uncertain \? '核对原批次'/,
+  'grouped-import-uncertain-replay-missing',
+  'An unknown outcome must keep the batch locked and only look up the previous commit.',
+);
+requirePattern(
+  tableImportPanel,
+  /id="import-entry-connector-tab"\s+disabled=\{importExitBlocked \|\| batchFlowOpen\}/,
+  'grouped-import-tab-switch-missing-guard',
+  'Switching tabs must not unmount a running or unresolved grouped import.',
+);
+requirePattern(
+  tableImportPanel,
+  /key=\{match\.tableKey\} type="button" disabled=\{fileSelectionLocked\}[\s\S]*?const disabled = fileSelectionLocked \|\|[\s\S]*?value=\{targetTableKey\}\s+disabled=\{fileSelectionLocked\}[\s\S]*?type="checkbox"\s+disabled=\{fileSelectionLocked\}[\s\S]*?disabled=\{fileSelectionLocked\}\s+className=\{conflictRule === option\.value/,
+  'sealed-import-rule-guard-missing',
+  'A resumed plan has no local file. Its target, operation and merge rules must stay bound until the user starts over.',
+);
+requirePattern(
   batchImportTask,
-  /const release = useCallback[\s\S]*?cancelFirstImportBatch\(batchKey[\s\S]*?folderCopy\.status !== 'ready'[\s\S]*?cancelImportFolderCopy[\s\S]*?beforeunload[\s\S]*?exitBlocked:/,
+  /const release = useCallback[\s\S]*?cancelFirstImportBatch\(batchKey[\s\S]*?folderCopy\.status !== 'ready'[\s\S]*?cancelImportFolderCopy[\s\S]*?beforeunload[\s\S]*?exitBlocked,/,
   'batch-import-explicit-release-and-unload-guard-missing',
   'Only explicit safe exit may release the reservation and unfinished copy; active or unknown batches must block browser unload.',
 );
 requirePattern(
   `${app}\n${appPanelBody}\n${tableImportPanel}\n${batchImportFlow}`,
-  /tableImportExitBlocked[\s\S]*?onApplyRoute[\s\S]*?route\.panel !== 'tableImport'[\s\S]*?openPanel[\s\S]*?kind !== 'tableImport'[\s\S]*?closePanel\(\)[\s\S]*?tableImportExitBlocked[\s\S]*?closeOnEsc=\{!tableImportExitBlocked\}[\s\S]*?onImportExitBlockedChange[\s\S]*?onExitBlockedChange[\s\S]*?onActivityChange[\s\S]*?task\.exitBlocked/,
+  /onApplyRoute[\s\S]*?!canSwitchPanel\(\)\) return false;[\s\S]*?function canSwitchPanel\(\)[\s\S]*?panel !== 'tableImport' \|\| !tableImportExitBlocked\) return true;[\s\S]*?return false;[\s\S]*?function openPanel[\s\S]*?if \(!canSwitchPanel\(\)\) return;[\s\S]*?function closePanel\(\)[\s\S]*?if \(!canSwitchPanel\(\)\) return;[\s\S]*?closeOnEsc=\{!tableImportExitBlocked\}[\s\S]*?onImportExitBlockedChange[\s\S]*?onExitBlockedChange[\s\S]*?onActivityChange[\s\S]*?task\.exitBlocked/,
   'batch-import-panel-exit-guard-missing',
   'Panel switches, browser route changes, and the global SideSheet close path must refuse to discard an in-flight stable batch identity.',
 );
@@ -688,7 +707,7 @@ requirePattern(
 );
 requirePattern(
   tableQueryHook,
-  /useWorkspaceQueryResult\(payload, request, 'table-query', queryTable, 'tableQuery', '后端查询失败'\)[\s\S]*?const queryRequest = useOperationRequest\(kind\)/,
+  /useWorkspaceQueryResult\(payload, request, 'table-query', queryTable, 'tableQuery', '后端查询失败', dataRevision\)[\s\S]*?const queryRequest = useOperationRequest\(kind\)/,
   'queryRequest-missing',
   'Table queries should delegate to the scoped server-query lifecycle.',
 );
@@ -707,7 +726,7 @@ forbidPattern(
 );
 requirePattern(
   operationHook,
-  /const latest = useLatestRequest\(\)[\s\S]*?await cancelOperationAndWait\(lease\.operationKey[\s\S]*?if \(!latest\.isCurrent\(lease\)\)[\s\S]*?fetchOperationReceipt/,
+  /localCancelOnly = false[\s\S]*?const latest = useLatestRequest\(localCancelOnly\)[\s\S]*?!localCancelOnly && lease\.operationKey[\s\S]*?await cancelOperationAndWait\(lease\.operationKey[\s\S]*?fetchOperationReceipt/,
   'operation-request-lifecycle-incomplete',
   'useOperationRequest should compose stale-request guards with server-confirmed cancellation and receipt polling.',
 );
@@ -844,6 +863,25 @@ try {
   findings.push({ code: 'import-receipt-settlement-regressed', detail: String(error) });
 }
 
+function createWorkspaceFixture(load, window, origin) {
+  // A document pins its scope on startup. Keep the imports used by pending callbacks
+  // live while a different synthetic document takes over the visible workspace.
+  let page;
+  const select = (scope) => {
+    window.history = { state: { biScope: [scope.userWorkspaceKey, scope.workspaceKey] } };
+    page = load('workspaceClient.ts', {}, { window });
+  };
+  select(origin);
+  const workspace = {
+    ...page,
+    getActiveWorkspaceKey: () => page.getActiveWorkspaceKey(),
+    getActiveUserWorkspaceKey: () => page.getActiveUserWorkspaceKey(),
+    getWorkspaceRequestScope: (workspace) => page.getWorkspaceRequestScope(workspace),
+    isCurrentWorkspaceRequestScope: (scope) => page.isCurrentWorkspaceRequestScope(scope),
+  };
+  return { workspace, select };
+}
+
 async function assertScopedImportReceipt() {
   const frontend = path.join(projectRoot, 'frontend');
   const ts = createRequire(path.join(frontend, 'package.json'))('typescript');
@@ -936,12 +974,7 @@ async function assertScopedImportReceipt() {
       localStorage: { getItem: (key) => localStorage.get(key) ?? null, setItem: (key, value) => localStorage.set(key, value) },
       sessionStorage: { getItem: () => 'synthetic-token' },
     };
-    const workspaceClient = load('workspaceClient.ts', {}, { window });
-    const select = (scope) => {
-      workspaceClient.setActiveUserWorkspaceKey(scope.userWorkspaceKey);
-      workspaceClient.setActiveWorkspaceKey(scope.workspaceKey);
-    };
-    select(origin);
+    const { workspace: workspaceClient, select } = createWorkspaceFixture(load, window, origin);
     const errors = load('apiErrors.ts');
     const status = load('operationStatus.ts');
     const apiResponse = load('apiResponse.ts', { './apiErrors': errors, './operationStatus': status });
@@ -1001,7 +1034,7 @@ async function assertScopedImportReceipt() {
       './abortableDelay': load('abortableDelay.ts', {}, { window }),
     });
     const { usePersistentImportTask } = load('usePersistentImportTask.ts', {
-      react, './importApi': importApi, './importJobModel': importJobModel, './operationApi': { createOperationKey },
+      react, './apiErrors': errors, './importApi': importApi, './importJobModel': importJobModel, './operationApi': { createOperationKey },
       './useLatestRequest': latest, './workspaceClient': workspaceClient,
     }, { window });
     beginRender();
@@ -1023,6 +1056,7 @@ async function assertScopedImportReceipt() {
       importSpecSignature: () => 'synthetic', importMode: 'create', targetTableKey: '', uniqueFields: [], conflictRule: 'overwrite',
       missingTarget: false, missingUniqueFields: false, displayedScope, fileDraft: { scope: fileScope }, outcomeUnknown: false,
       importFile: syntheticFile, importTask,
+      setRefreshedJob: (key) => notifications.push('refreshed:' + key),
       onImportComplete: metadata.handleImportComplete, onRefreshDashboardData: metadata.refreshDashboardDataOnly,
       Toast: { warning: () => notifications.push('warning'), success: () => notifications.push('success'), info: noop },
     });
@@ -1037,7 +1071,7 @@ async function assertScopedImportReceipt() {
       retryFromTaskCenter(job, payload) {
         let preset;
         const openRetry = bind(retryOpen, 'openImportRetry', {
-          ...workspaceClient, payload, setImportRetryPreset: (value) => { preset = value; }, openPanel: noop,
+          ...workspaceClient, payload, canSwitchPanel: () => true, setImportRetryPreset: (value) => { preset = value; }, openPanel: noop,
         });
         bind('function retry() {\n' + taskRetrySource + '\n}', 'retry', {
           job, payload, ...importJobModel, onRetryImport: openRetry,
@@ -1207,7 +1241,7 @@ async function assertScopedImportReceipt() {
     }
     await running;
     assert.deepEqual(f.published, mode === 'refresh-failed' ? [] : [['payload', originPayload.workspace], ...expectedRoute]);
-    assert.deepEqual(f.notifications, mode === 'refresh-failed' ? ['warning', 'success'] : ['success']);
+    assert.deepEqual(f.notifications, mode === 'refresh-failed' ? ['warning', 'success'] : ['refreshed:job-a', 'success']);
     assert.equal(f.readTask().phase, 'succeeded');
   }
   for (const key of ['userWorkspaceKey', 'workspaceKey']) {
@@ -1315,12 +1349,7 @@ async function assertBatchRequestScope() {
       localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
       sessionStorage: { getItem: () => null }, setInterval: noop, clearInterval: noop, addEventListener: noop, removeEventListener: noop,
     };
-    const workspace = load('workspaceClient.ts', {}, { window });
-    const select = (scope) => {
-      workspace.setActiveUserWorkspaceKey(scope.userWorkspaceKey);
-      workspace.setActiveWorkspaceKey(scope.workspaceKey);
-    };
-    select(origin);
+    const { workspace, select } = createWorkspaceFixture(load, window, origin);
     const errors = load('apiErrors.ts');
     const status = load('operationStatus.ts');
     const apiResponse = load('apiResponse.ts', { './apiErrors': errors, './operationStatus': status });
@@ -1339,13 +1368,13 @@ async function assertBatchRequestScope() {
         });
         if (url === '/api/import-batches') {
           if (reserves++ === 0) await new Promise((resolve) => { release = resolve; });
-          return Response.json({ batch: { status: 'reserved' } });
+          return Response.json({ batch: { batchKey: 'owned-batch', status: 'reserved' } });
         }
         if (url === '/api/import-folder-copies') return Response.json({ folderCopy: { copyKey: 'owned', status: 'copying' } });
         if (url === '/api/import-uploads') {
           return Response.json({ error: 'synthetic upload failure', committed: false }, { status: uploads++ ? 409 : 500 });
         }
-        if (url === '/api/import-batches/owned-batch/cancel') return Response.json({ batch: { status: 'canceled' } });
+        if (url === '/api/import-batches/owned-batch/cancel') return Response.json({ batch: { batchKey: 'owned-batch', status: 'canceled' } });
         if (url === '/api/import-folder-copies/owned/cancel') return Response.json({ folderCopy: { status: 'canceled' } });
         throw new Error('Unexpected fixture request: ' + url);
       },
@@ -1354,7 +1383,7 @@ async function assertBatchRequestScope() {
     const operationApi = { createOperationKey: () => 'owned-batch' };
     const { react, render } = createHookFixture();
     const { useBatchImportTask } = load('useBatchImportTask.ts', {
-      react, './workspaceClient': workspace, './importApi': importApi,
+      react, './apiErrors': errors, './workspaceClient': workspace, './importApi': importApi,
       './batchImportModel': load('batchImportModel.ts'),
       './importFolderApi': load('importFolderApi.ts', { './apiClient': apiClient }),
       './importJobModel': load('importJobModel.ts', {
@@ -1394,14 +1423,14 @@ async function assertBatchRequestScope() {
     assert.equal(await started.read(destination).release(), true);
     assert.deepEqual(started.transport.map(({ url }) => url), [
       '/api/import-batches', '/api/import-folder-copies', '/api/import-uploads',
-      '/api/import-batches', '/api/import-folder-copies', '/api/import-uploads',
+      '/api/import-uploads',
       '/api/import-batches/owned-batch/cancel', '/api/import-folder-copies/owned/cancel',
     ]);
-    assert.deepEqual(started.transport.map(({ scope }) => scope), Array(8).fill(origin));
+    assert.deepEqual(started.transport.map(({ scope }) => scope), Array(6).fill(origin));
     assert.ok(started.transport.every(({ operationKey }) => operationKey.startsWith('owned-batch:')));
-    assert.equal(started.transport[0].operationKey, started.transport[3].operationKey);
+    assert.equal(started.transport[2].operationKey, started.transport[3].operationKey);
     assert.equal(started.transport[0].signal, started.transport[2].signal);
-    assert.equal(started.transport[6].signal, undefined, 'Cleanup does not use an aborted dispatch signal.');
+    assert.equal(started.transport[4].signal, undefined, 'Cleanup does not use an aborted dispatch signal.');
   }
 }
 
@@ -1499,7 +1528,7 @@ function recoveryPanelFixture() {
   const workspaceClient = load('workspaceClient.ts', {}, { window: {
     localStorage: { getItem: (key) => key === 'biActiveWorkspaceKey' ? selectors.workspaceKey : selectors.userWorkspaceKey },
   } });
-  const scopeIsCurrent = (scope) => workspaceClient.hasSameScope(scope, displayedScope) && workspaceClient.isCurrentWorkspaceRequestScope(scope);
+  const scopeIsCurrent = (scope) => workspaceClient.hasSameScope(scope, displayedScope) && workspaceClient.hasSameScope(scope, selectors);
   const unexpected = () => { throw new Error('Unrelated recovery operation was called'); };
   const lists = [];
   const creations = [];
@@ -1720,7 +1749,7 @@ try {
     }, { window: { location: { reload: () => publications.push('reload') } } });
     const actions = () => render(() => useWorkspaceActions({
       requestScope: displayed,
-      scopeIsCurrent: (scope) => workspaceClient.hasSameScope(scope, displayed) && workspaceClient.isCurrentWorkspaceRequestScope(scope),
+      scopeIsCurrent: (scope) => workspaceClient.hasSameScope(scope, displayed) && workspaceClient.hasSameScope(scope, selectors),
       setUserWorkspaces: () => assert.fail('Sandbox creation cannot update parent workspaces.'),
       setWorkspaces: (workspaces) => publications.push(workspaces),
       requestDiscardDashboardChanges: (_label, action) => { confirm = action; },
@@ -1827,6 +1856,418 @@ try {
 } catch (error) {
   findings.push({ code: 'workspace-sandbox-create-scope', detail: String(error) });
 }
+// Read-only members can stop waiting without making a forbidden server mutation.
+async function testLocalCancellation() {
+  const ts = createRequire(path.join(projectRoot, 'frontend/package.json'))('typescript');
+  const read = (name) => fs.readFileSync(path.join(projectRoot, 'frontend/src', name), 'utf8');
+  const status = compileTypeScriptFixture(ts, read('operationStatus.ts'))({});
+  const scope = { workspaceKey: 'main', userWorkspaceKey: 'synthetic' };
+  for (const viewer of [true, false]) {
+    const calls = [];
+    const { react, render } = createHookFixture();
+    const modules = {
+      react, './apiErrors': {}, './operationStatus': status,
+      './operationApi': {
+        createOperationKey: () => 'review',
+        requestOperationCancel: async () => { calls.push('notify'); },
+        cancelOperationAndWait: async () => { calls.push('wait'); return { status: 'canceled' }; },
+      },
+      './workspaceClient': { getWorkspaceRequestScope: () => scope },
+    };
+    modules['./useLatestRequest'] = compileTypeScriptFixture(ts, hook)(modules);
+    const { useOperationRequest } = compileTypeScriptFixture(ts, operationHook)(modules, {
+      window: { setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {} },
+    });
+    const current = () => render(() => useOperationRequest('apparel-metrics', { localCancelOnly: viewer }));
+    const first = current().begin();
+    const receipt = await current().cancel();
+    assert.equal(receipt?.status, viewer ? undefined : 'canceled');
+    assert.equal(first.controller.signal.aborted, true);
+    assert.equal(current().isCurrent(first), false);
+    current().begin();
+    current().abandon();
+    assert.deepEqual(calls, viewer ? [] : ['wait', 'notify']);
+  }
+}
+await testLocalCancellation();
+
+async function testBatchFailureStatus() {
+  const ts = createRequire(path.join(projectRoot, 'frontend/package.json'))('typescript');
+  let state, refs, cursor;
+  const calls = [];
+  function compile(source) {
+    const exports = {};
+    new Function('require', 'exports', ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText)(name => modules[name], exports);
+    return exports;
+  }
+  const batchKey = 'batch-test';
+  const scope = { workspaceKey: 'main', userWorkspaceKey: 'synthetic' };
+  const preview = jobKey => ({ job: { ...scope, jobKey, status: 'preview-ready', planDigest: 'digest', preview: { headers: ['sku'] } } });
+  const success = jobKey => ({ job: { ...preview(jobKey).job, status: 'succeeded' },
+    importResult: { tableKey: 'orders', tableName: 'orders', importedRows: 1 } });
+  const api = {
+    reserveFirstImportBatch: async () => {
+      calls.push('reserve');
+      return { batch: { batchKey, status: 'reserved' } };
+    },
+    uploadImportFile: async file => {
+      calls.push('upload');
+      return { upload: { uploadToken: file.name } };
+    },
+    createImportJob: async spec => {
+      calls.push(spec.action);
+      return preview(spec.action === 'append' ? 'append' : spec.uploadToken);
+    },
+    commitImportJob: async key => { calls.push('commit'); return success(key); },
+    cancelImportJob: async key => { calls.push('cleanup:' + key); return {}; },
+    importJobIsTerminal: () => true,
+    cancelFirstImportBatch: async key => {
+      calls.push('cancel');
+      return { batch: { batchKey: key, status: 'canceled' } };
+    },
+  };
+  const modules = {
+    react: {
+      useRef: current => refs[cursor++] ??= { current }, useEffect: () => {}, useCallback: f => f,
+      useState: initial => [state ??= typeof initial === 'function' ? initial() : initial, change => { state = typeof change === 'function' ? change(state) : change; }],
+    },
+    './importApi': api,
+    './operationApi': { createOperationKey: () => batchKey },
+    './workspaceClient': compileTypeScriptFixture(ts, fs.readFileSync(path.join(projectRoot, 'frontend/src/workspaceClient.ts'), 'utf8'))(
+      {}, { window: { history: { state: { biScope: [scope.userWorkspaceKey, scope.workspaceKey] } } } },
+    ),
+    './useLatestRequest': { stableMutationFailureOutcome: e => e.committed === false ? 'known-failure' : 'unknown',
+      stableMutationErrorMessage: e => e.message },
+  };
+  modules['./batchImportModel'] = compile(batchImportModel);
+  modules['./importJobModel'] = compile(importJobModel);
+  const { ApiResponseError } = modules['./apiErrors'] = compile(fs.readFileSync(path.join(projectRoot, 'frontend/src/apiErrors.ts'), 'utf8'));
+  const { useBatchImportTask } = compile(batchImportTask);
+  const files = [{ name: 'a.csv' }, { name: 'b.csv' }];
+  function reset() { state = undefined; refs = []; calls.length = 0; }
+  function render(locked = false) {
+    cursor = 0;
+    const task = useBatchImportTask(scope, locked);
+    if (task.requestScope) return task;
+    task.replaceFiles(files, scope);
+    cursor = 0;
+    return useBatchImportTask(scope, locked);
+  }
+  reset();
+  assert.equal(render(true).exitBlocked, true, 'a grouped import must also block unload');
+  for (const status of ['failed', 'canceled', 'preview-stale', 'disconnected']) {
+    reset();
+    api.fetchImportJob = async jobKey => {
+      if (status === 'disconnected') throw new Error('response lost');
+      return { job: { jobKey, status } };
+    };
+    await render().run();
+    const task = render();
+    const unknown = status === 'disconnected';
+    assert.equal(task.phase, unknown ? 'outcome-unknown' : 'failed', status);
+    assert.equal(task.exitBlocked, true, 'closing the panel must not orphan a batch');
+    assert.equal(task.canRelease, !unknown);
+    if (!unknown) await task.run();
+    assert.equal(await task.release(), !unknown);
+    assert.deepEqual(calls, ['reserve', 'upload', 'create', ...unknown ? [] : ['cleanup:a.csv', 'cancel']]);
+  }
+  reset();
+  const upload = api.uploadImportFile;
+  api.uploadImportFile = async () => { throw new ApiResponseError('empty file', '', null, 400); };
+  await render().run();
+  assert.equal(render().phase, 'failed');
+  assert.equal(await render().release(), true, 'a rejected upload has not written any rows');
+  reset();
+  api.uploadImportFile = async (_, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('stopped', 'AbortError')));
+  });
+  const running = render().run();
+  await Promise.resolve();
+  await render().cancel();
+  await running;
+  assert.equal(render().phase, 'canceled');
+  assert.equal(render().exitBlocked, true);
+  const release = api.cancelFirstImportBatch;
+  api.cancelFirstImportBatch = async () => { throw new Error('reply lost'); };
+  assert.equal(await render().release(), false);
+  assert.equal(render().exitBlocked, true);
+  api.cancelFirstImportBatch = async () => { throw new ApiResponseError('wrong route', '', null, 404, false); };
+  assert.equal(await render().release(), false);
+  api.cancelFirstImportBatch = async () => { throw new ApiResponseError('replaced', 'IMPORT_RUNTIME_NOT_FOUND', null, 404, false); };
+  assert.equal(await render().release(), true, 'the original reservation was already replaced in another tab');
+  api.cancelFirstImportBatch = release;
+  api.uploadImportFile = upload;
+  reset();
+  let dropAppend = true;
+  api.fetchImportJob = async key => {
+    if (key === 'append' && dropAppend) { dropAppend = false; throw new Error('append reply lost'); }
+    return key === 'b.csv' || (!calls.includes('commit') && key !== 'append') ? preview(key) : success(key);
+  };
+  api.completeFirstImportBatch = async key => {
+    const retry = calls.includes('complete');
+    calls.push('complete');
+    if (!retry) throw new Error('completion reply lost');
+    return { batch: { batchKey: key, status: 'completed' } };
+  };
+  await render().run();
+  assert.equal(render().phase, 'outcome-unknown');
+  assert.equal(await render().release(), false);
+  await render().run();
+  assert.equal(render().completing, true);
+  assert.equal(await render().release(), false);
+  await render().run();
+  assert.equal(render().phase, 'succeeded');
+  assert.equal(render().exitBlocked, false);
+  assert.equal(render().groups[0].importedRows, 2);
+  assert.deepEqual(calls, ['reserve', 'upload', 'create', 'commit', 'upload', 'create', 'append', 'cleanup:b.csv', 'complete', 'complete']);
+
+  reset();
+  const signal = new AbortController().signal;
+  const uploadKeys = [];
+  api.uploadImportFile = async (file, options) => {
+    uploadKeys.push(options.operationKey);
+    if (uploadKeys.length === 2) throw new Error('upload reply lost');
+    return upload(file);
+  };
+  await render().groupUpload(0, signal);
+  await render().groupUpload(0, signal);
+  await assert.rejects(render().groupUpload(1, signal), /upload reply lost/);
+  await render().run();
+  assert.deepEqual(uploadKeys, [batchKey + ':upload:0', batchKey + ':upload:1', batchKey + ':upload:1'],
+    'serial fallback reuses confirmed group uploads and replays a lost response with its original key');
+  assert.equal(render().groups[0].importedRows, 2);
+
+  const { usePersistentImportTask } = compile(persistentImportTask);
+  function single() { cursor = 0; return usePersistentImportTask(); }
+  reset();
+  api.uploadImportFile = async () => { throw new ApiResponseError('empty file', '', null, 400); };
+  await single().direct(files[0], { action: 'create' }, 'create');
+  assert.equal(single().phase, 'failed', 'an upload refusal cannot have started a job');
+  api.uploadImportFile = upload;
+  reset();
+  api.fetchImportJob = async key => preview(key);
+  api.commitImportJob = async () => { calls.push('expired'); throw Object.assign(new Error('expired'), { committed: false }); };
+  await single().preview(files[0], { action: 'create' }, 'create');
+  await single().direct(files[0], { action: 'create' }, 'create');
+  assert.equal(single().phase, 'failed');
+  await single().direct(files[0], { action: 'create' }, 'create');
+  assert.deepEqual(calls, ['upload', 'create', 'expired', 'create'], 'a failed plan must never be recommitted');
+  reset();
+  const createJob = api.createImportJob;
+  const requests = [];
+  api.createImportJob = async spec => { requests.push([spec.action, spec.execution]); return createJob(spec); };
+  const replace = { action: 'replace', tableKey: 'orders' };
+  const recheck = () => single().preview(files[0], replace, 'replace');
+  const submit = () => single().direct(files[0], replace, 'replace');
+  await recheck();
+  await submit();
+  assert.equal(single().intent, 'commit');
+  assert.equal(single().phase, 'failed');
+  const retry = new Function('importTask', 'canPreview', 'previewCurrentImportRule', 'submitImport',
+    'return ' + tableImportPanel.match(/onRetry=\{([^}]+)\}/)[1]);
+  assert.equal(retry(single(), false, recheck, submit), undefined, 'no file left to re-preview');
+  await retry(single(), true, recheck, submit)();
+  assert.deepEqual(requests, [['replace', 'preview'], ['replace', 'preview']],
+    'retry after an expired plan must never issue direct replacement');
+  api.createImportJob = createJob;
+  for (const failure of [new Error('reply lost'), new ApiResponseError('conflict', '', null, 409)]) {
+    reset();
+    api.fetchImportJob = async key => preview(key);
+    api.commitImportJob = async () => { calls.push('commit'); throw failure; };
+    await single().preview(files[0], { action: 'create' }, 'create');
+    await single().direct(files[0], { action: 'create' }, 'create');
+    assert.equal(single().phase, 'outcome-unknown');
+    api.fetchImportJob = async key => success(key);
+    await single().direct(files[0], { action: 'create' }, 'create');
+    assert.equal(single().phase, 'succeeded');
+    assert.deepEqual(calls, ['upload', 'create', 'commit'], 'an uncertain commit must resolve its original job');
+  }
+
+  reset();
+  const buttons = new Map();
+  const jsx = (tag, props) => { if (tag === 'button') buttons.set(props.children, props.onClick); return props; };
+  modules['react/jsx-runtime'] = { jsx, jsxs: jsx };
+  modules['./Button'] = { __esModule: true, default: 'button' };
+  const reservation = { batchKey, revision: 'v1', activeJobs: 1, succeededFiles: 2, createdAt: 'test' };
+  let mount, updated = false;
+  modules['./apiClient'] = {
+    request: async (url, options) => {
+      assert.ok(options.signal instanceof AbortSignal);
+      calls.push(url);
+      return { batch: { ...reservation } };
+    },
+    parseJsonResponse: value => value,
+    postJson: async (url, payload) => {
+      calls.push([url, payload]);
+      if (!updated) { updated = true; reservation.revision = 'v2'; throw new Error('revision changed'); }
+      return { batch: { batchKey, status: 'canceled' } };
+    },
+  };
+  modules['./importApi'] = compile(importApi);
+  modules['./useLatestRequest'] = compile(hook);
+  modules.react.useEffect = effect => { mount = effect; };
+  modules.react.useState = initial => {
+    const ref = modules.react.useRef(initial);
+    return [ref.current, value => { ref.current = value; }];
+  };
+  const notice = compile(fs.readFileSync(path.join(projectRoot, 'frontend/src/ImportReservation.tsx'), 'utf8')).default;
+  function draw() { cursor = 0; buttons.clear(); return notice(); }
+  async function click(label) {
+    buttons.get(label)();
+    await new Promise(resolve => setImmediate(resolve));
+    draw();
+  }
+  assert.equal(draw(), null);
+  mount();
+  await new Promise(resolve => setImmediate(resolve));
+  draw();
+  assert.deepEqual([...buttons.keys()], ['刷新状态']);
+  reservation.activeJobs = 0;
+  await click('刷新状态');
+  await click('释放上次导入预留');
+  await click('取消');
+  assert.deepEqual(calls, ['/api/import-batches', '/api/import-batches']);
+  for (const revision of ['v1', 'v2']) {
+    await click('释放上次导入预留');
+    await click('确认释放此批次');
+    assert.deepEqual(calls.findLast(Array.isArray), ['/api/import-batches/batch-test/cancel', { expectedRevision: revision }]);
+    if (revision === 'v1') {
+      assert.equal(calls.at(-1), '/api/import-batches');
+      assert.equal(calls.filter(Array.isArray).length, 1, 'a failed release must only re-read, never auto-retry');
+      assert.equal(buttons.has('确认释放此批次'), false);
+    }
+  }
+  assert.equal(draw(), null);
+}
+await testBatchFailureStatus();
+
+// Render the import follow-up with local synthetic metadata. Only the UI boundaries are replaced.
+function testImportReuse() {
+  const require = createRequire(path.join(projectRoot, 'frontend/package.json'));
+  const ts = require('typescript');
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const buttons = new Map();
+  const modules = new Map();
+  let tableSelector;
+  let selectedTable = '';
+  function load(name) {
+    if (name === 'react') return { ...React, useState: () => [selectedTable, (key) => { selectedTable = key; }] };
+    if (name === './importApi') return {};
+    if (name === './Button') return { __esModule: true, default: ({ children, onClick }) => {
+      buttons.set(React.Children.toArray(children).join(''), onClick);
+      return children;
+    } };
+    if (name.endsWith('/select')) return { __esModule: true, default: (props) => { tableSelector = props; return null; } };
+    if (!name.startsWith('.')) return require(name);
+    if (modules.has(name)) return modules.get(name);
+    const source = path.join(projectRoot, 'frontend/src', name);
+    const file = fs.existsSync(source + '.ts') ? source + '.ts' : source + '.tsx';
+    const module = { exports: {} };
+    modules.set(name, module.exports);
+    const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText;
+    new Function('require', 'module', 'exports', js)(load, module, module.exports);
+    return module.exports;
+  }
+  modules.set('./apiClient', { postJson: (url, body, options) => ({ url, body, options }) });
+  const { runGroupPreview, submitFileGroups } = load('./groupedImportApi');
+  const requestScope = { userWorkspaceKey: 'owner-test', workspaceKey: 'sandbox' };
+  const intent = { batchKey: 'grouped-test-001', files: [] };
+  const seal = { token: 'test-seal', plan: [] };
+  for (const lookup of [false, true]) {
+    const operationKey = lookup ? 'lookup' : 'write';
+    const { signal } = new AbortController();
+    assert.deepEqual(runGroupPreview(intent, operationKey, requestScope, signal), {
+      url: '/api/grouped-import/preview', body: { intent }, options: { operationKey, signal, requestScope },
+    });
+    const { body, options } = submitFileGroups(intent, seal, operationKey, requestScope, lookup, signal);
+    assert.deepEqual(body, { intent, ...seal, confirm: !lookup, replayOnly: lookup, requestKey: 'grouped-test-001:commit' });
+    assert.deepEqual(options, { operationKey, signal, requestScope, headers: { 'X-BI-Request-Key': body.requestKey } });
+  }
+  const { ImportUpdateChoices } = load('./ImportUpdateChoices');
+  const { default: ImportAnalysis } = load('./ImportAnalysis');
+  const { default: ImportMergePreview } = load('./ImportMergePreview');
+  const render = (component, props) => {
+    buttons.clear();
+    return renderToStaticMarkup(React.createElement(component, props));
+  };
+  const sales = { tableKey: 'sales', moduleKey: 'order-table', name: '订单明细' };
+  const returns = { tableKey: 'returns', moduleKey: 'refund-table', name: '售后明细' };
+  const tables = [sales, returns];
+  const policy = { tableKey: 'sales', uniqueFields: ['订单号', 'SKU'], conflictRule: 'fillEmpty' };
+  const job = { ...sales, filename: '订单_2026-12-11.xlsx', action: 'merge', status: 'succeeded',
+    createdAt: '2026-12-11T08:00:00', committedAt: '2026-12-11T08:45:00', updatedAt: '2026-12-11T09:00:00' };
+  const view = { ...sales, viewKey: 'v', name: '日销售' };
+  const relation = { relationKey: 'check', name: '核对退款', leftTableKey: 'other', rightTableKey: 'sales', enabled: true,
+    validation: { status: 'validated', validatedAt: '2026-12-11T08:30:00' } };
+  const payload = {
+    summary: { tableCounts: { sales: 8 } },
+    config: {
+      navigation: tables, tableImportPolicies: [policy], importJobs: [job], relationships: [relation], tableViews: [view],
+      dashboards: ['direct', 'via-view', 'via-relation', 'unrelated'].map((key) => ({ key, name: key })),
+      dashboardModules: [
+        { dashboardKey: 'direct', sourceKey: 'sales' },
+        { dashboardKey: 'via-view', config: { viewKey: 'v' } },
+        { dashboardKey: 'via-relation', config: { dataMode: 'relationship', relationship: relation } },
+        { dashboardKey: 'unrelated', sourceKey: 'returns' },
+      ],
+    },
+  };
+  const calls = [];
+  const choices = { payload, tables, filename: '订单_2026-12-12.csv', onChoose: (...args) => calls.push(args) };
+  assert.match(render(ImportUpdateChoices, choices), /订单明细.*订单号 \+ SKU.*仅补齐空值/);
+  assert.deepEqual(calls, [], 'suggestions cannot select a target or execute an import');
+  buttons.get('设置合并')();
+  assert.deepEqual(calls.pop(), ['sales', 'merge']);
+  assert.equal(render(ImportUpdateChoices, { ...choices, tables: [returns] }), '');
+  const currentRulePreview = { ...policy, quality: { validKeyRows: 10, totalRows: 10 },
+    mergePlan: { canEstimate: true, insertedRows: 3, updatedRows: 2, skippedRows: 5, ...policy } };
+  const preview = { ...policy, targetTableKey: 'sales', currentRulePreview };
+  assert.match(render(ImportMergePreview, preview), /预计新增.*预计补齐.*预计跳过/);
+  assert.doesNotMatch(render(ImportMergePreview, { ...preview, uniqueFields: ['SKU'] }), /预计新增/);
+  const navigation = Object.fromEntries(['selectView', 'selectDashboard', 'createPivotViewFromSource', 'openImportFollowUpTable',
+    'openImportFollowUpRelationships'].map((key) => [key, (...args) => calls.push([key, ...args])]));
+  const props = { payload, tables, navigation, onClose: () => calls.push('closed') };
+  const html = render(ImportAnalysis, props);
+  assert.match(html, /核对退款/);
+  assert.match(html, /日销售.*direct.*via-view.*via-relation/);
+  assert.doesNotMatch(html, /unrelated/);
+  buttons.get('打开视图 · 日销售')();
+  buttons.get('打开看板 · via-view')();
+  assert.deepEqual(calls.splice(0), ['closed', ['selectView', view], 'closed', ['selectDashboard', 'via-view']]);
+  assert.deepEqual(tableSelector.optionList.map(({ value }) => value), ['sales', 'returns']);
+  tableSelector.onChange('returns');
+  assert.doesNotMatch(render(ImportAnalysis, props), /日销售|核对退款/);
+  buttons.get('新建透视视图')();
+  buttons.get('检查字段')();
+  buttons.get('查看关联')();
+  assert.deepEqual(calls.splice(0), [
+    'closed', ['createPivotViewFromSource', returns], 'closed', ['openImportFollowUpTable', returns, 'tableFields'],
+    'closed', ['openImportFollowUpRelationships', returns],
+  ]);
+  assert.doesNotMatch(render(ImportAnalysis, { ...props, readOnly: true }), /新建透视视图|检查字段/);
+  assert.equal(render(ImportAnalysis, { ...props, tables: [] }), '');
+  relation.validation.validatedAt = '2026-12-11T08:50:00';
+  job.result = { relationshipValidationReceipts: [{ relationKey: 'check', status: 'validated' }] };
+  assert.doesNotMatch(render(ImportAnalysis, { ...props, tables: [sales] }), /核对退款/, 'a validated import receipt clears the pending check');
+  delete job.committedAt;
+  job.createdAt = '2026-12-11T08:55:00';
+  assert.doesNotMatch(render(ImportAnalysis, { ...props, tables: [sales] }), /核对退款/, 'a matching validation receipt prevents a false alarm on legacy timing');
+  job.createdAt = '2026-12-11T08:00:00';
+  job.result = {};
+  job.status = 'failed';
+  assert.equal(render(ImportUpdateChoices, choices), '');
+  const updated = render(ImportAnalysis, { ...props, tables: [sales], result: { beforeRows: 8, afterRows: 11 } });
+  assert.doesNotMatch(updated, /核对退款/, 'failed attempts do not change the source');
+  assert.match(updated, /净变化 \+3 行/);
+}
+try { testImportReuse(); } catch (error) {
+  findings.push({ rule: 'import-reuse-rendering', detail: error.stack || String(error) });
+}
 
 console.log(JSON.stringify({
   ok: findings.length === 0,
@@ -1842,6 +2283,9 @@ console.log(JSON.stringify({
     batchImportTask: 'frontend/src/useBatchImportTask.ts',
     batchImportFlow: 'frontend/src/BatchImportFlow.tsx',
     importTaskReceipt: 'frontend/src/ImportTaskReceipt.tsx',
+    importAnalysis: 'frontend/src/ImportAnalysis.tsx',
+    importUpdateChoices: 'frontend/src/ImportUpdateChoices.tsx',
+    importMergePreview: 'frontend/src/ImportMergePreview.tsx',
     jobsWorkspace: 'frontend/src/JobsWorkspace.tsx',
     formulaManagementPanel: 'frontend/src/FormulaManagementPanel.tsx',
     businessKnowledgePanel: 'frontend/src/BusinessKnowledgePanel.tsx',

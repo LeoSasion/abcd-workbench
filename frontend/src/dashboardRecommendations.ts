@@ -124,7 +124,7 @@ function defaultMeasureAggregation(field: string, ...typeHints: unknown[]): 'sum
     : 'sum';
 }
 
-function buildRecommendationMeasureCandidates(
+export function buildRecommendationMeasureCandidates(
   payload: DashboardDataPayload,
   tableKey: string,
   rows: Array<Record<string, unknown>>,
@@ -213,7 +213,7 @@ function buildRecommendationMeasureCandidates(
     const semanticNumeric = semanticRole === 'measure';
     if (!inferredNumeric && !profileNumeric && !configuredNumeric && !semanticNumeric) continue;
     const basis: string[] = [];
-    if (semanticRole === 'measure') basis.push('语义角色：指标');
+    if (semanticRole === 'measure') basis.push('字段用途为数值');
     if (configuredNumeric) basis.push(`字段类型：${configuredType}`);
     if (profileNumeric && profileHasValues && profile) basis.push(fieldProfileNumericEvidence(profile.numericRatio));
     else if (profileNumericType) basis.push('字段画像声明为数值');

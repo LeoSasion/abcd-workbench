@@ -1,0 +1,13 @@
+.gi-panel { color: var(--bi-text); font-size: 14px; }
+.gi-panel .batch-import-actions { gap: 10px; }
+.gi-panel .batch-import-head-actions { flex-wrap: wrap; }
+.gi-status,.gi-groups details,.gi-files { border: 1px solid var(--bi-border-soft); background: var(--bi-surface); border-radius: 14px; padding: 14px 16px; overflow-wrap: anywhere; }
+.gi-status { display: grid; gap: 8px; border-left: 4px solid var(--bi-accent); }
+.gi-status span,.gi-files { color: var(--bi-muted); }
+.gi-status progress { accent-color: var(--bi-accent); width: 100%; }
+.gi-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; align-items: start; }
+.gi-groups summary { cursor: pointer; font-weight: 650; }
+.gi-groups details > div { display: flex; justify-content: space-between; gap: 6px; border-top: 1px solid var(--bi-border-soft); padding: 7px 0 0; margin-top: 7px; font-size: 13px; }
+.gi-groups b { white-space: nowrap; color: var(--bi-accent); }
+.gi-files { display: grid; gap: 6px; max-height: 320px; overflow: auto; }
+.gi-status [role=alert],.gi-groups details > strong { color: var(--bi-danger); }

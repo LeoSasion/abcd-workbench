@@ -26,26 +26,49 @@ function readWorkspaceSelector(storageKey: string, defaultKey: string): string {
   }
 }
 
-export function getActiveWorkspaceKey(): string {
-  return readWorkspaceSelector('biActiveWorkspaceKey', DEFAULT_WORKSPACE_KEY);
+// The two selectors belong to the rendered document. Other tabs can set the
+// preference for a new window, but must never retarget an already open editor.
+function readPageScope(): [string, string] {
+  const saved = typeof window === 'undefined' ? undefined : window.history?.state?.biScope;
+  if (saved !== undefined) {
+    return Array.isArray(saved) && saved.length === 2 && saved.every(key => typeof key === 'string' && WORKSPACE_KEY_PATTERN.test(key))
+      ? [saved[0], saved[1]] : ['', ''];
+  }
+  return [readWorkspaceSelector('biActiveUserWorkspaceKey', DEFAULT_USER_WORKSPACE_KEY),
+    readWorkspaceSelector('biActiveWorkspaceKey', DEFAULT_WORKSPACE_KEY)];
 }
 
-export function setActiveWorkspaceKey(workspaceKey: string): void {
-  if (typeof window === 'undefined') return;
-  const key = String(workspaceKey || '').trim().toLowerCase();
-  if (!WORKSPACE_KEY_PATTERN.test(key)) throw new Error('工作区键格式错误');
-  window.localStorage.setItem('biActiveWorkspaceKey', key);
+const [owner, sandbox] = readPageScope();
+export const getActiveWorkspaceKey = () => sandbox;
+export const getActiveUserWorkspaceKey = () => owner;
+
+export function acceptWorkspaceScope(user: string, workspace: string, data?: { userWorkspaceKey: string; key: string }) {
+  if (!owner || !sandbox || user !== owner || workspace !== sandbox || data?.userWorkspaceKey !== owner || data.key !== sandbox) {
+    throw new WorkspaceSelectorError();
+  }
+  const { biSwitch, ...state } = window.history.state ?? {};
+  window.history.replaceState({ ...state, biScope: [owner, sandbox] }, '');
+  // An old tab refreshing must not replace a newer window's preference.
+  if (biSwitch) {
+    window.localStorage.setItem('biActiveUserWorkspaceKey', owner);
+    window.localStorage.setItem('biActiveWorkspaceKey', sandbox);
+  }
 }
 
-export function getActiveUserWorkspaceKey(): string {
-  return readWorkspaceSelector('biActiveUserWorkspaceKey', DEFAULT_USER_WORKSPACE_KEY);
+let pendingScope: [string, string] | undefined;
+function prepareWorkspaceNavigation() {
+  const next = pendingScope;
+  pendingScope = undefined;
+  // A cancelled unload leaves this document alive. A later ordinary reload
+  // must open the original pair, not the target of the cancelled switch.
+  window.history.replaceState({ ...window.history.state, biScope: next ?? [owner, sandbox], biSwitch: !!next }, '');
 }
 
-export function setActiveUserWorkspaceKey(userWorkspaceKey: string): void {
-  if (typeof window === 'undefined') return;
-  const key = String(userWorkspaceKey || '').trim().toLowerCase();
-  if (!WORKSPACE_KEY_PATTERN.test(key)) throw new Error('用户工作区键格式错误');
-  window.localStorage.setItem('biActiveUserWorkspaceKey', key);
+export function reloadInWorkspace(workspaceKey: string, userKey = owner) {
+  if (!WORKSPACE_KEY_PATTERN.test(workspaceKey) || !WORKSPACE_KEY_PATTERN.test(userKey)) throw new WorkspaceSelectorError();
+  pendingScope = [userKey, workspaceKey];
+  window.addEventListener('beforeunload', prepareWorkspaceNavigation);
+  window.location.reload();
 }
 
 export type WorkspaceRequestScope = { userWorkspaceKey: string; workspaceKey: string };

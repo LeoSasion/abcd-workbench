@@ -178,8 +178,14 @@ background: var(--bi-success-soft, var(--bi-bg-subtle));
 .relationship-navigator-footer:focus-visible,
 .relationship-inspector-section-head button:focus-visible { outline: 2px solid var(--bi-accent); outline-offset: 1px; }
 .relationship-navigator-item-head { min-width: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
-.relationship-navigator-item-head > strong { min-width: 0; overflow: hidden; font-size: 12px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
-.relationship-navigator-item > span:last-child { display: block; margin-top: 4px; overflow: hidden; color: var(--bi-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.relationship-navigator-item-head > strong { min-width: 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.relationship-navigator-item > span:not(:first-child) { display: block; margin-top: 3px; color: var(--bi-muted-strong); font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+.relationship-asset-navigator-host { flex-direction: column; }
+.relationship-asset-navigator-host > nav { flex: 1; }
+.relationship-page-tabs { display: flex; border-bottom: 1px solid var(--bi-border-soft); }
+.relationship-page-tabs button { flex: 1; padding: 9px 4px; color: var(--bi-muted); background: var(--bi-panel); border: 0; cursor: pointer; }
+.relationship-page-tabs [aria-pressed=true] { background: var(--bi-surface); color: var(--bi-text); box-shadow: inset 0 -2px var(--bi-accent-strong); font-weight: 650; }
+
 .relationship-status-label { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; color: var(--bi-muted-strong); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .relationship-status-label svg { width: 13px; height: 13px; }
 .relationship-status-label.validated { color: var(--bi-accent-strong); }
@@ -205,13 +211,10 @@ html[data-bi-theme-mode=dark]:root .bi-shell .relationship-status-label.system-r
 .relationship-canvas-toolbar { flex: 0 0 auto; min-height: 52px; padding: 7px 10px 7px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--bi-border-soft); background: var(--bi-surface); }
 .relationship-canvas-toolbar > div:first-child strong { display: block; margin-top: 2px; color: var(--bi-text); font-size: 13px; }
 .relationship-canvas-controls { display: flex; align-items: center; gap: 7px; }
-.relationship-canvas-controls > label { display: inline-flex; align-items: center; gap: 5px; color: var(--bi-muted-strong); font-size: 12px; white-space: nowrap; cursor: pointer; }
-.relationship-canvas-controls input { width: 13px; height: 13px; accent-color: var(--bi-accent-strong); }
 .relationship-canvas-controls .relationship-filter-segments button { display: inline-flex; align-items: center; gap: 4px; }
 .relationship-canvas-controls .relationship-filter-segments svg { width: 12px; height: 12px; }
 .relationship-canvas-stage { position: relative; flex: 1 1 auto; min-height: 0; padding: 9px; overflow: hidden; }
 .relationship-canvas-stage :is(.relationship-graph,.relationship-model-canvas) { width: 100%; height: 100%; min-height: 0; border-radius: 6px; }
-.relationship-canvas-stage.hide-canvas-fields :is(.relationship-graph-node > small,.relationship-table-fields) { display: none; }
 .relationship-canvas-legend { position: absolute; z-index: 4; right: 15px; bottom: 15px; padding: 5px 7px; display: flex; align-items: center; gap: 9px; border: 1px solid var(--bi-border-soft); border-radius: 5px; background: color-mix(in srgb,var(--bi-surface) 94%,transparent); box-shadow: 0 2px 8px rgba(17,54,61,.06); pointer-events: none; }
 
 .relationship-edge-detail.relationship-inspector { max-height: none; padding: 0; display: flex; flex-direction: column; overflow: auto; border: 0; border-radius: 0; background: var(--bi-surface); overscroll-behavior: contain; scrollbar-gutter: stable; }

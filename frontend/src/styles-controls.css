@@ -272,6 +272,23 @@ border-color: var(--bi-danger-border);
 background: var(--bi-danger-soft);
 color: var(--bi-danger);
 }
+.dependent-views {
+  padding: 14px;
+  background: var(--bi-warning-soft);
+  border: 1px solid var(--bi-warning-border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.dependent-views p { margin: 6px 0 12px; font-size: 13px; line-height: 1.6; }
+.dependent-views ul { padding: 0; margin: 0; max-height: 32vh; overflow: auto; }
+.dependent-views li {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  border-top: 1px solid var(--bi-warning-border);
+  padding: 9px 0;
+}
+.dependent-views li span { font-size: 13px; text-align: right; }
 .config-code-textarea {
 border-color: var(--bi-border);
 border-radius: var(--bi-radius);
@@ -1232,7 +1249,7 @@ color: var(--bi-on-accent) !important;
 .toolbar-actions .semi-button:last-child.semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled) * {
 color: var(--bi-on-accent) !important;
 }
-.semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):not(.semi-button-borderless):hover,
+.semi-button-primary:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):not(.semi-button-borderless, .semi-button-light):hover,
 .semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):not(.semi-button-primary-disabled):hover,
 .toolbar-action-button.primary:not(:disabled):hover,
 .canvas-empty-actions .semi-button-solid:not(.semi-button-danger):not(.semi-button-warning):not(.semi-button-disabled):hover,
@@ -1507,6 +1524,10 @@ transition: none !important;
 animation: none !important;
 }
 }
+/* Keep the warning label legible when the config finishes loading. */
+.config-code-actions .semi-button-warning {
+transition-property: box-shadow, transform;
+}
 .config-code-actions .semi-button:not(.semi-button-warning):not(.semi-button-danger),
 .relationship-actions .semi-button:not(.semi-button-danger),
 .job-log-actions .semi-button:not(.semi-button-danger),
@@ -1600,7 +1621,7 @@ box-shadow: none !important;
 .widget-card .widget-actions .semi-button * {
 color: currentColor !important;
 }
-:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"],
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:not(:where([role="switch"])),
 :is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"] {
 box-sizing: border-box !important;
 width: 16px !important;
@@ -1619,20 +1640,20 @@ appearance: none !important;
 box-shadow: none !important;
 cursor: pointer;
 }
-:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"] {
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:not(:where([role="switch"])) {
 border-radius: 4px !important;
 }
 :is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"] {
 border-radius: 50% !important;
 }
-:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]::after,
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:not(:where([role="switch"]))::after,
 :is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]::after {
 content: "";
 display: block;
 transform: scale(0);
 transition: transform 140ms ease-out;
 }
-:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]::after {
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:not(:where([role="switch"]))::after {
 width: 4px;
 height: 8px;
 border: solid var(--bi-surface);
@@ -1646,34 +1667,34 @@ height: 6px;
 border-radius: 50%;
 background: var(--bi-surface);
 }
-:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:checked,
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:not(:where([role="switch"])):checked,
 :is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]:checked {
 border-color: var(--bi-accent) !important;
 background: var(--bi-accent) !important;
 }
-:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:checked::after {
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:not(:where([role="switch"])):checked::after {
 transform: rotate(45deg) scale(1);
 }
 :is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]:checked::after {
 transform: scale(1);
 }
-:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:hover,
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:not(:where([role="switch"])):hover,
 :is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]:hover {
 border-color: var(--bi-accent-border) !important;
 }
-:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:focus-visible,
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:not(:where([role="switch"])):focus-visible,
 :is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]:focus-visible {
 outline: 3px solid color-mix(in srgb, var(--bi-accent) 18%, transparent) !important;
 outline-offset: 2px !important;
 }
-:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:disabled,
+:is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="checkbox"]:not(:where([role="switch"])):disabled,
 :is(.bi-shell, .semi-sidesheet, .semi-modal) input[type="radio"]:disabled {
 border-color: var(--bi-border-soft) !important;
 background: var(--bi-panel) !important;
 color: var(--bi-muted) !important;
 cursor: not-allowed;
 }
-.bi-shell input[type="checkbox"]:disabled::after,
+.bi-shell input[type="checkbox"]:not(:where([role="switch"])):disabled::after,
 .bi-shell input[type="radio"]:disabled::after {
 opacity: 0.65;
 }

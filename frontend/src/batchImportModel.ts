@@ -22,6 +22,7 @@ export type BatchImportFileItem = {
   groupIndex: number | null;
   upload: ImportUploadReceipt | null;
   previewJobKey: string;
+  appendJobKey?: string;
   planDigest: string;
   result: ModuleImportResult | null;
 };

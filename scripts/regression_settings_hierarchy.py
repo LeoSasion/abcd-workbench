@@ -757,6 +757,20 @@ with tempfile.TemporaryDirectory(prefix="abcd-domain-packs-", dir=TEMP_ROOT) as 
     assert [item["packKey"] for item in provider_catalog["packs"]] == ["generic-demo"]
     assert provider_catalog["packs"][0]["providerKey"] == "test-provider-a"
     assert provider_catalog["packs"][0]["readOnly"] is False
+
+    class InvalidEquivalenceProvider(RecordingProvider):
+        def list_snapshots(self, scope):
+            snapshots, diagnostics = super().list_snapshots(scope)
+            snapshots[0]["vocabulary"]["fieldEquivalences"] = [{"kind": "未定义"}]
+            return snapshots, diagnostics
+
+    bad_rules = list_web_agent_domain_pack_catalog(
+        scope=WEB_AGENT_SCOPE, providers=[InvalidEquivalenceProvider(provider_a)],
+    )
+    assert bad_rules["packs"] == []
+    assert bad_rules["diagnostics"][0]["code"] == "DOMAIN_PACK_INVALID"
+    assert bad_rules["diagnostics"][0]["path"] == "generic-demo"
+
     resolution = resolve_web_agent_domain_pack(
         "generic-demo",
         scope=WEB_AGENT_SCOPE,

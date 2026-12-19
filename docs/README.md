@@ -1,6 +1,6 @@
 # ABCD 文档索引
 
-更新时间：2026-07-31
+更新时间：2026-12-12
 
 本页是当前文档的唯一导航和事实归属表。运行状态以代码、CLI 和目标沙盒的实时回执为准；研究材料、合成样本与历史提交不能覆盖当前产品事实。
 
@@ -17,6 +17,7 @@
 | --- | --- | --- |
 | 产品事实 | [产品总纲](product/scope.md) | 已交付能力、稳定规则、边界与非目标 |
 | 已授权开发目标 | [产品路线图](product/roadmap.md) | 用户已授权目标、范围、验收与回滚；不收候选建议或观察项 |
+| 关联建模 | [关联建模](product/relationship-modeling.md) | 补字段规则、字段等价证据、空闲续跑及模板操作 |
 | 设计 | [DESIGN.md](../DESIGN.md) | 信息架构、布局、视觉与可访问性约束 |
 | 工作区 | [工作区模型](architecture/workspaces.md) | 用户工作区、沙盒、角色、认证与生命周期 |
 | Agent 体系 | [三层 Agent 体系架构](architecture/agent-system.md) | CodingAgent、CLIAgent、WebAgent 的身份与依赖，AI Assistant 所属关系和共享能力边界 |
@@ -25,6 +26,9 @@
 | WebAgent | [WebAgent 架构与运行闭环](architecture/web-agent.md) | WebAgent 应用层、API、run/session、上下文回执、工作流、动作安全和恢复 |
 | 领域包格式 | [领域包格式与发布合同](reference/web-agent/domain-pack-contract.md) | 七文件格式、schema、摘要、受限 Patch、校验和发布合同 |
 | 质量 | [质量检查](quality/checks.md) | 预检、回归、浏览器、运行态和发布检查分层 |
+| 质量 | [服装电商指标验收](quality/apparel-metrics.md) | 合成七表的口径与校验方法 |
+| 历史 | [里程碑索引](archive/README.md) | 已完成的里程碑 |
+| 经营分析 | [看板与复盘入口](product/scope.md#经营看板和日常复盘)、[开发与验收](quality/data-trust.md) | 模板及自动复盘的使用方式、指标核验、实现边界与合成反例 |
 | 服务运行 | [服务手册](runbooks/server.md) | 8765 启停、部署、健康检查和排障 |
 | 数据保护 | [备份恢复](runbooks/backup-restore.md) | 备份范围、恢复演练和安全限制 |
 | 聚水潭采集（暂停） | [聚水潭导出采集](runbooks/jushuitan-export.md) | 网页与直接脚本入口的暂停边界、留存资产和恢复条件 |

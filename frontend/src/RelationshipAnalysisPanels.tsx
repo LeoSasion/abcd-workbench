@@ -1,4 +1,5 @@
 import Button from './Button';
+import { RelationshipEffectButton } from './RelationshipEffectButton';
 import { IconHistogram, IconPlus } from '@douyinfe/semi-icons';
 
 import { formatCompactNumber } from './dashboardModel';
@@ -140,6 +141,7 @@ export function RelationshipPreviewPanel({
     <div className="relationship-preview">
       <div className="relationship-preview-head">
         <strong>关联预览</strong>
+        <RelationshipEffectButton relation={preview} target={leftTableName} source={rightTableName} />
         <span>{leftTableName}{' -> '}{rightTableName}</span>
       </div>
       <div className="relationship-metrics">
@@ -170,12 +172,12 @@ export function RelationshipPreviewPanel({
       )}
       {preview.metrics.refundReconciliation.length > 0 && (
         <div className="relationship-reconciliation-list">
-          <strong>退款金额对账</strong>
+          <strong>关联指标对账</strong>
           {preview.metrics.refundReconciliation.map((item) => (
-            <article key={item.field} className={Math.abs(item.preAggregationDifference) < 0.000001 && Math.abs(item.joinedDifference) < 0.000001 ? 'balanced' : 'warning'}>
-              <span>{item.field}</span>
+            <article key={item.field + item.aggregation} className={!item.duplicateAttributionGroups && Math.abs(item.preAggregationDifference) <= 0.000001 && Math.abs(item.joinedDifference) <= 0.000001 ? 'balanced' : 'warning'}>
+              <span>{item.field} · {item.aggregation === 'count' ? '计数' : '求和'}</span>
               {([
-                ['售后源表', item.sourceTotal], ['有效键', item.matchableSourceTotal], ['预聚合', item.preAggregatedTotal],
+                ['筛选后来源', item.sourceTotal], ['有效键', item.matchableSourceTotal], ['预聚合', item.preAggregatedTotal],
                 ['可归因', item.matchedRightTotal], ['关联结果', item.joinedTotal], ['空键排除', item.excludedEmptyKeyTotal], ['未归因', item.unmatchedRightTotal],
               ] as const).map(([label, value]) => <em key={label}>{label} {value.toFixed(2)}</em>)}
               <strong>安全差额 {item.preAggregationDifference.toFixed(2)} / {item.joinedDifference.toFixed(2)}</strong>

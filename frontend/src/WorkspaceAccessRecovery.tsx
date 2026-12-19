@@ -7,8 +7,7 @@ import type { UserWorkspaceInfo } from './types';
 import { handleRadioGroupKeyDown } from './tabKeyboardNavigation';
 import { verifyUserWorkspace } from './workspaceApi';
 import {
-  setActiveUserWorkspaceKey,
-  setActiveWorkspaceKey,
+  reloadInWorkspace,
   setUserWorkspaceToken,
 } from './workspaceClient';
 
@@ -47,9 +46,7 @@ export function WorkspaceAccessRecovery({
       } else {
         setUserWorkspaceToken(target.key, '');
       }
-      setActiveUserWorkspaceKey(target.key);
-      setActiveWorkspaceKey(target.defaultWorkspaceKey);
-      window.location.reload();
+      reloadInWorkspace(target.defaultWorkspaceKey, target.key);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : '验证用户工作区失败');
       window.requestAnimationFrame(() => passwordRef.current?.focus({ preventScroll: true }));

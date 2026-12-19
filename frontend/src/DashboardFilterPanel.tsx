@@ -7,8 +7,10 @@ import { IconFilter, IconPlus } from '@douyinfe/semi-icons';
 
 import { findTableModule, inferDimensionColumns } from './dashboardModel';
 import { getDashboardFilterImpactedWidgets, getDashboardWidgetTableKeys } from './dashboardWidgetModel';
+import { dashboardDataRevision } from './dashboardMetricValue';
 import { exportDetailCsv } from './detailCsvExport';
 import { DashboardFilterRuleEditor } from './DashboardFilterRuleEditor';
+import { createRollingFilter, rollingRange, supportsDayRange, type RollingDays } from './dashboardRollingDates';
 import { ExportOperationFeedback, QueryOperationFeedback } from './OperationFeedback';
 import { getCalculatedFieldsForTable, getTableFieldConfigs, uniqueFieldNames } from './tableFieldModel';
 import {
@@ -44,10 +46,7 @@ function getFilterTableContext(payload: DashboardDataPayload, tableKey: string) 
     : [];
   const calculatedFieldConfigs = tableKey ? getCalculatedFieldsForTable(payload, tableKey, false) : [];
   const calculatedColumnNames = calculatedFieldConfigs.map((field) => field.name);
-  const columns = uniqueFieldNames([
-    ...(configuredFilterColumns.length ? configuredFilterColumns : rawColumns),
-    ...calculatedColumnNames,
-  ]);
+  const columns = uniqueFieldNames([...configuredFilterColumns, ...calculatedColumnNames]);
   return {
     tableKey,
     rawColumns,
@@ -87,8 +86,9 @@ export function DashboardFilterPanel({
   filters: DashboardFilterRule[];
   setFilters: Dispatch<SetStateAction<DashboardFilterRule[]>>;
 }) {
-  const [quickDateField, setQuickDateField] = useState('');
-  const [quickDateTableKey, setQuickDateTableKey] = useState('');
+  const existing = scope === 'dashboard' && filters.find(f => f.enabled && f.rollingDays && f.targetMode !== 'selected');
+  const [quickDateField, setQuickDateField] = useState(existing && existing.field || '');
+  const [quickDateTableKey, setQuickDateTableKey] = useState(existing && existing.sourceTableKey || '');
   const [tableFilters, setTableFilters] = useState<DashboardFilterRule[]>([]);
   const activeFilters = scope === 'table' ? tableFilters : filters;
   const setActiveFilters = scope === 'table' ? setTableFilters : setFilters;
@@ -123,11 +123,11 @@ export function DashboardFilterPanel({
   const scopeTableNames = filterSourceOptions.map(({ label }) => label);
   const dateColumns = quickDateContext.columns.filter((column) => isFilterFieldDateLike(column, quickDateContext.calculatedFieldConfigs));
   const selectedQuickDateField = dateColumns.includes(quickDateField) ? quickDateField : dateColumns[0] ?? '';
-  const visibleFilters = scope === 'dashboard'
-    ? activeFilters
-    : activeFilters.filter((filter) => columns.includes(filter.field));
+  const samples = quickDateContext.rows.slice(0, 60).map(row => String(row[selectedQuickDateField] ?? '').trim()).filter(Boolean);
+  const canRoll = scope === 'dashboard' && supportsDayRange(samples.length ? samples :
+    payload.fieldProfiles?.[quickDateSourceKey]?.find(p => p.field === selectedQuickDateField)?.samples ?? []);
   const invalidReason = (filter: DashboardFilterRule): string => {
-    if (scope !== 'dashboard') return filter.field && !columns.includes(filter.field) ? '字段不在当前数据源中' : '';
+    if (scope !== 'dashboard') return columns.includes(filter.field) ? '' : '字段已移除或不可筛选';
     if (!filter.sourceTableKey) return '需要选择数据源';
     if (!scopeTableKeys.includes(filter.sourceTableKey)) return '数据源已不在当前看板中';
     const context = getFilterTableContext(payload, filter.sourceTableKey);
@@ -139,25 +139,20 @@ export function DashboardFilterPanel({
     }
     return '';
   };
-  const invalidVisibleFilters = visibleFilters.filter((filter) => Boolean(invalidReason(filter)));
-  const sourcePreviewFilters = useMemo(
-    () => visibleFilters.filter((filter) => filter.enabled && filter.field && columns.includes(filter.field)),
-    [columns, visibleFilters],
-  );
-  const sourceQuery = useTableQueryResult(payload, useMemo<TableQueryRequest | null>(() => (
-    scope === 'table' && tableKey && visibleSourcePreviewColumns.length ? {
-      mode: 'detail',
-      tableKey,
-      columns: visibleSourcePreviewColumns,
-      filters: sourcePreviewFilters,
-      sort: [],
-      search: '',
-      limit: DEFAULT_TABLE_QUERY_PAGE_SIZE,
-      offset: 0,
-    } : null
-  ), [scope, sourcePreviewFilters, tableKey, visibleSourcePreviewColumns]));
+  const invalidVisibleFilters = activeFilters.filter(invalidReason);
+  const blocked = invalidVisibleFilters.some(f => f.enabled);
+  const request: TableQueryRequest | null = scope === 'table' && !blocked && tableKey && visibleSourcePreviewColumns.length ? {
+    mode: 'detail', tableKey, columns: visibleSourcePreviewColumns,
+    filters: tableFilters.filter(f => f.enabled),
+    sort: [], search: '', limit: DEFAULT_TABLE_QUERY_PAGE_SIZE, offset: 0,
+  } : null;
+  const revision = useMemo(() => scope === 'table' ? dashboardDataRevision(payload) : '', [scope, payload]);
+  const sourceQuery = useTableQueryResult(payload, request, revision);
+  useEffect(() => exportRequest.abandon, [exportRequest.abandon, revision, tableKey, tableFilters, blocked]);
+  const preview = sourceQuery.status === 'succeeded' && !sourceQuery.hasPreviousResult ? sourceQuery.result : null;
 
   const updateFilter = (id: string, patch: Partial<DashboardFilterRule>) => {
+    if ('value' in patch) patch = { ...patch, rollingDays: undefined };
     setActiveFilters((current) => current.map((filter) => (filter.id === id ? { ...filter, ...patch } : filter)));
   };
   const updateFilterField = (filter: DashboardFilterRule, field: string) => {
@@ -178,13 +173,14 @@ export function DashboardFilterPanel({
   const updateFilterOperator = (filter: DashboardFilterRule, operator: DashboardFilterOperator) => {
     updateFilter(filter.id, { operator, value: transitionFilterValueForOperator(filter, operator) });
   };
-  const applyQuickDateFilter = (value: (typeof QUICK_DATE_FILTER_OPTIONS)[number]['value']) => {
+  const applyQuickDateFilter = (value: (typeof QUICK_DATE_FILTER_OPTIONS)[number]['value'] | RollingDays) => {
     if (!selectedQuickDateField) {
       Toast.warning('当前数据源未识别到时间字段');
       return;
     }
-    const [start, end] = getQuickDateRange(value);
-    const label = QUICK_DATE_FILTER_OPTIONS.find((option) => option.value === value)?.label ?? '时间范围';
+    const rolling = typeof value === 'number';
+    const [start, end] = rolling ? rollingRange(value) : getQuickDateRange(value);
+    const label = rolling ? '每日滚动' : QUICK_DATE_FILTER_OPTIONS.find((option) => option.value === value)?.label ?? '时间范围';
     setActiveFilters((current) => {
       const next = current.filter((filter) => !(
         filter.sourceTableKey === quickDateSourceKey
@@ -192,6 +188,7 @@ export function DashboardFilterPanel({
         && filter.operator === 'between'
         && filter.targetMode !== 'selected'
       ));
+      if (rolling) return [...next, createRollingFilter(quickDateSourceKey, selectedQuickDateField, value)];
       return [
         ...next,
         {
@@ -210,22 +207,16 @@ export function DashboardFilterPanel({
   };
 
   async function exportSourceRows() {
-    if (!tableKey || !sourcePreviewColumns.length) {
-      Toast.warning('当前数据源没有可导出的字段');
-      return;
-    }
-    return exportDetailCsv(exportRequest, payload, {
-      tableKey,
-      columns: sourcePreviewColumns,
-      filters: sourcePreviewFilters,
-      sort: [],
-      search: '',
+    if (!request || !preview?.filteredRows) return;
+    const outcome = await exportDetailCsv(exportRequest, payload, {
+      ...request, columns: sourcePreviewColumns,
     }, {
       fileName: `${tableModule?.name ?? tableKey}_数据`,
       success: (count) => `已导出 ${count} 行、${sourcePreviewColumns.length} 个字段`,
       failure: '导出数据源失败',
       truncated: `；结果超过 ${TABLE_QUERY_EXPORT_LIMIT} 行，仅导出前 ${TABLE_QUERY_EXPORT_LIMIT} 行`,
-    });
+    }, preview);
+    if (outcome === 'stale') sourceQuery.retry();
   }
 
   return (
@@ -239,7 +230,7 @@ export function DashboardFilterPanel({
         <div className="quick-date-filter">
           <div>
             <strong>时间快捷筛选</strong>
-            <span>快速生成“介于”日期范围，适合按月份、近 7 天或近 30 天查看看板。</span>
+            <span>{canRoll ? '滚动日期截至上海时间昨天，每天自动更新。其他选项填入固定日期。' : '选择后填入固定日期。'}</span>
           </div>
           {scope === 'dashboard' && (
             <Select
@@ -261,6 +252,9 @@ export function DashboardFilterPanel({
             onChange={(value) => setQuickDateField(String(value))}
           />
           <div className="quick-date-buttons">
+            {canRoll && ([1, 7, 30] as const).map(days => <button key={days} type="button" onClick={() => applyQuickDateFilter(days)}>
+              <strong>滚动 · {days === 1 ? '昨天' : '近 ' + days + ' 天'}</strong><span>{rollingRange(days).join(' 至 ')}</span>
+            </button>)}
             {QUICK_DATE_FILTER_OPTIONS.map((option) => {
               const [start, end] = getQuickDateRange(option.value);
               return (
@@ -289,7 +283,7 @@ export function DashboardFilterPanel({
         </div>
       )}
       <div className="filter-rule-list">
-        {visibleFilters.length ? visibleFilters.map((filter) => {
+        {activeFilters.length ? activeFilters.map((filter) => {
           const context = getFilterTableContext(payload, scope === 'dashboard' ? filter.sourceTableKey ?? '' : tableKey);
           const reason = invalidReason(filter);
           const compatibleWidgets = scope === 'dashboard'
@@ -363,7 +357,7 @@ export function DashboardFilterPanel({
               <Button
                 theme="solid"
                 loading={exportRequest.status === 'running' || exportRequest.status === 'canceling'}
-                disabled={!sourcePreviewColumns.length}
+                disabled={!preview?.filteredRows}
                 onClick={() => void exportSourceRows()}
               >
                 导出 CSV
@@ -374,7 +368,7 @@ export function DashboardFilterPanel({
           <ExportOperationFeedback request={exportRequest} onRetry={exportSourceRows} compact />
           {sourceQuery.loading && !sourceQuery.result ? (
             <div className="filter-empty loading-feedback"><strong>正在加载数据预览…</strong></div>
-          ) : sourceQuery.result?.rows.length ? (
+          ) : preview?.rows.length ? (
             <div className="relationship-preview-table">
               <table>
                 <thead>
@@ -383,7 +377,7 @@ export function DashboardFilterPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {sourceQuery.result.rows.map((row, rowIndex) => (
+                  {preview.rows.map((row, rowIndex) => (
                     <tr key={rowIndex}>
                       {visibleSourcePreviewColumns.map((column) => (
                         <td key={column}>{String(row[column] ?? '')}</td>
@@ -393,7 +387,7 @@ export function DashboardFilterPanel({
                 </tbody>
               </table>
             </div>
-          ) : !sourceQuery.error ? (
+          ) : preview ? (
             <div className="filter-empty">
               <IconFilter />
               <strong>当前条件没有匹配记录</strong>

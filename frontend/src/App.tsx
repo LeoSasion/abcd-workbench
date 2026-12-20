@@ -522,6 +522,7 @@ export default function App() {
     retryDelayMs: serviceRetryDelayMs,
     retry: retryServiceConnection,
   } = useServiceConnection({
+    requestScope: getPayloadRequestScope(payload),
     enabled: Boolean(payload),
     suspended: agentRequestBusy,
     refreshData: reconnectWorkspace,

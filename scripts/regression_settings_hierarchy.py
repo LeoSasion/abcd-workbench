@@ -20,6 +20,7 @@ import bi_cli
 import coding_agent_manage_user_workspace_password as coding_agent_password_admin
 import runtime_dependencies
 import settings_registry
+import settings_service
 from benchmark_large_data import request_get_json, request_json_error, temporary_dashboard_server
 from settings_registry import clear_setting_overrides, load_settings_state, save_setting_overrides
 from bi_metadata import (
@@ -242,7 +243,7 @@ def assert_tested_global_llm_config(origin: str, project: Path, control_db: Path
         ):
             save_global_llm_config(project, api_key=initial_key, model_variant="pro")
             with (
-                patch.object(adapter, "initialize_global_llm_config", replace_after_initialization),
+                patch.object(settings_service, "initialize_global_llm_config", replace_after_initialization),
                 patch.object(adapter, tester, wraps=check) as provider_test,
             ):
                 status, receipt = save(f"llm-test-prepare-after-initialization-{adapter.__name__}")
@@ -1656,7 +1657,12 @@ with tempfile.TemporaryDirectory(prefix="abcd-settings-transaction-ownership-", 
             agent_manage_ai_assets=None, agent_manage_manual_assets=None,
             theme="", request_key="cli-preferences-transaction",
         )
-        run_preferences_audit = bi_cli.run_control_plane_audited_mutation
+        preview_args = argparse.Namespace(**{**vars(preference_args), "theme": "D2", "yes": False})
+        preview = run_cli_command(bi_cli.command_preferences, preview_args)
+        assert preview["dryRun"] and preview["confirmationRequired"] and "audit" not in preview
+        assert preview["preferences"]["themeKey"] == "D3" and preview["preview"]["themeKey"] == "D2"
+        assert load_settings_state(root, main_db, "user-main", "main") == committed
+        run_preferences_audit = settings_service.run_control_plane_audited_mutation
 
         def audit_without_catalog(connection, spec, mutation, **kwargs):
             with patch("workspace_registry.workspace_registry_lifecycle", side_effect=AssertionError(
@@ -1664,10 +1670,11 @@ with tempfile.TemporaryDirectory(prefix="abcd-settings-transaction-ownership-", 
             )):
                 return run_preferences_audit(connection, spec, mutation, **kwargs)
 
-        with patch.object(bi_cli, "run_control_plane_audited_mutation", side_effect=audit_without_catalog):
+        with patch.object(settings_service, "run_control_plane_audited_mutation", side_effect=audit_without_catalog):
             preference_result = run_cli_command(bi_cli.command_preferences, preference_args)
             replayed_preference = run_cli_command(bi_cli.command_preferences, preference_args)
         assert preference_result["savedPreferences"]["requireDeleteNameConfirmation"] is True
+        assert preference_result["preferenceSettings"]["overrides"]["workspace"]["themeKey"] == "D3"
         assert preference_result["savedPreferenceScope"] == "workspace"
         assert preference_result["audit"]["requestKey"] == "cli-preferences-transaction"
         assert preference_result["preferenceSettings"]["context"] == {
@@ -1749,6 +1756,21 @@ with tempfile.TemporaryDirectory(prefix="abcd-settings-transaction-ownership-", 
         else:
             raise AssertionError("retired SQLite --db must not accept local LLM credentials")
         assert custom_db.stat().st_size == 0
+        local_llm_args.db = create_duckdb_file(root / "local-model.duckdb")
+        local_llm_args.test = True
+        with patch.object(bi_cli, "test_llm_config_candidate", return_value={"ok": True}) as check:
+            local_save = run_cli_command(bi_cli.command_llm_config, local_llm_args)
+            local_replay = run_cli_command(bi_cli.command_llm_config, local_llm_args)
+        assert check.call_args.args[0]["apiKey"] == "CLI_LOCAL_KEY"
+        assert local_save["configScope"] == "local-database" and local_save["test"] == {"ok": True}
+        assert local_save["status"]["modelVariant"] == "flash" and not local_save["audit"]["replayed"]
+        assert local_replay["audit"] == {**local_save["audit"], "replayed": True}
+        local_llm_args.set = local_llm_args.test = False
+        local_status = run_cli_command(bi_cli.command_llm_config, local_llm_args)
+        assert local_status == {
+            **local_save["status"], "database": str(local_llm_args.db.resolve()), "configScope": "local-database",
+        }
+        assert "CLI_LOCAL_KEY" not in json.dumps([local_save, local_replay, local_status])
         assert load_global_llm_private_config(root)["apiKey"] == "CLI_GLOBAL_KEY"
 
         member_args = argparse.Namespace(
@@ -1973,7 +1995,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-settings-http-replay-", dir=TEMP_R
         descriptor = theme_store.descriptor
         with closing(connect_workspace_database(descriptor, project_root=ROOT)) as connection:
             connection.execute("CREATE TABLE theme_commit_probe (id INTEGER PRIMARY KEY)")
-        native_mutation = dashboard_server.run_audited_mutation
+        native_mutation = settings_service.run_audited_mutation
 
         def fail_theme_commit(connection, spec, mutation):
             outcome = native_mutation(connection, spec, mutation)
@@ -1990,7 +2012,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-settings-http-replay-", dir=TEMP_R
             theme_payload = {"action": action, "requestKey": request_key, "themeKey": theme_key,
                              "theme": {"themeKey": theme_key, "name": "Fixture theme",
                                        "mode": base["mode"], "tokens": base["tokens"]}}
-            with patch.object(dashboard_server, "run_audited_mutation", fail_theme_commit):
+            with patch.object(settings_service, "run_audited_mutation", fail_theme_commit):
                 status, receipt = request_json_error(origin, "/api/theme-palettes", theme_payload, 10)
             assert status == 500 and "Failed to commit" in receipt["error"] and "audit" not in receipt, receipt
             with closing(connect_workspace_database(descriptor, project_root=ROOT)) as connection:
@@ -2004,6 +2026,15 @@ with tempfile.TemporaryDirectory(prefix="abcd-settings-http-replay-", dir=TEMP_R
             assert status == 200 and not retried["audit"]["replayed"], retried
             status, replayed = request_json_error(origin, "/api/theme-palettes", theme_payload, 10)
             assert status == 200 and replayed["audit"] == {**retried["audit"], "replayed": True}, replayed
+            if action == "save":
+                assert replayed["savedThemePalette"] == retried["savedThemePalette"]
+                for level in ("global", "user"):
+                    status, rejected = request_json_error(origin, "/api/preferences", {
+                        "scope": level, "preferences": {"themeKey": theme_key},
+                    }, 10)
+                    assert status == 400 and rejected == {"error": "全局和用户设置只能选择内置主题；自定义主题属于当前沙盒"}
+            else:
+                assert replayed["deletedThemePalette"] == {"themeKey": theme_key, "replayed": True}
 
         native_encode = dashboard_server._encode_response_json
 

@@ -19,6 +19,14 @@ TEMP = ROOT / "tmp"
 # Tracked source plus explicitly named additions under development. Never include
 # arbitrary untracked files such as local scripts, credentials or business inputs.
 ADDITIONS = {
+    "cli_arguments.py",
+    "config_validation.py",
+    "import_job_plan.py",
+    "relationship_service.py",
+    "settings_service.py",
+    "web_agent/run_submission.py",
+    "frontend/src/importJobStatus.ts",
+    "frontend/src/webAgentSession.ts",
     "browser_runtime.py",
     "dashboard_save.py",
     "dashboard_filters.py",
@@ -29,6 +37,8 @@ ADDITIONS = {
     "douyin_bridge.py",
     "frontend/src/useDashboardWidgetActions.ts",
     "docs/architecture/overview.md",
+    "docs/architecture/state-machines.md",
+    "scripts/inspect_state_machines.mjs",
 }
 SOURCE = re.compile(
     r"(?:[a-z_][a-z0-9_]*\.py|\.gitignore|\.gitattributes|(?:README|AGENTS|DESIGN|PRODUCT)\.md"

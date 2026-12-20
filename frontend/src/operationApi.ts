@@ -1,12 +1,15 @@
 import { parseJsonResponse, request } from './apiClient';
-import { isTerminalOperationStatus } from './operationStatus';
+import { isOperationReceiptStatus, isTerminalOperationStatus } from './operationStatus';
 import type { OperationReceipt } from './types';
 
-export type OperationScope = {
-  userWorkspaceKey: string;
-  workspaceKey: string;
-};
+export type OperationScope = import('./workspaceClient').WorkspaceRequestScope;
 export type OperationWaitOptions = { signal?: AbortSignal; timeoutMs?: number };
+
+type OperationResponse = {
+  operation: OperationReceipt | null;
+  pendingRegistration?: boolean;
+  cancelAccepted?: boolean;
+};
 
 export function createOperationKey(kind: string): string {
   const prefix = kind.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'operation';
@@ -16,11 +19,12 @@ export function createOperationKey(kind: string): string {
   return `${prefix}-${suffix}`.slice(0, 128);
 }
 
-function scopeHeaders(scope: OperationScope): Headers {
-  return new Headers({
-    'X-BI-User-Workspace-Key': scope.userWorkspaceKey,
-    'X-BI-Workspace-Key': scope.workspaceKey,
-  });
+function ownedReceipt(operation: OperationReceipt, key: string, scope: OperationScope): OperationReceipt {
+  if (!operation || !isOperationReceiptStatus(operation.status) || operation.operationKey !== key
+    || operation.userWorkspaceKey !== scope.userWorkspaceKey || operation.workspaceKey !== scope.workspaceKey) {
+    throw new Error('操作回执与当前任务或工作区不匹配');
+  }
+  return operation;
 }
 
 export async function fetchOperationReceipt(
@@ -28,16 +32,10 @@ export async function fetchOperationReceipt(
   scope: OperationScope,
   signal?: AbortSignal,
 ): Promise<OperationReceipt> {
-  const response = await request(`/api/operations/${encodeURIComponent(operationKey)}`, {
-    headers: scopeHeaders(scope),
-    signal,
-  });
-  const envelope = await parseJsonResponse<{
-    operation: OperationReceipt | null;
-    pendingRegistration?: boolean;
-  }>(response, '读取操作状态失败');
+  const response = await request(`/api/operations/${encodeURIComponent(operationKey)}`, { signal }, undefined, { scope });
+  const envelope = await parseJsonResponse<OperationResponse>(response, '读取操作状态失败');
   if (!envelope.operation) throw new Error('操作尚未注册');
-  return envelope.operation;
+  return ownedReceipt(envelope.operation, operationKey, scope);
 }
 
 export async function requestOperationCancel(
@@ -47,11 +45,12 @@ export async function requestOperationCancel(
 ): Promise<OperationReceipt | null> {
   const response = await request(`/api/operations/${encodeURIComponent(operationKey)}/cancel`, {
     method: 'POST',
-    headers: scopeHeaders(scope),
     signal,
-  });
-  const envelope = await parseJsonResponse<{ operation: OperationReceipt | null }>(response, '取消操作失败');
-  return envelope.operation;
+  }, undefined, { scope });
+  const envelope = await parseJsonResponse<OperationResponse>(response, '取消操作失败');
+  if (envelope.operation === null && envelope.pendingRegistration === true && envelope.cancelAccepted === true) return null;
+  if (!envelope.operation) throw new Error('尚未收到取消回执');
+  return ownedReceipt(envelope.operation, operationKey, scope);
 }
 
 function wait(milliseconds: number): Promise<void> {

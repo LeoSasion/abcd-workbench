@@ -46,7 +46,7 @@ function QueryDialog({ payload, widget, filters, label, close, onApply }: Props 
   const [threshold, setThreshold] = useState(String(source.minimumGroupCount ?? 0));
   const [sample, setSample] = useState<Result>();
   const task = useOperationRequest('relationship-query');
-  const busy = task.status === 'running' || task.status === 'canceling';
+  const busy = task.active;
   const needsMeasure = !!aggregation && aggregation !== 'count' && aggregation !== 'match-rate';
   const minimum = groups.length ? Number(threshold) : 0;
   const pre = source.preAggregation?.enabled ? source.preAggregation : null;

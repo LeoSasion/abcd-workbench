@@ -50,7 +50,35 @@ CLI 不依赖 Web 服务，但与网页复用同一套持久导入合同：每�
 python bi_cli.py --workspace <workspace-key> --json set-import-policy <table-key> --unique-field <key> --conflict-rule keepExisting
 ```
 
+## 核对持久导入任务
+
+提交后丢失响应，先用原工作区、原身份回查。两种查法任选一种，均只读，不会提交、恢复或取消任务。
+
+```powershell
+python bi_cli.py --workspace <workspace-key> --json list-import-jobs --persistent-job <job-key>
+python bi_cli.py --workspace <workspace-key> --json list-import-jobs --import-request-key <original-request-key>
+```
+
+- `--persistent-job` 接受预演的 `jobKey` 或导入完成回执的 `persistentImportJobKey`。
+- `--import-request-key` 使用首次 `preview-import` 或直接带文件的 `import-file` 所用的 `--request-key`。确认封存计划时给出的提交键只用于该次提交，不能拿来定位原预演。
+- 两个选项互斥，不能与日志筛选 `--status`、`--table`、`--search` 混用。只返回由同一 CLI 身份在当前双工作区创建的任务。未找到时退出码为 `2`，返回 `code`、`error` 和 `nextStep=reconcile`。查不到不能推断写入失败。
+
+成功时 `count=1`。`importJobs[0]` 含 `jobKey`、`requestScope`、`status`、`terminal`、`cancelRequested`、`progress`、`nextStep`、`postprocessPending` 和 `updatedAt`，不返回文件、数据行或确认计划。读取方先核对任务和两层工作区，再按 `nextStep` 决定后续动作。
+
+| `nextStep` | 调用方处理 |
+| --- | --- |
+| `wait` | 在暂存、规划或写入中，稍后用同一键查询。请求取消期间继续核对 |
+| `review-preview` | 停止轮询，取回原预演并核对目标、计划及必要确认。此时 `terminal=false` |
+| `preview-again` | 预演过期或目标变化，原计划不能继续使用。需要重新预演、重新确认 |
+| `inspect-result` | 已有提交成功证据，核对原回执。若 `postprocessPending=true`，后处理仍在等待，避免重复导入 |
+| `inspect-error` / `stop` | 失败时检查原错误。已取消时结束等待 |
+| `reconcile` | 缺少足够证据，停止自动写入，核对标识及原操作记录 |
+
+`nextStep` 只说明怎样核对进度，不构成写入授权。过期时间可以早于清理任务的运行时间，不能仅凭 `terminal=false` 一直轮询或继续确认。
+
 ## 任务记录
+
+不带上述定位选项的 `list-import-jobs` 仍查询业务日志。`remove-import-job` 只接受日志键。
 
 ```powershell
 python bi_cli.py --workspace <workspace-key> --json list-import-jobs --limit 20

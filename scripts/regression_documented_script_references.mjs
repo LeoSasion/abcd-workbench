@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { spawnSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { parseArgs } from 'node:util';
 
@@ -15,6 +15,7 @@ const requireGitSnapshot = process.argv.includes('--require-git-snapshot')
 const docsRoot = path.join(projectRoot, 'docs');
 const docsIndexPath = path.join(docsRoot, 'README.md');
 const cliPath = path.join(projectRoot, 'bi_cli.py');
+const cliArgumentsPath = path.join(projectRoot, 'cli_arguments.py');
 const cliSkillPath = path.join(projectRoot, '.agents', 'skills', 'cli-agent', 'SKILL.md');
 const codingAgentSkillPath = path.join(projectRoot, '.agents', 'skills', 'coding-agent', 'SKILL.md');
 const webAgentSkillPath = path.join(projectRoot, '.agents', 'skills', 'web-agent', 'SKILL.md');
@@ -550,7 +551,7 @@ const orphanScripts = scriptInventory.filter((scriptPath) => {
 });
 
 const uniqueScripts = Array.from(new Set(references.map((item) => item.script))).sort();
-const cliSource = fs.readFileSync(cliPath, 'utf8');
+const cliSource = fs.readFileSync(cliArgumentsPath, 'utf8');
 const cliDocumentationPaths = [
   cliSkillPath,
   ...markdownFiles.filter((file) => {
@@ -651,6 +652,7 @@ const storageMigrationForbiddenTokens = [
 ];
 const storageMigrationForbiddenExposureFiles = [
   cliPath,
+  cliArgumentsPath,
   cliSkillPath,
   webAgentSkillPath,
   path.join(projectRoot, 'dashboard_server.py'),
@@ -697,6 +699,10 @@ const docsNavigationExclusions = markdownFiles
   .filter((item) => item.reason);
 const jushuitanPausedContract = checkJushuitanPausedContract();
 const forbiddenRuntimeSnapshots = findForbiddenRuntimeSnapshots(markdownFiles);
+// Validate the reviewed index. Unassigned source clues remain advisory.
+const stateMachineIndex = JSON.parse(execFileSync(process.execPath, ['scripts/inspect_state_machines.mjs'], {
+  cwd: projectRoot, encoding: 'utf8', windowsHide: true,
+}));
 const payload = {
   ok: missing.length === 0
     && missingDocumentLinks.length === 0
@@ -755,6 +761,7 @@ const payload = {
   docsNavigationRequiredCount: requiredNavigationFiles.length,
   docsNavigationExclusions,
   missingDocsNavigation,
+  stateMachineIndex,
   jushuitanPausedContract,
   authoritativeRuntimeSnapshotScope: [
     'AGENTS.md, README.md, PRODUCT.md, DESIGN.md',

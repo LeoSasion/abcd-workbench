@@ -32,6 +32,7 @@ from runtime_dependencies import load_duckdb  # noqa: E402
 from web_agent.application_service import (  # noqa: E402
     ACTION_VERIFICATION_SCHEMA,
     _recommendation_set_digest,
+    build_confirmation_prompt,
     capture_web_agent_confirmation_high_water,
     execute_web_agent_workflow_step,
     persist_web_agent_execution_grant,
@@ -105,7 +106,7 @@ def assert_agent_command_contract(command: dict) -> None:
         assert not command.get("action"), command
 
 
-scope_confirmation_prompt = dashboard_server.build_confirmation_prompt(
+scope_confirmation_prompt = build_confirmation_prompt(
     "在售后状态分析看板做退款成功商品数排行榜",
     {
         "matched": {

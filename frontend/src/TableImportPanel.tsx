@@ -172,6 +172,13 @@ export function TableImportPanel({
     setUniqueFields(policy?.uniqueFields ?? []);
     setConflictRule(policy?.conflictRule ?? 'overwrite');
   }
+  function resetFileSelection() {
+    if (unresolvedTask) return;
+    setImportFile(null);
+    setImportMode('create');
+    setUniqueFields([]);
+    resetImportTaskForFile(null);
+  }
   function handleImportFileChange(file: File) {
     if (fileSelectionLocked) {
       Toast.warning(outcomeUnknown
@@ -460,12 +467,7 @@ export function TableImportPanel({
               existingTableCount={tableModules.length}
               displayedScope={displayedScope}
               initialSelection={batchFolderSelection}
-              onActivated={() => {
-                setImportFile(null);
-                setImportMode('create');
-                setUniqueFields([]);
-                resetImportTaskForFile(null);
-              }}
+              onActivated={resetFileSelection}
               onActivityChange={setBatchExitBlocked}
               onExit={() => {
                 setBatchFlowOpen(false);
@@ -480,12 +482,7 @@ export function TableImportPanel({
           <LazyImportTaskReceipt
               envelope={envelope}
               upload={importTask.upload}
-              onImportAnother={() => {
-                setImportFile(null);
-                setImportMode('create');
-                setUniqueFields([]);
-                resetImportTaskForFile(null);
-              }}
+              onImportAnother={resetFileSelection}
           >
             {refreshedJob === envelope.job.jobKey && renderAnalysis([envelope.importResult.tableKey])}
           </LazyImportTaskReceipt>
@@ -649,19 +646,13 @@ export function TableImportPanel({
               onRetry={canPreview ? previewCurrentImportRule : undefined}
             />
             <div className="import-actions">
-              <Button onClick={() => {
-                if (importTask.active) return;
-                setImportFile(null);
-                setImportMode('create');
-                setUniqueFields([]);
-                resetImportTaskForFile(null);
-              }} disabled={importTask.active || importTask.phase === 'outcome-unknown'}>重新选择</Button>
+              <Button onClick={resetFileSelection} disabled={unresolvedTask}>重新选择</Button>
               <Button
                 loading={importTask.active && importTask.intent === 'preview'}
                 disabled={!canPreview}
                 onClick={previewCurrentImportRule}
               >
-                预演检测（不写入）
+                {outcomeUnknown && canPreview ? '按原请求重试预演' : '预演检测（不写入）'}
               </Button>
               <Button
                 theme="solid"
@@ -671,7 +662,9 @@ export function TableImportPanel({
                 aria-describedby={pendingSchemaChange ? 'import-schema-change-impact' : undefined}
                 onClick={submitImport}
               >
-                {pendingSchemaChange ? '确认覆盖整表' : previewMatchesCurrentSpec ? '按预演结果导入' : '直接导入'}
+                {outcomeUnknown && canDirect
+                  ? importTask.intent === 'commit' ? '核对原任务' : '核对或重试原导入'
+                  : pendingSchemaChange ? '确认覆盖整表' : previewMatchesCurrentSpec ? '按预演结果导入' : '直接导入'}
               </Button>
             </div>
           </>

@@ -346,6 +346,25 @@ def relationship_scope_contract_error(
     return ""
 
 
+def relationship_endpoints_error(
+    connection: sqlite3.Connection,
+    left_table_key: str,
+    right_table_key: str,
+    allowed_table_keys: Set[str] | None = None,
+) -> str:
+    if not left_table_key or not right_table_key:
+        return "请选择关系两端的数据源"
+    if left_table_key == right_table_key:
+        return "关系两端不能是同一张数据源"
+    if allowed_table_keys is None:
+        allowed_table_keys = relationship_table_keys(connection)
+    if left_table_key not in allowed_table_keys:
+        return f"左侧数据源不存在或不是可关联来源：{left_table_key}"
+    if right_table_key not in allowed_table_keys:
+        return f"右侧数据源不存在或不是可关联来源：{right_table_key}"
+    return ""
+
+
 def relationship_contract_error(
     connection: sqlite3.Connection,
     left_table_key: str,
@@ -361,16 +380,9 @@ def relationship_contract_error(
     columns_for: Callable[[str], Set[str]] | None = None,
     pre_aggregation_errors: dict[tuple[str, tuple[str, ...]], str] | None = None,
 ) -> str:
-    if not left_table_key or not right_table_key:
-        return "请选择关系两端的数据源"
-    if left_table_key == right_table_key:
-        return "关系两端不能是同一张数据源"
-    if allowed_table_keys is None:
-        allowed_table_keys = relationship_table_keys(connection)
-    if left_table_key not in allowed_table_keys:
-        return f"左侧数据源不存在或不是可关联来源：{left_table_key}"
-    if right_table_key not in allowed_table_keys:
-        return f"右侧数据源不存在或不是可关联来源：{right_table_key}"
+    endpoints_error = relationship_endpoints_error(connection, left_table_key, right_table_key, allowed_table_keys)
+    if endpoints_error:
+        return endpoints_error
     if join_type is not None and join_type not in VALID_RELATION_JOIN_TYPES:
         return f"不支持的关系类型：{join_type}"
     if not isinstance(mappings, list) or not mappings:

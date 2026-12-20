@@ -85,7 +85,10 @@
           }
           return rgbToHex(mixRgb(base, black, 0.78));
         }
+        // The application may replace or clear the cached palette before DOMContentLoaded.
+        var currentPalette;
         function applyThemePalette(theme) {
+          currentPalette = theme;
           var root = document.documentElement;
           if (!theme) {
             root.removeAttribute('data-bi-theme-mode');
@@ -103,7 +106,7 @@
           var tokens = theme.tokens || {};
           var mode = theme.mode === 'dark' ? 'dark' : 'light';
           function syncBodyTheme() {
-            if (!document.body) return;
+            if (!document.body || currentPalette !== theme) return;
             document.body.setAttribute('theme-mode', mode);
             if (tokens.bg) document.body.style.backgroundColor = tokens.bg;
             if (tokens.text) document.body.style.color = tokens.text;

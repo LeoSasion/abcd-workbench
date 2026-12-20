@@ -37,19 +37,24 @@ assert.doesNotMatch(render({ refundAmount: null }), /<svg/);
 assert.doesNotMatch(render({ netSalesAmount: 10 }), /<svg/);
 assert.doesNotMatch(render({}, false), /<svg/);
 const assets = readdirSync(path.join(root, 'dist/assets'));
-const entry = read('dist/index.html').match(/src="\.\/assets\/(index-[^"]+\.js)"/)?.[1];
+const html = read('dist/index.html');
+const entry = html.match(/src="\.\/assets\/(index-[^"]+\.js)"/)?.[1];
 assert.ok(entry, 'Single entry script missing');
 const shell = read('dist/assets/' + entry);
 assert.match(shell, /classic/);
 assert.match(shell, /studio/);
 const bundle = assets.filter(name => name.endsWith('.js')).map(name => read('dist/assets/' + name)).join('\n');
-for (const [name, ext] of [['StudioSource','js'], ['StudioMatch','js'], ['StudioWorkflow','js'], ['StudioWorkflow','css'], ['skin','css']]) {
+const lazyFeatures = ['vendor-grid', 'vendor-xyflow', 'AiAssistantPlanSections'];
+for (const [name, ext] of [
+  ['StudioSource', 'js'], ['StudioMatch', 'js'], ['StudioWorkflow', 'js'], ['StudioWorkflow', 'css'], ['skin', 'css'],
+  ...lazyFeatures.map(feature => [feature, 'js']),
+]) {
   const files = assets.filter(file => file.startsWith(name + '-') && file.endsWith('.' + ext));
   assert.equal(files.length, 1, 'Expected one chunk for ' + name);
   assert.ok(bundle.includes(files[0]), 'Unreferenced chunk ' + name);
-  if (ext === 'css') {
-    assert.match(read('dist/assets/' + files[0]), /data-bi-ui/);
-    assert.ok(!read('dist/index.html').includes(files[0]), 'Classic must not preload the Studio stylesheet');
+  if (ext === 'css') assert.match(read('dist/assets/' + files[0]), /data-bi-ui/);
+  if (ext === 'css' || lazyFeatures.includes(name)) {
+    assert.ok(!html.includes(files[0]), 'The shared shell should not preload ' + files[0]);
   }
 }
 console.log(JSON.stringify({ ok: true, entry, modes: ['classic', 'studio'] }));

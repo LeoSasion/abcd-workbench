@@ -12,6 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from web_agent.run_submission import RunSubmission  # noqa: E402
 from web_agent.runs import (  # noqa: E402
     WebAgentRunError,
     WebAgentRunStore,
@@ -56,6 +57,38 @@ WEB_AGENT_RUN_FIELDS = {
 WEB_AGENT_EVENT_FIELDS = {
     "runKey", "sequence", "type", "level", "stage", "progress", "message", "data", "createdAt",
 }
+
+
+def check_submission_receipts() -> None:
+    submission = RunSubmission(
+        {"prompt": "订单", "requestId": "repeat-order", "sessionKey": "session-new"},
+        user_workspace_key="user-main", workspace_key="main", actor="analyst", role="viewer",
+    )
+    submitted = {"workflowState": {"workflowKey": "candidate"}}
+    stored = {
+        "sessionKey": "session-original",
+        "request": {"workflowState": {"workflowKey": "original"}, "keepSession": True},
+        "result": {},
+    }
+    with patch("web_agent.run_submission.get_scoped_run", return_value=stored) as lookup:
+        # A concurrent submission won after the replay lookup and has no result yet.
+        response = submission.receipt(None, "run_original", created=False, request=submitted)
+        lookup.assert_called_once_with(
+            None, "run_original", user_workspace_key="user-main", workspace_key="main", actor="analyst", role="viewer",
+        )
+        assert not response["created"] and response["workflow"]["workflowKey"] == "original"
+        assert response["session"] == {"sessionKey": "session-original", "keep": True}
+        for field in ("workflow", "workflowState"):
+            stored["result"][field] = {"workflowKey": field}
+            response = submission.receipt(None, "run_original", created=False, request=submitted)
+            assert response["workflow"]["workflowKey"] == field
+        stored["request"] = stored["result"] = {}
+        response = submission.receipt(None, "run_original", created=True, request=submitted)
+        assert response["workflow"]["workflowKey"] == "candidate"
+
+
+check_submission_receipts()
+
 
 def create_legacy_duckdb_run_schema_missing_column_with_fk(connection) -> None:
     connection.execute(

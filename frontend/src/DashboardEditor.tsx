@@ -261,7 +261,7 @@ export function DashboardEditor({
         activeDashboardKey={activeDashboardKey}
         dashboardDirty={dashboardDirty}
         refreshingDashboard={refreshingDashboard}
-        exportingDashboard={dashboardExportRequest.status === 'running' || dashboardExportRequest.status === 'canceling'}
+        exportingDashboard={dashboardExportRequest.active}
         exportActionLabel={retryCount && selectedSourceSummary.exportTableKey
           ? '未取得行数，重试核对“' + selectedSourceSummary.exportName + '”' : selectedSourceSummary.exportActionLabel}
         exportUnavailableReason={selectedSourceSummary.exportUnavailableReason ?? countReason}

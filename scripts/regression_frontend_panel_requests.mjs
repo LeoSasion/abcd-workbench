@@ -133,6 +133,8 @@ async function assertDashboardPanelsLoadOnDemand() {
   const inspectorType = Symbol('InspectorPanel');
   const canvasEvents = [];
   let exportCalls = 0;
+  const { isActiveOperationStatus } = compileTypeScriptFixture(ts, readSource('operationStatus.ts'))({});
+  let exportStatus = 'canceling';
   const exportSummary = { exportActionLabel: 'Fixture detail export', exportUnavailableReason: 'Fixture reason' };
   const editorFixture = createLazyPanelFixture({ [drilldownModule]: [drilldownName] }, {
     ...panelDependencies,
@@ -144,7 +146,7 @@ async function assertDashboardPanelsLoadOnDemand() {
     './useDashboardCanvasLifecycle': { useDashboardCanvasLifecycle: () => ({}) },
     './useDashboardEditorController': { useDashboardEditorController: () => ({
       onCanvasDrop: () => canvasEvents.push('drop'),
-      exportRequest: { status: 'canceling' },
+      exportRequest: { status: exportStatus, active: isActiveOperationStatus(exportStatus) },
       zoom: 100,
       drilldown,
       effectiveLayout: [],
@@ -166,6 +168,10 @@ async function assertDashboardPanelsLoadOnDemand() {
   assert.ok(!findLazyPanel(preview), 'DashboardDrilldownPanel must not mount while closed.');
   const exportToolbar = findElement(preview, (node) => node.type === toolbarType).props;
   assert.equal(exportToolbar.exportingDashboard, true);
+  for (const [status, expected] of [['queued', true], ['running', true], ['failed', false], ['succeeded', false]]) {
+    exportStatus = status;
+    assert.equal(findElement(renderEditor(), (node) => node.type === toolbarType).props.exportingDashboard, expected, status);
+  }
   assert.equal(exportToolbar.exportActionLabel, exportSummary.exportActionLabel);
   assert.equal(exportToolbar.exportUnavailableReason, exportSummary.exportUnavailableReason);
   exportToolbar.onExport();

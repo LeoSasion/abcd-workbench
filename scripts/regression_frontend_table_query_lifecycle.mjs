@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
-import { compileTypeScriptFixture } from './lib/typescript_fixture.mjs';
+import { compileTypeScriptFixture, createHookFixture } from './lib/typescript_fixture.mjs';
 import { createPatternForbidder, createPatternRequirement } from './lib/regression_assertions.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -86,19 +86,47 @@ function assertImportStatusParity(runtimeImport) {
   const statuses = statusType.types.map((type) => type.value).sort();
   assert.deepEqual(statuses, runtimeImport.all, 'The frontend import status type must match the stored status set');
 
-  const importApi = compileRequestModule(fs.readFileSync(importApiPath, 'utf8'), { './apiClient': {} });
+  const importStatus = compileRequestModule(
+    fs.readFileSync(path.join(projectRoot, 'frontend/src/importJobStatus.ts'), 'utf8'), {},
+  );
+  const importApi = compileRequestModule(fs.readFileSync(importApiPath, 'utf8'), {
+    './apiClient': {}, './importJobStatus': importStatus,
+  });
   const { jobIsActive } = compileRequestModule(
     fs.readFileSync(path.join(projectRoot, 'frontend/src/importJobModel.ts'), 'utf8'),
-    { './importApi': importApi, './importOptions': {}, './abortableDelay': {} },
+    { './importApi': importApi, './importJobStatus': importStatus, './importOptions': {}, './abortableDelay': {} },
   );
   assert.deepEqual(
-    statuses.filter(importApi.importJobIsTerminal), runtimeImport.stop,
+    statuses.filter(importStatus.importJobStopsPolling), runtimeImport.stop,
     'Frontend receipt polling must stop at the same states as the import worker',
   );
+  assert.deepEqual(statuses.filter(importStatus.importJobIsTerminal), runtimeImport.terminal);
   assert.deepEqual(statuses.filter((status) => jobIsActive({ status })), runtimeImport.active);
+  // A poll may skip worker phases. Compare reads with all reachable states,
+  // including hydration of the same final receipt but never a different outcome.
+  assert.deepEqual(Object.keys(runtimeImport.allowedFrom).sort(), statuses);
+  for (const status of statuses) {
+    const reachable = new Set([status]);
+    for (const from of reachable) {
+      for (const next of statuses) {
+        if (runtimeImport.allowedFrom[next].includes(from)) reachable.add(next);
+      }
+    }
+    const terminal = runtimeImport.terminal.includes(status);
+    if (terminal) assert.equal(reachable.size, 1, status + ' must stay terminal');
+    const current = { status, updatedAt: '2026-01-02' };
+    for (const next of statuses) {
+      const receipt = { status: next, updatedAt: current.updatedAt };
+      assert.equal(importStatus.shouldApplyJobUpdate(current, receipt, 'detail'), reachable.has(next),
+        'Detail hydration ' + status + ' -> ' + next);
+      assert.equal(importStatus.shouldApplyJobUpdate(current, receipt), !terminal && reachable.has(next),
+        'Task list ' + status + ' -> ' + next);
+    }
+    assert.equal(importStatus.shouldApplyJobUpdate(current, { status, updatedAt: '2026-01-01' }, 'detail'), false);
+  }
   assert.ok(runtimeImport.stop.includes('preview-ready') && !runtimeImport.terminal.includes('preview-ready'),
     'A sealed preview stops polling and remains eligible for confirmation');
-  assert.ok(jobIsActive({ status: 'running' }) && !importApi.importJobIsTerminal('running'),
+  assert.ok(jobIsActive({ status: 'running' }) && !importStatus.importJobIsTerminal('running'),
     'Legacy running log rows remain active');
 }
 
@@ -113,6 +141,7 @@ if (pythonOption !== -1) {
     'print(json.dumps({',
     '    "active": sorted(ACTIVE_STATUSES), "terminal": sorted(TERMINAL_STATUSES), "success": STATUS_SUCCEEDED,',
     '    "imports": {"all": sorted(imports.IMPORT_JOB_STATUSES), "active": sorted(imports.IMPORT_ACTIVE_STATUSES),',
+    '                "allowedFrom": imports.IMPORT_JOB_ALLOWED_FROM,',
     '                "stop": sorted(imports.IMPORT_WORKER_STOP_STATUSES), "terminal": sorted(imports.IMPORT_TERMINAL_STATUSES)},',
     '}))',
   ].join('\n');
@@ -160,6 +189,15 @@ async function assertOperationStatusContract() {
     cancelable: false,
     error: null,
     result: {},
+  });
+
+  const needsReview = {
+    ...errorReceipt('failed'), error: { code: 'REVIEW', message: 'check result', requiresReview: true, retryable: true },
+  };
+  await assert.rejects(parseJsonResponse(new Response(JSON.stringify({ operation: needsReview }), { status: 409 })), (error) => {
+    assert.deepEqual(error.operation.error, needsReview.error);
+    assert.equal(stableMutationFailureOutcome(error), 'unknown', 'a review flag must preserve the original request key');
+    return true;
   });
 
   for (const [phase, statuses] of groups) {
@@ -384,6 +422,14 @@ async function assertOperationCancelLifecycle() {
     assert.equal(render().status, 'canceled');
   }
 
+  for (const status of ['running', 'canceling', 'succeeded']) {
+    const interrupted = createOperationCancelHarness();
+    const lease = interrupted.render().begin();
+    const error = new operationErrors.ApiResponseError('body lost', '', { status }, 409);
+    assert.equal(interrupted.render().fail(lease, error, 'request failed'), true);
+    assert.equal(interrupted.render().status, 'failed', 'an unavailable response must not leave phantom progress or success');
+    assert.equal(interrupted.render().active, false);
+  }
   const completed = createOperationCancelHarness();
   const finished = completed.render().begin();
   const lateAfterSuccess = completed.render().cancel();
@@ -410,6 +456,75 @@ async function assertOperationCancelLifecycle() {
 }
 
 await assertOperationCancelLifecycle();
+
+async function assertOperationPollingLifecycle() {
+  const scope = { userWorkspaceKey: 'user', workspaceKey: 'sandbox' };
+  const hooks = createHookFixture();
+  const timers = new Map();
+  const window = {
+    setInterval: () => 0, clearInterval() {},
+    setTimeout: (fn) => { timers.set(fn, fn); return fn; }, clearTimeout: (timer) => timers.delete(timer),
+  };
+  const received = ['queued', 'running', 'succeeded'];
+  const operationApi = {
+    createOperationKey: () => 'operation',
+    fetchOperationReceipt: async (operationKey) => ({ operationKey, ...scope, status: received.shift(), durationMs: 1 }),
+  };
+  const imports = {
+    react: hooks.react, './operationApi': operationApi, './operationStatus': operationStatus, './apiErrors': operationErrors,
+    './workspaceClient': { getWorkspaceRequestScope: () => scope, isCurrentWorkspaceRequestScope: () => true },
+  };
+  const latest = compileRequestModule(latestRequestSection, imports);
+  const { useOperationRequest } = compileTypeScriptFixture(ts, operationHookSection)(
+    { ...imports, './useLatestRequest': latest }, { window },
+  );
+  const render = () => hooks.render(() => useOperationRequest('table-query'));
+  const lease = render().begin();
+  render();
+  for (const expected of ['queued', 'running', 'succeeded']) {
+    assert.equal(timers.size, 1, 'polling must continue through the queued state');
+    const [timer] = timers.keys();
+    timers.delete(timer);
+    await timer();
+    const waiting = render();
+    assert.equal(waiting.receipt.status, expected);
+    assert.equal(waiting.active, true, 'the request still owns the response until publication');
+  }
+  assert.equal(render().complete(lease), true);
+  assert.equal(render().active, false);
+  assert.equal(timers.size, 0);
+
+  let response;
+  const { parseJsonResponse } = compileRequestModule(
+    fs.readFileSync(path.join(projectRoot, 'frontend/src/apiResponse.ts'), 'utf8'),
+    { './apiErrors': operationErrors, './operationStatus': operationStatus },
+  );
+  const api = compileRequestModule(operationApiSection, {
+    './apiClient': { parseJsonResponse, request: async (_url, _init, _label, binding) => {
+      assert.deepEqual(binding, { scope }, 'Polling and cancellation must retain the original workspace.');
+      return new Response(JSON.stringify(response));
+    } },
+    './operationStatus': operationStatus,
+  });
+  const receipt = { ...scope, operationKey: 'original', status: 'queued' };
+  for (const call of [api.fetchOperationReceipt, api.requestOperationCancel]) {
+    response = { operation: receipt };
+    assert.deepEqual(await call('original', scope), receipt);
+    for (const override of [{ userWorkspaceKey: 'other' }, { workspaceKey: 'other' },
+      { operationKey: 'other' }, { status: 'not-a-state' }, { status: ['succeeded'] }]) {
+      response = { operation: { ...receipt, ...override } };
+      await assert.rejects(call('original', scope));
+    }
+  }
+  response = { operation: null, pendingRegistration: true };
+  await assert.rejects(api.fetchOperationReceipt('original', scope), /尚未注册/);
+  await assert.rejects(api.requestOperationCancel('original', scope));
+  response.cancelAccepted = true;
+  assert.equal(await api.requestOperationCancel('original', scope), null);
+}
+
+await assertOperationPollingLifecycle();
+
 
 function assertScopedReadPublication() {
   const current = createOperationCancelHarness();
@@ -590,7 +705,7 @@ function assertExportFeedbackOwner() {
   const { ExportOperationFeedback, OperationFeedback } = compileTypeScriptFixture(
     ts, operationFeedbackSection, 'OperationFeedback.tsx',
   )({
-    './Button': {}, '@douyinfe/semi-icons': {}, './operation-feedback.css': {},
+    './Button': {}, '@douyinfe/semi-icons': {}, './operation-feedback.css': {}, './operationStatus': operationStatus,
     'react/jsx-runtime': { jsx, jsxs: jsx },
   });
   const actions = [];
@@ -601,6 +716,17 @@ function assertExportFeedbackOwner() {
   const onRetry = () => actions.push('retry');
   const { type, props } = ExportOperationFeedback({ request, onRetry, compact: true });
   assert.equal(type, OperationFeedback);
+  const queue = OperationFeedback({ ...props, status: 'queued', receipt: { cancelable: true } });
+  assert.equal(queue.props.role, 'status');
+  const [cancelButton, retryButton] = queue.props.children[1].props.children;
+  assert.equal(cancelButton.props['aria-label'], '取消操作');
+  assert.ok(!retryButton);
+  const review = OperationFeedback({ ...props, status: 'failed', receipt: {
+    error: { requiresReview: true, retryable: true },
+  } });
+  assert.equal(review.props.role, 'alert');
+  assert.ok(review.props.children[1].props.children.every((node) => !node), 'review takes precedence over retry');
+  assert.equal(review.props.children[0].props.children[0].props.children, '执行结果待核对');
   assert.deepEqual(props, {
     status: request.status, receipt: request.receipt, elapsedMs: request.elapsedMs, error: request.error,
     onCancel: request.cancel, onRetry, compact: true,

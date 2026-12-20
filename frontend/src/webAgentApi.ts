@@ -1,5 +1,5 @@
 import { isObject, parseJsonResponse, postJson, request } from './apiClient';
-import { isActiveOperationStatus, isTerminalOperationStatus } from './operationStatus';
+import { isActiveOperationStatus, isOperationReceiptStatus, isTerminalOperationStatus } from './operationStatus';
 import type {
   AgentRunEvent,
   AgentRunRecord,
@@ -142,6 +142,17 @@ function ownedWebAgentRecord(value: unknown, scope: WebAgentRequestOptions['requ
   return isObject(value) && value.userWorkspaceKey === scope.userWorkspaceKey && value.workspaceKey === scope.workspaceKey;
 }
 
+function ownedSession(value: unknown, scope: WorkspaceRequestScope): boolean {
+  return value === null || (ownedWebAgentRecord(value, scope) && typeof value.sessionKey === 'string'
+    && !!value.sessionKey.trim() && Number.isSafeInteger(value.version) && Number(value.version) > 0);
+}
+
+function ownedRun(value: unknown, scope: WorkspaceRequestScope, runKey?: string): value is AgentRunRecord {
+  return ownedWebAgentRecord(value, scope) && typeof value.runKey === 'string' && Boolean(value.runKey.trim())
+    && (runKey === undefined || value.runKey === runKey) && isOperationReceiptStatus(value.status)
+    && isObject(value.result) && isObject(value.request) && isObject(value.error);
+}
+
 export async function createWebAgentRun(
   payload: WebAgentRunRequest,
   requestOptions: WebAgentRequestOptions,
@@ -151,8 +162,8 @@ export async function createWebAgentRun(
     payload,
     requestOptions,
     '启动 AI 分析失败',
-    (value) => isObject(value) && ownedWebAgentRecord(value.agentRun, requestOptions.requestScope)
-      && typeof value.agentRun.runKey === 'string'
+    (value) => isObject(value) && ownedRun(value.agentRun, requestOptions.requestScope)
+      && value.agentRun.requestId === payload.requestId
       && isObject(value.workflow) && typeof value.workflow.stage === 'string'
       && isObject(value.session) && typeof value.session.sessionKey === 'string',
   );
@@ -168,7 +179,8 @@ export async function fetchWebAgentRun(
     { signal }, undefined, { scope: requestScope },
   );
   return parseJsonResponse(response, '读取 AI 分析进度失败', (value) => (
-    isObject(value) && ownedWebAgentRecord(value.agentRun, requestScope) && Array.isArray(value.events)
+    isObject(value) && ownedRun(value.agentRun, requestScope, runKey) && Array.isArray(value.events)
+      && value.events.every((event) => isObject(event) && event.runKey === runKey && Number.isInteger(event.sequence))
   ));
 }
 
@@ -181,7 +193,7 @@ export async function cancelWebAgentRun(
     {},
     requestOptions,
     '取消 AI 分析失败',
-    (value) => isObject(value) && ownedWebAgentRecord(value.agentRun, requestOptions.requestScope),
+    (value) => isObject(value) && ownedRun(value.agentRun, requestOptions.requestScope, runKey),
   );
   return result.agentRun;
 }
@@ -192,8 +204,8 @@ export async function fetchWebAgentSession({ signal, requestScope }: WebAgentReq
 }> {
   const response = await request('/api/web-agent/session', { signal }, undefined, { scope: requestScope });
   return parseJsonResponse(response, '读取 AI 会话失败', (value) => (
-    isObject(value) && (value.agentSession === null || ownedWebAgentRecord(value.agentSession, requestScope))
-      && Array.isArray(value.recentRuns) && value.recentRuns.every((run: unknown) => ownedWebAgentRecord(run, requestScope))
+    isObject(value) && ownedSession(value.agentSession, requestScope)
+      && Array.isArray(value.recentRuns) && value.recentRuns.every((run: unknown) => ownedRun(run, requestScope))
   ));
 }
 
@@ -207,7 +219,7 @@ export async function saveWebAgentSession(payload: {
 }, requestOptions: WebAgentRequestOptions): Promise<WebAgentSessionRecord | null> {
   const result = await postJson<{ agentSession: WebAgentSessionRecord | null }>(
     '/api/web-agent/session', payload, requestOptions, '保存 AI 会话失败',
-    (value) => isObject(value) && (value.agentSession === null || ownedWebAgentRecord(value.agentSession, requestOptions.requestScope)),
+    (value) => isObject(value) && ownedSession(value.agentSession, requestOptions.requestScope),
   );
   return result.agentSession;
 }

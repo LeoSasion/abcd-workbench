@@ -29,6 +29,8 @@ function parseOperationReceipt(value: unknown): OperationReceipt | null {
   if (value.error !== null) {
     if (!isObject(value.error) || typeof value.error.code !== 'string' || typeof value.error.message !== 'string') return null;
     operationError = { code: value.error.code, message: value.error.message };
+    if (typeof value.error.retryable === 'boolean') operationError.retryable = value.error.retryable;
+    if (typeof value.error.requiresReview === 'boolean') operationError.requiresReview = value.error.requiresReview;
   }
   return {
     operationKey: value.operationKey,

@@ -1,6 +1,9 @@
+import assert from 'node:assert/strict';
 import fs from 'fs';
+import { createRequire } from 'node:module';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { compileTypeScriptFixture, createHookFixture } from './lib/typescript_fixture.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
@@ -18,6 +21,38 @@ function assertMatch(source, pattern, rule, detail, findings) {
 }
 
 const findings = [];
+
+// Browsers may not report mouseup if the user leaves the window during a drag.
+function assertInterruptedDrag() {
+  const ts = createRequire(path.join(projectRoot, 'frontend/package.json'))('typescript');
+  const { react, render } = createHookFixture();
+  const window = new EventTarget();
+  const classes = new Set();
+  const document = { body: { classList: { add: key => classes.add(key), remove: key => classes.delete(key) } } };
+  const { useHorizontalPanelResize } = compileTypeScriptFixture(ts, resizeHook)({
+    react, './dashboardModel': { clampInteger: value => Math.round(value) },
+    './viewportFloor': { getVirtualViewport: () => ({ scale: 2 }) },
+  }, { window, document });
+  const widths = [];
+  const start = (disabled = false) => render(() => useHorizontalPanelResize({
+    width: 200, setWidth: value => widths.push(value), minWidth: 100, maxWidth: 500, direction: 'right', disabled,
+  }));
+  const press = { button: 0, clientX: 100, preventDefault() {} };
+  const move = buttons => window.dispatchEvent(Object.assign(new Event('mousemove'), { clientX: 140, buttons }));
+  for (const end of ['blur', 'mouseup', 'released', 'disabled']) {
+    widths.length = 0;
+    start()(press);
+    move(1);
+    assert.deepEqual(widths, [220]);
+    if (end === 'disabled') start(true);
+    else if (end === 'released') move(0);
+    else window.dispatchEvent(new Event(end));
+    assert.equal(classes.size, 0, end);
+    move(1);
+    assert.deepEqual(widths, [220], end);
+  }
+}
+assertInterruptedDrag();
 
 const checks = [
   {
@@ -72,7 +107,7 @@ const checks = [
     rule: 'resize-unmount-cleanup-missing',
     detail: 'Shared resize lifecycle should release active listeners on unmount.',
     source: resizeHook,
-    pattern: /useEffect\(\(\)\s*=>\s*\(\)\s*=>\s*\{\s*cleanupRef\.current\?\.\(\);\s*cleanupRef\.current\s*=\s*null;\s*\},\s*\[\]\)/,
+    pattern: /useEffect\(\(\)\s*=>\s*\(\)\s*=>\s*\{\s*cleanupRef\.current\?\.\(\);\s*cleanupRef\.current\s*=\s*null;\s*\},\s*\[disabled\]\)/,
   },
   {
     rule: 'collapsed-panel-toggle-hit-target-too-small',

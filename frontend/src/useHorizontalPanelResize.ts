@@ -72,10 +72,10 @@ export function useHorizontalPanelResize({
   useEffect(() => () => {
     cleanupRef.current?.();
     cleanupRef.current = null;
-  }, []);
+  }, [disabled]);
 
   return useCallback((event: ReactMouseEvent<HTMLElement>) => {
-    if (disabled) return;
+    if (disabled || event.button !== 0) return;
     cleanupRef.current?.();
     const startX = event.clientX;
     const startWidth = width;
@@ -88,6 +88,7 @@ export function useHorizontalPanelResize({
       onResizeStart?.();
     };
     const handleMove = (moveEvent: MouseEvent) => {
+      if (!(moveEvent.buttons & 1)) return cleanup();
       if (!active) {
         if (Date.now() - pressedAt < activationDelayMs) return;
         activate();
@@ -103,6 +104,7 @@ export function useHorizontalPanelResize({
       document.body.classList.remove('is-panel-resizing');
       window.removeEventListener('mousemove', handleMove);
       window.removeEventListener('mouseup', handleUp);
+      window.removeEventListener('blur', handleUp);
       if (cleanupRef.current === cleanup) cleanupRef.current = null;
     };
     if (activationDelayMs <= 0) {
@@ -111,6 +113,7 @@ export function useHorizontalPanelResize({
     }
     window.addEventListener('mousemove', handleMove);
     window.addEventListener('mouseup', handleUp);
+    window.addEventListener('blur', handleUp);
     cleanupRef.current = cleanup;
   }, [activationDelayMs, direction, disabled, maxWidth, minWidth, onResizeStart, setWidth, width]);
 }

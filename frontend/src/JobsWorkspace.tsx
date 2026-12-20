@@ -7,9 +7,10 @@ import Select from '@douyinfe/semi-ui/lib/es/select';
 import Tag from '@douyinfe/semi-ui/lib/es/tag';
 import { IconDeleteStroked, IconEyeOpened, IconRefresh, IconUpload } from '@douyinfe/semi-icons';
 import { formatCompactNumber } from './dashboardModel';
-import { formatJobTime, jobActionLabel, jobChangedRows, jobHasFailureStatus, jobImportResult, jobIsActive, jobIsSuccessful, jobSourceLabel, jobStatusMeta, jobUniqueKeyQuality, normalizeImportConflictRule, normalizeRetryImportMode, type ImportFollowUpTarget, type ImportRetryPreset } from './importJobModel';
+import { formatJobTime, jobActionLabel, jobChangedRows, jobHasFailureStatus, jobImportResult, jobIsActive, jobIsSuccessful, jobSourceLabel, jobStatusMeta, jobUniqueKeyQuality, normalizeImportConflictRule, normalizeRetryImportMode, summarizeImportJobs, type ImportFollowUpTarget, type ImportRetryPreset } from './importJobModel';
 import type { DashboardDataPayload, ImportJobLog, ModuleImportResult } from './types';
 import { useImportJobPolling } from './useImportJobPolling';
+import { importJobGroup } from './importJobStatus';
 import { getPayloadRequestScope, isCurrentWorkspaceRequestScope, type WorkspaceRequestScope } from './workspaceClient';
 import './styles-import.css';
 
@@ -35,8 +36,8 @@ export function JobsWorkspace({
   onAskImportFollowUp: (target: ImportFollowUpTarget) => void;
   onRefresh: (scope: WorkspaceRequestScope) => Promise<unknown>;
 }) {
-  const jobs = useImportJobPolling(payload.config.importJobs, onRefresh);
-  const [jobStatusFilter, setJobStatusFilter] = useState<'all' | 'success' | 'active' | 'preview' | 'failed'>('all');
+  const { jobs, delayed } = useImportJobPolling(payload.config.importJobs, onRefresh);
+  const [jobStatusFilter, setJobStatusFilter] = useState('all');
   const [jobTableFilter, setJobTableFilter] = useState('all');
   const [jobSearch, setJobSearch] = useState('');
   const [expandedJobKey, setExpandedJobKey] = useState('');
@@ -49,10 +50,7 @@ export function JobsWorkspace({
   const filteredJobs = useMemo(() => {
     const keyword = jobSearch.trim().toLowerCase();
     return jobs.filter((job) => {
-      if (jobStatusFilter === 'success' && !jobIsSuccessful(job)) return false;
-      if (jobStatusFilter === 'active' && !jobIsActive(job)) return false;
-      if (jobStatusFilter === 'preview' && job.status !== 'preview-ready') return false;
-      if (jobStatusFilter === 'failed' && !jobHasFailureStatus(job)) return false;
+      if (jobStatusFilter !== 'all' && importJobGroup(job.status) !== jobStatusFilter) return false;
       if (jobTableFilter !== 'all' && job.tableKey !== jobTableFilter) return false;
       if (!keyword) return true;
       const haystack = [
@@ -70,9 +68,7 @@ export function JobsWorkspace({
       return haystack.includes(keyword);
     });
   }, [jobSearch, jobStatusFilter, jobTableFilter, jobs]);
-  const successCount = jobs.filter(jobIsSuccessful).length;
-  const activeCount = jobs.filter(jobIsActive).length;
-  const failedCount = jobs.filter(jobHasFailureStatus).length;
+  const overview = summarizeImportJobs(jobs);
   const importedRows = jobs.reduce((sum, job) => sum + Number(job.importedRows ?? jobImportResult(job)?.importedRows ?? 0), 0);
   const changedRows = jobs.reduce((sum, job) => sum + jobChangedRows(job), 0);
   const filteredImportedRows = filteredJobs.reduce((sum, job) => sum + Number(job.importedRows ?? jobImportResult(job)?.importedRows ?? 0), 0);
@@ -95,7 +91,7 @@ export function JobsWorkspace({
         <div className="toolbar-title">
           <span>任务</span>
           <h1>导入记录</h1>
-          <p>查看导入结果，优先处理失败或质量异常，再进入数据源继续配置。</p>
+          <p role="status">{delayed ? '部分进度更新中断，正在重试。请勿重复导入。' : '查看导入结果，优先处理失败或质量异常，再进入数据源继续配置。'}</p>
         </div>
         <div className="toolbar-actions">
           <Button icon={<IconRefresh aria-hidden="true" />} onClick={refreshNow}>刷新</Button>
@@ -103,12 +99,12 @@ export function JobsWorkspace({
         </div>
       </div>
       <div className="data-summary-strip job-summary-strip" aria-label="导入任务概况">
-        <div className={failedCount ? 'danger' : 'success'}>
+        <div className={overview.tone}>
           <span>运行状态</span>
-          <strong>{failedCount ? `${formatCompactNumber(failedCount)} 个失败` : activeCount ? `${formatCompactNumber(activeCount)} 个运行中` : '全部正常'}</strong>
-          <em>{formatCompactNumber(jobs.length)} 条持久记录</em>
+          <strong>{overview.label}</strong>
+          <em>共 {formatCompactNumber(jobs.length)} 条记录</em>
         </div>
-        <div><span>成功</span><strong>{formatCompactNumber(successCount)}</strong><em>任务</em></div>
+        <div><span>成功</span><strong>{formatCompactNumber(overview.success)}</strong><em>任务</em></div>
         <div><span>读取</span><strong>{formatCompactNumber(importedRows)}</strong><em>行</em></div>
         <div><span>写入影响</span><strong>{formatCompactNumber(changedRows)}</strong><em>行</em></div>
         <div className="job-latest-context">
@@ -131,8 +127,10 @@ export function JobsWorkspace({
             { label: '运行中', value: 'active' },
             { label: '预演就绪', value: 'preview' },
             { label: '失败', value: 'failed' },
+            { label: '已取消', value: 'canceled' },
+            { label: '待核对', value: 'unknown' },
           ]}
-          onChange={(value) => setJobStatusFilter(String(value) as 'all' | 'success' | 'active' | 'preview' | 'failed')}
+          onChange={(value) => setJobStatusFilter(String(value))}
         />
         <Select
           className="job-table-filter-control"
@@ -171,7 +169,7 @@ export function JobsWorkspace({
           {filteredJobs.map((job) => {
             const status = jobStatusMeta(job.status);
             const durableResult = jobImportResult(job);
-            const errorMessage = job.errorMessage || job.error?.message || '';
+            const errorMessage = job.status === 'canceled' ? '' : job.errorMessage || job.error?.message || '';
             const displayFilename = job.filename || durableResult?.filename || '未记录文件名';
             const displayTableName = job.tableName || durableResult?.tableName || job.tableKey || '未绑定数据表';
             const retryMode = normalizeRetryImportMode(job.action);
@@ -180,7 +178,7 @@ export function JobsWorkspace({
               && Boolean(job.planDigest && requestScope?.userWorkspaceKey && requestScope.workspaceKey);
             const canRetry = retryMode
               && (retryMode === 'create' || job.tableKey)
-              && (job.status !== 'preview-ready' || canResumeSealedPreview);
+              && (canResumeSealedPreview || jobIsSuccessful(job) || jobHasFailureStatus(job) || job.status === 'canceled');
             const uniqueQuality = jobUniqueKeyQuality(job);
             const hasUniqueQualityHint = Boolean(
               job.uniqueFields?.length
@@ -246,9 +244,9 @@ export function JobsWorkspace({
                         conflictRule: normalizeImportConflictRule(job.conflictRule),
                       })}
                     >
-                      {canResumeSealedPreview ? '继续确认' : '重试'}
+                      {canResumeSealedPreview ? '继续确认' : jobIsSuccessful(job) ? '再次导入' : '重试'}
                     </Button>}
-                    <Button
+                    {!requestScope && !jobIsActive(job) && <Button
                       size="small"
                       type="danger"
                       theme="borderless"
@@ -256,7 +254,7 @@ export function JobsWorkspace({
                       aria-label={`删除任务记录：${job.filename || job.tableName || job.jobKey}`}
                       title="删除任务记录"
                       onClick={() => onDeleteJob(job)}
-                    />
+                    />}
                     </>}
                   </span>
                 </div>
@@ -283,7 +281,7 @@ export function JobsWorkspace({
                         : '无附加识别结果'}</strong>
                     </div>
                     <div>
-                      <span>持久任务</span>
+                      <span>{requestScope ? '持久任务' : '业务日志'}</span>
                       <strong>{job.jobKey}{job.stage ? ` · ${jobStatusMeta(job.stage).label}` : ''}</strong>
                     </div>
                     {job.planDigest && <div><span>预演摘要</span><strong>{job.planDigest}</strong></div>}

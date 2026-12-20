@@ -161,7 +161,7 @@ export default function ApparelReport({ payload, lastReport, onReport, onClose, 
   const [attempt, retry] = useState(0);
   const heading = useRef<HTMLDivElement>(null);
   const request = useOperationRequest('apparel-metrics', { localCancelOnly: readOnly });
-  const busy = request.status === 'running' || request.status === 'canceling';
+  const busy = request.active;
   useEffect(() => {
     const controller = new AbortController();
     setError('');

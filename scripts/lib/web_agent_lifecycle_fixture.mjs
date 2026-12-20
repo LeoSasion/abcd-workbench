@@ -21,6 +21,8 @@ function deferred() {
 
 export async function assertWebAgentLifecycle(root) {
   const compile = agentCompiler(root);
+  await assertWebAgentActionTransitions(compile);
+  await assertWebAgentSessionWrites(compile);
   const scopeA = { userWorkspaceKey: 'fixture-a', workspaceKey: 'main' };
   const sameParentB = { ...scopeA, workspaceKey: 'fixture-b' };
   const sameSandboxB = { ...scopeA, userWorkspaceKey: 'fixture-b' };
@@ -150,22 +152,38 @@ export async function assertWebAgentLifecycle(root) {
     },
   });
   const scopedOptions = { signal: new AbortController().signal, requestScope: scopeA };
-  const agentRun = { ...scopeA, runKey: 'real-run' };
+  const agentRun = { ...scopeA, runKey: 'real-run', status: 'running', requestId: 'real-request', request: {}, result: {}, error: {} };
   const workflow = { stage: 'succeeded' };
-  const agentSession = { ...scopeA, sessionKey: 'real-session' };
+  const agentSession = { ...scopeA, sessionKey: 'real-session', version: 1 };
   const apis = [
-    [(item) => ({ agentSession: item, recentRuns: [agentRun] }), () => api.fetchWebAgentSession(scopedOptions)],
-    [(item) => ({ agentSession, recentRuns: [item] }), () => api.fetchWebAgentSession(scopedOptions)],
-    [(item) => ({ agentSession: item }), () => api.saveWebAgentSession({ keep: true, snapshot: {} }, scopedOptions)],
-    [(item) => ({ agentRun: item, workflow, session: { sessionKey: 'real-session' } }), () => api.createWebAgentRun({}, scopedOptions)],
-    [(item) => ({ agentRun: item, events: [] }), () => api.fetchWebAgentRun('real-run', 0, scopedOptions)],
-    [(item) => ({ agentRun: item }), () => api.cancelWebAgentRun('real-run', scopedOptions)],
+    [agentSession, (item) => ({ agentSession: item, recentRuns: [agentRun] }), () => api.fetchWebAgentSession(scopedOptions)],
+    [agentRun, (item) => ({ agentSession, recentRuns: [item] }), () => api.fetchWebAgentSession(scopedOptions)],
+    [agentSession, (item) => ({ agentSession: item }), () => api.saveWebAgentSession({ keep: true, snapshot: {} }, scopedOptions)],
+    [agentRun, (item) => ({ agentRun: item, workflow, session: { sessionKey: 'real-session' } }), () => api.createWebAgentRun({ requestId: 'real-request' }, scopedOptions)],
+    [agentRun, (item) => ({ agentRun: item, events: [] }), () => api.fetchWebAgentRun('real-run', 0, scopedOptions)],
+    [agentRun, (item) => ({ agentRun: item }), () => api.cancelWebAgentRun('real-run', scopedOptions)],
   ];
-  for (const [wrap, send] of apis) {
-    response = wrap({ ...scopeA, runKey: 'real-run' });
+  response = { agentRun, workflow, session: { sessionKey: 'real-session' } };
+  await assert.rejects(api.createWebAgentRun({ requestId: 'other' }, scopedOptions), /Invalid WebAgent envelope/);
+  for (const event of [{ runKey: 'wrong-run', sequence: 1 }, { runKey: 'real-run', sequence: null }]) {
+    response = { agentRun, events: [event] };
+    await assert.rejects(api.fetchWebAgentRun('real-run', 0, scopedOptions), /Invalid WebAgent envelope/);
+  }
+  for (const changed of [{ runKey: 'wrong-run' }, { status: 'not-a-status' }, { result: null }]) {
+    response = { agentRun: { ...agentRun, ...changed }, events: [] };
+    await assert.rejects(api.fetchWebAgentRun('real-run', 0, scopedOptions), /Invalid WebAgent envelope/);
+    await assert.rejects(api.cancelWebAgentRun('real-run', scopedOptions), /Invalid WebAgent envelope/);
+  }
+  for (const invalid of [{ sessionKey: ' ' }, { version: undefined }, { version: -1 }, { version: 1.5 }]) {
+    response = { agentSession: { ...agentSession, ...invalid }, recentRuns: [] };
+    await assert.rejects(api.fetchWebAgentSession(scopedOptions), /Invalid WebAgent envelope/);
+    await assert.rejects(api.saveWebAgentSession({ keep: true, snapshot: {} }, scopedOptions), /Invalid WebAgent envelope/);
+  }
+  for (const [record, wrap, send] of apis) {
+    response = wrap(record);
     await send();
     for (const wrong of [sameParentB, sameSandboxB, {}]) {
-      response = wrap({ ...wrong, runKey: 'real-run' });
+      response = wrap({ ...record, userWorkspaceKey: undefined, workspaceKey: undefined, ...wrong });
       await assert.rejects(send(), /Invalid WebAgent envelope/);
     }
   }
@@ -180,7 +198,7 @@ async function assertWebAgentPollPages(compile, operationStatus, scope, replacem
   const page = (status, lastSequence, sequences) => ({
     agentRun: record(status, lastSequence), events: sequences.map((sequence) => ({ sequence, message: `event ${sequence}` })),
   });
-  function runtime(read, { hidden = false, wait = true, initialStatus = 'running' } = {}) {
+  function runtime(read, { hidden = false, wait = true, initialStatus = 'running', cancelReply } = {}) {
     const hooks = createHookFixture();
     const delays = [], canceledTimers = [], calls = [], cancellations = [];
     const backoff = deferred();
@@ -208,7 +226,7 @@ async function assertWebAgentPollPages(compile, operationStatus, scope, replacem
           calls.push({ runKey, cursor, options });
           return nextPage({ runKey, cursor, options });
         },
-        cancelWebAgentRun: async (...args) => { cancellations.push(args); return record('canceled'); },
+        cancelWebAgentRun: async (...args) => { cancellations.push(args); return cancelReply ?? record('canceled'); },
       },
     }, {
       document: { visibilityState: hidden ? 'hidden' : 'visible' },
@@ -255,6 +273,72 @@ async function assertWebAgentPollPages(compile, operationStatus, scope, replacem
   const activeFailure = runtime(() => { throw failure; });
   await assert.rejects(activeFailure.start(), (error) => error === failure);
   assert.deepEqual(activeFailure.cursors(), [0]);
+  assert.equal(activeFailure.draw().busy, false, 'A transport error must release the busy state');
+  assert.equal(activeFailure.draw().phase, 'interrupted');
+  let unavailable = true;
+  const reconnect = runtime(() => {
+    if (unavailable) { unavailable = false; throw failure; }
+    return page('succeeded', 1, [1]);
+  });
+  const initial = reconnect.start();
+  assert.equal(reconnect.draw().busy, true, 'Submitting is busy even before the server assigns a run key');
+  assert.equal(reconnect.draw().canCancel, false);
+  await assert.rejects(initial, (error) => error === failure);
+  const original = reconnect.draw().run;
+  const resumed = await reconnect.draw().restore(original);
+  assert.equal(resumed.run.runKey, original.runKey);
+  assert.equal(resumed.run.status, 'succeeded');
+  assert.equal(reconnect.draw().phase, 'idle');
+  assert.equal(reconnect.draw().busy, false);
+  for (const restoreTerminal of [false, true]) {
+    const pending = deferred(), entered = deferred(), cancelReply = deferred();
+    const racing = runtime(({ runKey }) => {
+      if (runKey === 'newer') return { agentRun: record('succeeded', 0, 'newer'), events: [] };
+      entered.resolve();
+      return pending.promise;
+    }, { cancelReply: cancelReply.promise });
+    const outdated = assert.rejects(racing.start(), { name: 'AbortError' });
+    await entered.promise;
+    const canceling = racing.draw().cancel();
+    assert.equal(racing.draw().canCancel, false);
+    await racing.draw().cancel();
+    assert.equal(racing.cancellations.length, 1);
+    if (restoreTerminal) await racing.draw().restore(record('succeeded', 0, 'newer'));
+    else await racing.start(scope, 'newer');
+    cancelReply.resolve(record('canceled'));
+    await canceling;
+    pending.resolve(page('running', 1, [1]));
+    await outdated;
+    assert.equal(racing.draw().run.runKey, 'newer', 'A delayed cancel must not replace a new or restored run');
+    assert.equal(racing.draw().phase, 'idle');
+    assert.deepEqual(racing.sequences(), []);
+  }
+  for (const status of ['running', 'canceling']) {
+    const pending = deferred(), ready = deferred();
+    const task = runtime(() => { ready.resolve(); return pending.promise; }, { cancelReply: record(status) });
+    const started = task.start();
+    await ready.promise;
+    if (status === 'canceling') {
+      assert.equal(await task.draw().cancel(), true);
+      assert.equal(task.draw().phase, 'canceling');
+      assert.equal(task.draw().canCancel, false);
+      assert.match(task.draw().progressHint, /正在取消/);
+    } else {
+      await assert.rejects(task.draw().cancel(), /尚未确认取消/);
+      assert.equal(task.draw().canCancel, true);
+    }
+    pending.resolve(page('succeeded', 1, [1]));
+    assert.equal((await started).run.status, 'succeeded', 'the final result can beat a cancellation request');
+  }
+  const cancelRead = deferred(), waitRead = deferred();
+  const current = runtime(() => { waitRead.resolve(); return cancelRead.promise; });
+  const pendingRun = current.start();
+  await waitRead.promise;
+  await current.draw().cancel();
+  cancelRead.resolve(page('running', 1, [1]));
+  assert.equal((await pendingRun).run.status, 'canceled');
+  assert.equal(current.draw().busy, false);
+  assert.equal(current.draw().run.status, 'canceled', 'Stale progress cannot overwrite a terminal cancel receipt');
   const terminalFailure = runtime(({ cursor }) => {
     if (cursor) throw failure;
     return page('succeeded', 3, [1, 2]);
@@ -419,4 +503,163 @@ export async function assertWebAgentExecution(root) {
   assert.deepEqual(trace.map(({ api }) => api), ['preview']);
   assert.deepEqual(trace[0].args[1].requestScope, scope);
   assert.equal(Object.hasOwn(trace[0].args[1], 'operationKey'), false);
+}
+
+async function assertWebAgentActionTransitions(compile) {
+  const model = compile('agentActionModel.ts', {
+    './chartCapabilities': compile('chartCapabilities.ts'),
+    './filterOperators': compile('filterOperators.ts'),
+  });
+  const command = { title: 'add', action: { id: 'a', kind: 'insert-widget', dashboardKey: 'd1' }, risk: 'warning' };
+  const trusted = { title: 'verified', detail: 'persisted', verificationReceipt: { status: 'verified' } };
+  const unknown = new Error('response lost after commit');
+  function setup(overrides = {}) {
+    const hooks = createHookFixture();
+    const trace = { confirmations: [], executions: [], reports: [], log: [], success: [], errors: [] };
+    const { useAgentActionController } = compile('useAgentActionController.ts', {
+      react: hooks.react, './agentActionModel': model,
+      '@douyinfe/semi-ui/lib/es/toast': { __esModule: true, default: {
+        success: (t) => trace.success.push(t), error: (t) => trace.errors.push(t), warning() {}, info() {},
+      } },
+      './aiAssistantState': {
+        readStoredAgentActionLog: () => trace.log, writeStoredAgentActionLog: (log) => { trace.log = log; },
+      },
+    });
+    const props = {
+      isCurrent: () => true,
+      onConfirmAction: async (...args) => { trace.confirmations.push(args); },
+      onRunAction: async (action) => { trace.executions.push(action); throw unknown; },
+      onReportActionResult: async (...args) => { trace.reports.push(args); return trusted; },
+      ...overrides,
+    };
+    const render = () => {
+      const [states, result, , reset, restore, , , run] = hooks.render(() => useAgentActionController(props));
+      return { states, result, reset, restore, run };
+    };
+    return { trace, render };
+  }
+
+  const one = setup();
+  const first = one.render();
+  await Promise.all([first.run(command), first.run(command)]);
+  assert.equal(one.trace.confirmations.length, 0, 'a stale render cannot double as explicit confirmation');
+  const confirmed = one.render();
+  await Promise.all([confirmed.run(command), confirmed.run(command)]);
+  assert.equal(one.trace.confirmations.length, 1, 'repeated confirmation dispatched more than one write');
+  assert.deepEqual(one.trace.executions, [command.action]);
+  assert.deepEqual(one.trace.reports, [[command, 'a', null, unknown]]);
+  assert.equal(one.render().states.a.result, trusted);
+  assert.equal(one.render().result, trusted);
+  assert.deepEqual(one.trace.success, ['verified']);
+  assert.equal(one.trace.log[0].resultTitle, 'verified');
+  await one.render().run(command);
+  assert.equal(one.render().states.a.phase, 'completed', 'the same action may only open its verified result');
+  const changed = { ...command, action: { ...command.action, dashboardKey: 'd2' } };
+  const two = setup({ onRunAction: async () => undefined });
+  await two.render().run(command);
+  await two.render().run(changed);
+  assert.equal(two.trace.confirmations.length, 0, 'a changed target must not inherit confirmation');
+  await two.render().run(changed);
+  assert.equal(two.trace.reports[0][2], null);
+  assert.match(two.trace.reports[0][3].message, /未返回可验证结果/);
+  await two.render().run({ ...command, action: { ...command.action, id: 'b' } });
+  assert.equal(two.render().states.a.result, trusted);
+  assert.equal(two.render().states.b.phase, 'confirming');
+
+  for (const report of [async () => { throw unknown; }, async () => ({ title: 'unverified' })]) {
+    const failed = setup({ onReportActionResult: report });
+    await failed.render().run(command);
+    await failed.render().run(command);
+    assert.equal(failed.render().result, null);
+    assert.equal(failed.render().states.a.phase, 'review');
+    assert.equal(failed.trace.errors.length, 1);
+    assert.deepEqual(failed.trace.success, []);
+    assert.deepEqual(failed.trace.log, []);
+    await failed.render().run(command);
+    await failed.render().run(command);
+    assert.equal(failed.trace.executions.length, 1, 'lost verification must not re-enable a write');
+    failed.render().restore(trusted, 'a');
+    assert.equal(failed.render().states.a.result, trusted);
+  }
+  const alternative = setup();
+  const main = { ...command, action: { ...command.action, duplicateAction: changed.action } };
+  const duplicate = model.duplicateCommandFor(main);
+  await alternative.render().run(main);
+  await alternative.render().run(duplicate, 'a');
+  assert.deepEqual(alternative.trace.executions, [], 'primary confirmation cannot authorize explicit duplication');
+  await alternative.render().run(duplicate, 'a');
+  assert.deepEqual(alternative.trace.executions, [changed.action]);
+  assert.equal(alternative.render().states.a.result, trusted);
+
+  const gate = deferred();
+  const delayed = setup({ onConfirmAction: () => gate.promise });
+  await delayed.render().run(command);
+  const writing = delayed.render().run(command);
+  assert.equal(delayed.render().states.a.phase, 'working');
+  delayed.render().reset();
+  gate.resolve();
+  await writing;
+  assert.deepEqual(delayed.trace.executions, []);
+  assert.deepEqual(delayed.render().states, {});
+  const viewer = setup({ canExecuteWriteActions: false });
+  await viewer.render().run(command);
+  await viewer.render().run(command);
+  assert.deepEqual(viewer.trace.confirmations, []);
+}
+
+async function assertWebAgentSessionWrites(compile) {
+  const scope = { userWorkspaceKey: 'test', workspaceKey: 'test' };
+  const first = deferred();
+  const requests = [];
+  const { createWebAgentSessionWriter } = compile('webAgentSession.ts', {
+    './webAgentApi': {
+      saveWebAgentSession: async (payload, options) => {
+        assert.equal(options.requestScope, scope);
+        requests.push([payload.sessionKey, payload.expectedVersion, payload.snapshot.label]);
+        if (payload.snapshot.label === 'initial') return first.promise;
+        if (payload.snapshot.label === 'adopted' && payload.expectedVersion === undefined) {
+          return { sessionKey: payload.sessionKey, version: 8 }; // An unconditional save would overwrite version 7.
+        }
+        if (payload.snapshot.label === 'conflict' || payload.snapshot.label === 'adopted') throw new Error('SESSION_VERSION_CONFLICT');
+        if (payload.snapshot.label === 'wrong') return { sessionKey: 'wrong-key', version: 42 };
+        if (payload.snapshot.label === 'stale') return { sessionKey: payload.sessionKey, version: payload.expectedVersion };
+        return { sessionKey: payload.sessionKey, version: payload.expectedVersion + 1 };
+      },
+      clearWebAgentSession: async (key, options) => {
+        assert.equal(options.requestScope, scope);
+        requests.push(['clear', key]);
+      },
+    },
+  });
+  const writer = createWebAgentSessionWriter(scope, true);
+  await writer.clear();
+  assert.deepEqual(requests, [], 'No current session means no server clear. An empty key would clear other conversations.');
+  const save = (label) => writer.save({ snapshot: { label } });
+  const tab = createWebAgentSessionWriter(scope, true);
+  tab.adopt('existing-run-session');
+  await assert.rejects(tab.save({ snapshot: { label: 'adopted' } }), /VERSION_CONFLICT/);
+  assert.deepEqual(requests.pop(), ['existing-run-session', 0, 'adopted'], 'A run identity is not an observed session version');
+  const firstWrite = save('initial');
+  await Promise.resolve();
+  const queued = save('obsolete');
+  const removed = writer.clear(true);
+  assert.equal(writer.enabled, false);
+  await save('disabled');
+  writer.enable();
+  writer.adopt('new', 3);
+  const more = [save('latest'), save('newer')];
+  first.resolve({ sessionKey: 'initial-key', version: 1 });
+  await Promise.all([firstWrite, queued, removed, ...more]);
+  assert.deepEqual(requests, [
+    ['', 0, 'initial'], ['clear', 'initial-key'], ['new', 3, 'latest'], ['new', 4, 'newer'],
+  ]);
+  await assert.rejects(save('conflict'), /VERSION_CONFLICT/);
+  await assert.rejects(save('wrong'), /未收到匹配/);
+  await assert.rejects(save('stale'), /未收到匹配/);
+  assert.equal(writer.key, 'new');
+  await save('after-failure');
+  assert.deepEqual(requests.at(-1), ['new', 5, 'after-failure']);
+  const before = requests.length;
+  await Promise.all([writer.clear(), writer.clear()]);
+  assert.deepEqual(requests.slice(before), [['clear', 'new']]);
 }

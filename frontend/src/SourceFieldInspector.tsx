@@ -39,7 +39,7 @@ export function SourceFieldInspector({
   const [sampleError, setSampleError] = useState('');
   const body = useRef<HTMLDivElement>(null);
   const request = useOperationRequest('field-check');
-  const busy = request.status === 'running' || request.status === 'canceling';
+  const busy = request.active;
   const pinned = saved?.purpose === purpose && checks.length === saved.checks.length && checks.every(key => saved.checks.includes(key));
   const sampleSize = !calculated && sampleRows.length && Object.prototype.hasOwnProperty.call(sampleRows[0], column)
     ? sampleRows.length : 0;

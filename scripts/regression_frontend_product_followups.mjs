@@ -122,7 +122,7 @@ check(
     && !server.includes('def send_root_redirect(self) -> None:')
     && !/["']\/next(?:\/|\/index\.html)?["']/.test(server),
 );
-check('critical-api-contracts', /postJson<WebAgentRunResponse>\([\s\S]*?ownedWebAgentRecord\(value\.agentRun, requestOptions\.requestScope\)/.test(webAgentApi) && sourceApi.includes('isTableQueryEnvelope') && dashboardApi.includes("'保存失败', isDashboardPayload") && relationshipApi.includes('isRelationshipPreviewEnvelope'));
+check('critical-api-contracts', /function ownedRun\([\s\S]*?ownedWebAgentRecord\(value, scope\)[\s\S]*?isOperationReceiptStatus\(value\.status\)[\s\S]*?postJson<WebAgentRunResponse>\([\s\S]*?ownedRun\(value\.agentRun, requestOptions\.requestScope\)/.test(webAgentApi) && sourceApi.includes('isTableQueryEnvelope') && dashboardApi.includes("'保存失败', isDashboardPayload") && relationshipApi.includes('isRelationshipPreviewEnvelope'));
 check('hidden-page-polling-paused', serviceConnection.includes('suspended || !pageVisible') && serviceConnection.includes("document.addEventListener('visibilitychange'") && app.includes('useServiceConnection({'));
 check(
   'named-sidesheet',

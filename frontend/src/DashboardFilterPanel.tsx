@@ -356,7 +356,7 @@ export function DashboardFilterPanel({
             <div className="table-preview-actions">
               <Button
                 theme="solid"
-                loading={exportRequest.status === 'running' || exportRequest.status === 'canceling'}
+                loading={exportRequest.active}
                 disabled={!preview?.filteredRows}
                 onClick={() => void exportSourceRows()}
               >

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { isCurrentWorkspaceRequestScope, type WorkspaceRequestScope } from './workspaceClient';
 import { ApiResponseError } from './apiErrors';
 import { cancelOperationAndWait, fetchOperationReceipt } from './operationApi';
-import { isUnsuccessfulTerminalOperationStatus } from './operationStatus';
+import { isActiveOperationStatus, isUnsuccessfulTerminalOperationStatus } from './operationStatus';
 import type { OperationReceipt, OperationStatus } from './types';
 import {
   stableMutationErrorMessage,
@@ -32,7 +32,7 @@ const INITIAL_STATE: OperationRequestState = {
 
 function statusFromError(error: unknown): OperationStatus {
   if (error instanceof ApiResponseError) {
-    if (error.operation?.status) return error.operation.status;
+    if (error.operation && isUnsuccessfulTerminalOperationStatus(error.operation.status)) return error.operation.status;
     if (error.code === 'OPERATION_CANCELED') return 'canceled';
     if (error.code === 'OPERATION_TIMED_OUT') return 'timed-out';
   }
@@ -44,6 +44,7 @@ export function useOperationRequest(kind: string, { localCancelOnly = false } = 
   const [activeLease, setActiveLease] = useState<LatestRequestLease | null>(null);
   const startedAt = useRef(0);
   const [state, setState] = useState<OperationRequestState>(INITIAL_STATE);
+  const active = isActiveOperationStatus(state.status);
   const missingReceiptPollsRef = useRef(0);
   const activeReadScope = useRef<WorkspaceRequestScope | undefined>(undefined);
 
@@ -65,26 +66,21 @@ export function useOperationRequest(kind: string, { localCancelOnly = false } = 
     return start(latest.beginMutation(kind, intentKey));
   }, [kind, latest.beginMutation, start]);
 
-  const publishSettlement = useCallback((status: OperationStatus, receipt?: OperationReceipt | null, error = '') => {
+  const publishSettlement = useCallback((
+    status: OperationStatus, receipt?: OperationReceipt | null, error = '', recoveredAfterUnknown = false,
+  ) => {
     setState((current) => ({
       status,
       receipt: receipt ?? current.receipt,
       error,
       elapsedMs: receipt?.durationMs ?? current.elapsedMs,
       outcomeUnknown: false,
-      recoveredAfterUnknown: false,
+      recoveredAfterUnknown,
     }));
     setActiveLease(null);
   }, []);
 
   const complete = useCallback((lease: LatestRequestLease, receipt?: OperationReceipt | null) => {
-    if (!latest.isCurrent(lease)) return false;
-    publishSettlement('succeeded', receipt);
-    latest.finish(lease);
-    return true;
-  }, [latest.finish, latest.isCurrent, publishSettlement]);
-
-  const completeMutation = useCallback((lease: LatestRequestLease, receipt?: OperationReceipt | null) => {
     if (!latest.isCurrent(lease)) return false;
     publishSettlement('succeeded', receipt);
     latest.finishMutation(lease, 'succeeded');
@@ -95,9 +91,9 @@ export function useOperationRequest(kind: string, { localCancelOnly = false } = 
     if (!latest.isCurrent(lease)) return false;
     const receipt = error instanceof ApiResponseError ? error.operation : null;
     publishSettlement(statusFromError(error), receipt, error instanceof Error ? error.message : fallback);
-    latest.finish(lease);
+    latest.finishMutation(lease, 'known-failure');
     return true;
-  }, [latest.finish, latest.isCurrent, publishSettlement]);
+  }, [latest.finishMutation, latest.isCurrent, publishSettlement]);
 
   const failMutation = useCallback((
     lease: LatestRequestLease,
@@ -106,22 +102,20 @@ export function useOperationRequest(kind: string, { localCancelOnly = false } = 
   ): StableMutationOutcome => {
     if (!latest.isCurrent(lease)) return 'unknown';
     const outcome = stableMutationFailureOutcome(error);
-    const receipt = error instanceof ApiResponseError ? error.operation : null;
     if (outcome === 'unknown') {
       setState((current) => ({
         ...current,
         status: 'running',
-        receipt: receipt ?? current.receipt,
+        receipt: error instanceof ApiResponseError ? error.operation ?? current.receipt : current.receipt,
         error: stableMutationErrorMessage(error, actionLabel),
         outcomeUnknown: true,
         recoveredAfterUnknown: false,
       }));
       return outcome;
     }
-    publishSettlement(statusFromError(error), receipt, error instanceof Error ? error.message : `${actionLabel}失败`);
-    latest.finishMutation(lease, outcome);
+    fail(lease, error, `${actionLabel}失败`);
     return outcome;
-  }, [latest.finishMutation, latest.isCurrent, publishSettlement]);
+  }, [fail, latest.isCurrent]);
 
   const abandon = useCallback(() => {
     latest.cancel();
@@ -160,89 +154,63 @@ export function useOperationRequest(kind: string, { localCancelOnly = false } = 
       return null;
     }
     if (!latest.isCurrent(lease)) return null;
-    if (!receipt) {
-      setState((current) => ({ ...current, status: 'canceled', error: '本次结果未应用' }));
-    } else if (receipt.status === 'succeeded') {
-      setState((current) => ({ ...current, status: 'running', receipt }));
+    if (!receipt || isUnsuccessfulTerminalOperationStatus(receipt.status)) {
+      publishSettlement(receipt?.status ?? 'canceled', receipt, receipt?.status === 'failed' ? '' : '本次结果未应用');
+      latest.finish(lease);
+      lease.controller.abort();
     } else {
+      // A successful operation can still be delivering its response body.
       setState((current) => ({
-        ...current,
-        status: receipt.status,
-        receipt,
-        error: receipt.status === 'canceled' || receipt.status === 'timed-out' ? '本次结果未应用' : current.error,
-        elapsedMs: receipt.durationMs,
-        outcomeUnknown: false,
-        recoveredAfterUnknown: false,
+        ...current, receipt, status: receipt.status === 'succeeded' ? 'running' : receipt.status,
       }));
     }
-    const ended = !receipt || isUnsuccessfulTerminalOperationStatus(receipt.status);
-    if (ended) {
-      setActiveLease(null);
-      latest.finish(lease);
-    }
-    if (ended) lease.controller.abort();
     return receipt;
-  }, [activeLease, latest.finish, latest.isCurrent, localCancelOnly]);
-
-  const reset = useCallback(() => {
-    abandon();
-  }, [abandon]);
+  }, [activeLease, latest.finish, latest.isCurrent, localCancelOnly, publishSettlement]);
 
   useEffect(() => {
-    if (!activeLease || (state.status !== 'running' && state.status !== 'canceling')) return undefined;
+    if (!activeLease || !active) return undefined;
     const timer = window.setInterval(() => setState((current) => ({ ...current, elapsedMs: Date.now() - startedAt.current })), 1000);
     return () => window.clearInterval(timer);
-  }, [activeLease, state.status]);
+  }, [activeLease, active]);
 
   useEffect(() => {
     if (
       !activeLease?.operationKey
       || !activeLease.userWorkspaceKey
       || !activeLease.workspaceKey
-      || (state.status !== 'running' && state.status !== 'canceling')
+      || !active
     ) return undefined;
     const lease = activeLease;
     const controller = new AbortController();
     let timer = 0;
-    let disposed = false;
+    const currentLease = () => !controller.signal.aborted && latest.isCurrent(lease)
+      && (!activeReadScope.current || isCurrentWorkspaceRequestScope(activeReadScope.current));
     const queryPolling = kind === 'table-query' || kind === 'relationship-query';
     const poll = async () => {
-      const scope = activeReadScope.current;
-      if (scope && !isCurrentWorkspaceRequestScope(scope)) return;
+      if (!currentLease()) return;
       try {
         const receipt = await fetchOperationReceipt(lease.operationKey!, lease as Required<LatestRequestLease>, controller.signal);
-        if (disposed || !latest.isCurrent(lease) || (scope && !isCurrentWorkspaceRequestScope(scope))) return;
+        if (!currentLease()) return;
         missingReceiptPollsRef.current = 0;
         if (receipt.status === 'succeeded' && state.outcomeUnknown) {
-          setState((current) => ({
-            ...current,
-            status: 'succeeded',
-            receipt,
-            error: '',
-            elapsedMs: receipt.durationMs,
-            outcomeUnknown: false,
-            recoveredAfterUnknown: true,
-          }));
+          publishSettlement('succeeded', receipt, '', true);
           latest.finishMutation(lease, 'succeeded');
-          setActiveLease(null);
+          return;
+        }
+        if (isUnsuccessfulTerminalOperationStatus(receipt.status)) {
+          publishSettlement(receipt.status, receipt, receipt.error?.message);
+          latest.finishMutation(lease, receipt.error?.requiresReview ? 'unknown' : 'known-failure');
+          lease.controller.abort();
           return;
         }
         setState((current) => ({
           ...current,
-          status: receipt.status === 'succeeded' ? current.status : receipt.status,
+          status: receipt.status === 'succeeded' ? 'running' : current.status === 'canceling' ? 'canceling' : receipt.status,
           receipt,
           elapsedMs: receipt.durationMs,
         }));
-        if (isUnsuccessfulTerminalOperationStatus(receipt.status)) {
-          lease.controller.abort();
-          setState((current) => ({ ...current, outcomeUnknown: false }));
-          if (state.outcomeUnknown) latest.finishMutation(lease, 'known-failure');
-          else latest.finish(lease);
-          setActiveLease(null);
-          return;
-        }
       } catch {
-        if (disposed) return;
+        if (!currentLease()) return;
         if (state.outcomeUnknown && ++missingReceiptPollsRef.current >= 10) {
           setState((current) => ({ ...current, status: 'failed' }));
           latest.finishMutation(lease, 'unknown');
@@ -254,24 +222,24 @@ export function useOperationRequest(kind: string, { localCancelOnly = false } = 
     };
     timer = window.setTimeout(poll, queryPolling ? 1500 : 650);
     return () => {
-      disposed = true;
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [activeLease, kind, latest.finish, latest.finishMutation, latest.isCurrent, state.outcomeUnknown, state.status]);
+  }, [active, activeLease, kind, latest.finishMutation, latest.isCurrent, publishSettlement, state.outcomeUnknown]);
 
   return {
     ...state,
+    active,
     begin,
     beginMutation,
     complete,
-    completeMutation,
+    completeMutation: complete,
     fail,
     failMutation,
     abandon,
     canPublish,
     cancel,
-    reset,
+    reset: abandon,
     isCurrent: latest.isCurrent,
   };
 }

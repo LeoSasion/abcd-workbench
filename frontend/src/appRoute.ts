@@ -29,5 +29,5 @@ export function appRouteUrl(route: AppRouteState): string {
   if (route.area === 'sources' && route.moduleKey) url.searchParams.set('source', route.moduleKey);
   if (route.area === 'views' && route.viewKey) url.searchParams.set('view', route.viewKey);
   if (route.panel) url.searchParams.set('panel', route.panel);
-  return `${url.pathname}${url.search}${url.hash}`;
+  return `${url.pathname.replace(/^\/{2,}/, '/')}${url.search}${url.hash}`;
 }

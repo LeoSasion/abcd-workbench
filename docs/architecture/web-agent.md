@@ -36,7 +36,8 @@ WebAgent 是 ABCD 网页产品中的 AI 应用层。AI Assistant（网页 AI 助
 - 从已认证请求解析 `userWorkspaceKey`、`workspaceKey`、actor 和 role。
 - 按当前双工作区设置解析公共语义和领域包，构建可信
   `WebAgentContextReceipt`；客户端不能覆盖该回执。
-- 将请求转换为白名单 `TaskSpec`，交给 `OperationScheduler`。
+- 将认证后的身份和请求交给 [RunSubmission](../../web_agent/run_submission.py)，由它核对历史上下文、识别重复请求并生成白名单 `TaskSpec`。
+- 通过 `OperationScheduler` 提交任务。并发提交同一请求时，回执采用实际入队记录的工作流标识。
 - 提供 `/api/web-agent/runs` 和 `/api/web-agent/session`。
 - 把通用 `OperationError`、WebAgent run/session 错误映射为稳定 HTTP 响应。
 - 将经过长度和结构约束的请求交给 run 存储，其中包含用户 Prompt；不把 Prompt
@@ -131,11 +132,21 @@ AGENT_PROMPT_REQUIRED, AGENT_PROMPT_TOO_LONG, WEB_AGENT_FAILED
 
 通用任务错误码见[统一任务运行时架构](operation-runtime.md)。
 
+### 浏览器观察与恢复
+
+[任务观察](../../frontend/src/useWebAgentRuns.ts)将本地提交、轮询、取消等待、读取剩余事件和连接中断分开。轮询中断不改变服务端状态。“重新连接原任务”按原 `runKey` 读取，核对两层工作区与任务身份，不会重放写入。终态到达后，后续事件页只补充时间线。切换任务后忽略原任务的迟到回执。
+
+[动作卡片](../../frontend/src/useAgentActionController.ts)独立保存确认、执行、待核对或完成状态。二次点击须对应同一个草案和目标。主动作和重复创建共用执行锁，服务端仍校验原计划及权限。客户端丢失业务响应时仍提交验证事件。只有本次动作键和类型匹配且服务端验证通过的结果才能显示为已完成、记录为成功或用于导航。无法核实的写入保留待核对提示。
+
 ### Session
 
 Session 保存用户选择保留的交互快照、当前 workflow/run 引用和近期 runs，不保存
 工作区密码、模型密钥或无界业务明细。保存携带 `expectedVersion` 时使用乐观并发；
 版本不一致必须返回冲突，不能静默覆盖另一客户端更新。
+
+[会话写入](../../frontend/src/webAgentSession.ts)在当前工作区的面板内串行执行。仅知道任务所属会话的标识时，以 `expectedVersion: 0` 尝试新建，不能据此覆盖已有会话。后续保存沿用已读或已确认的版本。输入新问题或选择示例后，旧的恢复请求不能覆盖当前输入。清理会让排队中的旧快照失效，正在保存的快照先返回标识，再清理它所属的会话。面板缺少会话标识时只重置本地状态。
+
+[会话存储](../../web_agent/sessions.py)在写入时再次比对版本，返回本次写入的快照。并发首次创建或旧版本覆盖遇到冲突时返回 `SESSION_VERSION_CONFLICT`。会话保存失败独立提示，已核验的业务结果仍然有效。
 
 清理 Session 不删除 run 审计、业务资产或分析回执。重启后的会话可以引用已经失败
 关闭的 run，但不能把它恢复成运行中。

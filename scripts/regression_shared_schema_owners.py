@@ -58,7 +58,8 @@ from stored_json import (
     decode_nonnull_json_or_default,
     decode_stored_json,
 )
-from system_status_service import CONFIG_TABLES as STATUS_CONFIG_TABLES
+from config_validation import CONFIG_TABLES as VALIDATION_CONFIG_TABLES, missing_config_tables
+from system_status_service import missing_config_tables as status_missing_config_tables
 from web_agent.context import activate_web_agent_context
 from workspace_database import connect_workspace_database
 import workspace_schema
@@ -183,7 +184,8 @@ def workspace_info(workspace_key: str = WORKSPACE_KEY) -> dict[str, str]:
 
 
 def assert_portable_config_contract(connection) -> None:
-    assert CLI_CONFIG_TABLES is STATUS_CONFIG_TABLES is CONFIG_TABLES
+    assert CLI_CONFIG_TABLES is VALIDATION_CONFIG_TABLES is CONFIG_TABLES
+    assert status_missing_config_tables is missing_config_tables
     assert cli_config_tables is http_config_tables
     sample = cli_config_tables({"tables": {workspace_schema.NAV_TABLE: [{"id": 7}], "unknown": "ignored"}})
     assert tuple(sample) == CONFIG_TABLES

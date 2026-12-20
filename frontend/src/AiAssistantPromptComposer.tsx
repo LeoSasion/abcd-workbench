@@ -14,7 +14,7 @@ type AiAssistantPromptComposerProps = {
   onExpandedChange: (expanded: boolean) => void;
   onKeepSessionChange: (enabled: boolean) => void;
   onOpenHistory: () => void;
-  onClear: () => void;
+  onClear?: () => void;
   onSubmit: () => void;
 };
 
@@ -58,7 +58,7 @@ export function AiAssistantPromptComposer({
             onKeyDown={(event) => {
               if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
                 event.preventDefault();
-                onSubmit();
+                if (!busy && !matchConfirming) onSubmit();
               }
             }}
           />
@@ -78,9 +78,9 @@ export function AiAssistantPromptComposer({
           <Button className="agent-history-open-button" icon={<IconListView />} onClick={onOpenHistory}>
             操作记录{actionLogCount ? ` ${actionLogCount}` : ''}
           </Button>
-          <Button icon={<IconDeleteStroked />} onClick={onClear}>清空会话</Button>
+          <Button icon={<IconDeleteStroked />} disabled={!onClear} onClick={onClear}>清空会话</Button>
           {expanded && (
-            <Button theme="solid" icon={<IconApps />} loading={busy} disabled={!prompt.trim() || matchConfirming} onClick={onSubmit}>
+            <Button theme="solid" icon={<IconApps />} loading={busy} disabled={!prompt.trim() || busy || matchConfirming} onClick={onSubmit}>
               生成分析计划
             </Button>
           )}

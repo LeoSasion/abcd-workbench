@@ -2,12 +2,13 @@ import Button from './Button';
 import { IconAlertTriangle, IconClose, IconRefresh } from '@douyinfe/semi-icons';
 
 import './operation-feedback.css';
+import { isActiveOperationStatus } from './operationStatus';
 import type { OperationReceipt, OperationStatus } from './types';
 import type { useOperationRequest } from './useOperationRequest';
 import type { useTableQueryResult } from './useTableQueryResult';
 
 const STAGE_LABELS: Record<string, string> = {
-  starting: '正在准备',
+  queued: '正在排队', starting: '正在准备',
   uploading: '正在接收文件', staging: '解析',
   parsing: '正在解析文件', planning: '校验',
   validating: '正在校验',
@@ -52,14 +53,15 @@ export function OperationFeedback({
   onCancel?: () => void | Promise<unknown>;
   onRetry?: () => void;
 }) {
-  const active = status === 'running' || status === 'canceling';
+  const active = isActiveOperationStatus(status);
+  const review = !active && receipt?.error?.requiresReview === true;
   const staged = receipt?.kind === 'import';
   if (status === 'idle' || status === 'succeeded' || (status === 'running' && elapsedMs < delayMs)) return null;
   const tone = status === 'failed' || status === 'timed-out' ? 'error' : status === 'canceled' ? 'muted' : 'active';
-  const stage = receipt?.stage || status;
-  const title = receipt?.message || STAGE_LABELS[stage] || (active ? '正在处理' : '本次操作未完成');
+  const stage = status === 'queued' || status === 'canceling' ? status : receipt?.stage || status;
+  const title = review ? '执行结果待核对' : receipt?.message || STAGE_LABELS[stage] || (active ? '正在处理' : '本次操作未完成');
   const technicalDetail = error || receipt?.error?.message || '';
-  const recoveryText = status === 'timed-out'
+  const recoveryText = review ? '请先核对原任务和操作记录，避免重复执行。' : status === 'timed-out'
     ? '请求已超时。请缩小时间范围、减少分组字段，或在系统体检中查看索引建议。'
     : status === 'failed'
       ? '请求未完成。当前条件已保留，可直接重试。'
@@ -69,8 +71,9 @@ export function OperationFeedback({
   const detail = active
     ? `${STAGE_LABELS[stage] || title} · 已用时 ${Math.max(0, Math.round(elapsedMs / 1000))} 秒${staged ? ' · 阶段进度不估算百分比' : ''}${hasPreviousResult ? ' · 当前保留上一结果' : ''}`
     : `${recoveryText}${hasPreviousResult ? ' 本次结果未应用，仍显示上一结果。' : ''}`;
-  const canCancel = status === 'running' && receipt?.cancelable !== false && Boolean(onCancel);
-  const canRetry = !active && Boolean(onRetry);
+  const canCancel = active && status !== 'canceling' && !receipt?.cancelRequested
+    && receipt?.cancelable !== false && Boolean(onCancel);
+  const canRetry = !active && !review && Boolean(onRetry);
   return (
     <div className={`operation-feedback ${tone}${compact ? ' compact' : ''}`} role={tone === 'error' ? 'alert' : 'status'}>
       <div className="operation-feedback-copy">

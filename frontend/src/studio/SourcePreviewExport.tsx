@@ -11,7 +11,7 @@ export default function SourcePreviewExport({ request, result, name, onChanged }
   request: TableQueryRequest | null; result: TableQueryResult | null; name: string; onChanged: () => void;
 }) {
   const task = useOperationRequest('table-query');
-  const busy = task.status === 'running' || task.status === 'canceling';
+  const busy = task.active;
   const limited = (result?.filteredRows ?? 0) > TABLE_QUERY_EXPORT_LIMIT;
 
   async function exportResults() {

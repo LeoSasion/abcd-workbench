@@ -1776,41 +1776,35 @@ with tempfile.TemporaryDirectory(prefix="abcd-product-hardening-", dir=temporary
         assert any(isinstance(call.func, ast.Name) and call.func.id == "cli_audited_mutation" for call in calls), name
         assert not any(isinstance(call.func, ast.Attribute) and call.func.attr == "commit" for call in calls), name
 
-    dashboard_cli_parser_names = {
-        "copy_view",
-        "restore_dashboard_version_cmd",
-        "add_dashboard",
-        "copy_dashboard",
-        "rename_dashboard",
-        "retarget_dashboard_widgets",
-        "remove_dashboard",
-        "add_filter",
-        "set_filter",
-        "remove_filter",
-        "remove_stale_filters",
-        "clear_filters",
-        "link_relation_widgets",
-        "add_recommended_widgets",
-        "add_widget",
-        "add_relation_widget",
-        "set_widget",
-        "copy_widget",
-        "remove_widget",
+    # Check the effective command bindings, including both audit-key spellings.
+    dashboard_commands = {
+        "copy-view": bi_cli.command_copy_view,
+        "restore-dashboard-version": bi_cli.command_restore_dashboard_version,
+        "add-dashboard": bi_cli.command_add_dashboard,
+        "copy-dashboard": bi_cli.command_copy_dashboard,
+        "rename-dashboard": bi_cli.command_rename_dashboard,
+        "retarget-dashboard-widgets": bi_cli.command_retarget_dashboard_widgets,
+        "remove-dashboard": bi_cli.command_remove_dashboard,
+        "add-filter": bi_cli.command_add_filter,
+        "set-filter": bi_cli.command_set_filter,
+        "remove-filter": bi_cli.command_remove_filter,
+        "remove-stale-filters": bi_cli.command_remove_stale_filters,
+        "clear-filters": bi_cli.command_clear_filters,
+        "link-relationship-widgets": bi_cli.command_link_relationship_widgets,
+        "add-recommended-widgets": bi_cli.command_add_recommended_widgets,
+        "add-widget": bi_cli.command_add_widget,
+        "add-relationship-widget": bi_cli.command_add_relationship_widget,
+        "set-widget": bi_cli.command_set_widget,
+        "copy-widget": bi_cli.command_copy_widget,
+        "remove-widget": bi_cli.command_remove_widget,
     }
-    build_parser_node = next(
-        node for node in ast.walk(cli_tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "build_parser"
-    )
-    parser_audit_calls = {
-        call.args[0].id
-        for call in ast.walk(build_parser_node)
-        if isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Name)
-        and call.func.id == "add_cli_audit_request_argument"
-        and call.args
-        and isinstance(call.args[0], ast.Name)
-    }
-    assert dashboard_cli_parser_names.issubset(parser_audit_calls), sorted(dashboard_cli_parser_names - parser_audit_calls)
+    commands = bi_cli.build_parser()._subparsers._group_actions[0].choices
+    for name, handler in dashboard_commands.items():
+        command = commands[name]
+        assert command.get_default("func") is handler, name
+        key = command._option_string_actions["--request-key"]
+        assert key is command._option_string_actions["--request-id"], name
+        assert key.dest == "request_key" and key.default == "", name
 
     audited_http_handlers = {
         "apply_config_export",

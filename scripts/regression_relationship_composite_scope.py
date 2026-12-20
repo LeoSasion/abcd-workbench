@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from portable_config import CONFIG_TABLES
 import product_hardening
+import relationship_service
 from scripts.lib.regression_fixtures import create_regression_database
 from bi_metadata import upsert_metric_formula_definition  # noqa: E402
 from calculated_fields import (  # noqa: E402
@@ -2052,6 +2053,42 @@ def run_cli_talent_relationship_add_case() -> dict:
         assert json.loads(saved[0]) == [{"leftField": "达人ID", "rightField": "达人ID"}]
         assert saved[1] == '{"relationFilters":[],"preAggregation":null,"validation":null}'
         assert saved[2] == provenance_default
+
+        # A legacy widget can use the same mapping with a different right-side filter.
+        # CLI deletion must still require confirmation and preserve that widget's config.
+        raw_config = json.dumps({"dataMode": "relationship", "relationship": {
+            "leftTableKey": "table_1", "rightTableKey": "达人映射", "joinType": "lookup",
+            "fieldMappings": json.loads(saved[0]),
+            "relationFilters": [{"side": "right", "field": "达人昵称", "operator": "equals", "value": "合成昵称"}],
+        }}, ensure_ascii=False)
+        timestamp = "2026-01-01T00:00:00"
+        with workspace_database(duckdb_descriptor(database), project_root=ROOT) as connection:
+            insert_dashboard_widget(connection, (
+                "default", "legacy", "达人统计", "metric", "table_1", raw_config, 1, 10, timestamp, timestamp,
+            ))
+            connection.commit()
+
+        def remove(*options: str) -> subprocess.CompletedProcess:
+            return subprocess.run(
+                [sys.executable, "-X", "utf8", str(root / "bi_cli.py"), "--db", str(database), "--json",
+                 "remove-relationship", "rel_cli_talent_ok", "--yes", *options],
+                cwd=root, capture_output=True, text=True, encoding="utf-8",
+            )
+
+        blocked = remove()
+        assert blocked.returncode == 2 and "达人统计" in blocked.stderr and "--force" in blocked.stderr, blocked
+        forced = ("--force", "--request-key", "remove-talent-fixture")
+        result = remove(*forced)
+        assert result.returncode == 0, result
+        removed = json.loads(result.stdout)
+        assert [w["moduleKey"] for w in removed["affectedWidgets"]] == ["legacy"]
+        replay = json.loads(remove(*forced).stdout)
+        assert replay["audit"]["replayed"] and replay["audit"]["eventKey"] == removed["audit"]["eventKey"]
+        with workspace_database(duckdb_descriptor(database), read_only=True, project_root=ROOT) as connection:
+            assert load_relationship(connection, "rel_cli_talent_ok") is None
+            assert connection.execute(
+                f'SELECT "配置JSON" FROM "{DASHBOARD_WIDGET_TABLE}" WHERE "模块键" = ?', ("legacy",),
+            ).fetchone()[0] == raw_config
     return {
         "case": "cli-talent-relationship-add",
         "rejected": "达人ID:达人昵称",
@@ -2852,7 +2889,7 @@ def run_relationship_validation_replay_case() -> dict:
         }
         legacy = {**relationship, "relationKey": "legacy-replay", "requestKey": "legacy-replay-save"}
         linked = {**relationship, "relationKey": "linked-replay", "requestKey": "linked-replay-save"}
-        write_history = dashboard_server.record_relationship_validation
+        write_history = relationship_service.record_relationship_validation
 
         def write_legacy_history(connection, relation_key, validation, *, trigger, source_job_key, source_audit_event_key):
             return write_history(connection, relation_key, validation, trigger=trigger, source_job_key=source_job_key)
@@ -2863,7 +2900,7 @@ def run_relationship_validation_replay_case() -> dict:
             temporary_dashboard_http_server(project_root, database) as base_url,
             patch.object(cache, "invalidate", wraps=cache.invalidate) as invalidated,
         ):
-            with patch.object(dashboard_server, "record_relationship_validation", side_effect=write_legacy_history):
+            with patch.object(relationship_service, "record_relationship_validation", side_effect=write_legacy_history):
                 status, legacy_saved = request_json(base_url, route, legacy)
             assert status == 200, legacy_saved
             status, linked_saved = request_json(base_url, route, linked)

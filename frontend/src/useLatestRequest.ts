@@ -14,7 +14,7 @@ export type LatestRequestLease = {
 export type StableMutationOutcome = 'succeeded' | 'known-failure' | 'unknown';
 
 export function stableMutationFailureOutcome(error: unknown): StableMutationOutcome {
-  if (!(error instanceof ApiResponseError) || error.status >= 500) return 'unknown';
+  if (!(error instanceof ApiResponseError) || error.status >= 500 || error.operation?.error?.requiresReview) return 'unknown';
   if (error.committed === false) return 'known-failure';
   if (isUnsuccessfulTerminalOperationStatus(error.operation?.status)) {
     return 'known-failure';

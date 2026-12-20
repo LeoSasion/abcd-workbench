@@ -525,6 +525,73 @@ def normalize_columns(columns: list[str], raw_columns: Any, default_limit: int =
     return selected or usable_columns[:default_limit]
 
 
+def normalize_view_direction(value: Any) -> str:
+    return "desc" if str(value or "").strip().lower() == "desc" else "asc"
+
+
+def view_columns_from_config(view: dict[str, Any], all_columns: list[str]) -> list[str]:
+    raw_columns = view.get("config", {}).get("columns") if isinstance(view.get("config"), dict) else None
+    configured = []
+    if isinstance(raw_columns, list):
+        configured = [str(column) for column in raw_columns if str(column) in all_columns and str(column) != "id"]
+    return configured or [column for column in all_columns if column != "id"]
+
+
+def view_sort_from_config(view: dict[str, Any], all_columns: list[str]) -> list[dict[str, str]]:
+    config = view.get("config") if isinstance(view.get("config"), dict) else {}
+    raw_sort = config.get("sort") if isinstance(config, dict) else None
+    if not isinstance(raw_sort, dict):
+        return []
+    field = str(raw_sort.get("field") or raw_sort.get("key") or "").strip()
+    if not field or field not in all_columns or field == "id":
+        return []
+    return [{"field": field, "direction": normalize_view_direction(raw_sort.get("direction") or raw_sort.get("dir"))}]
+
+
+def view_search_from_config(view: dict[str, Any]) -> str:
+    config = view.get("config") if isinstance(view.get("config"), dict) else {}
+    return str(config.get("search") or "").strip() if isinstance(config, dict) else ""
+
+
+def view_filters_from_config(view: dict[str, Any], all_columns: list[str]) -> list[dict[str, Any]]:
+    config = view.get("config") if isinstance(view.get("config"), dict) else {}
+    raw_filters = config.get("filters") if isinstance(config, dict) else None
+    normalized: list[dict[str, Any]] = []
+
+    def append_filter(field: str, operator: Any = "contains", value: Any = "", enabled: bool = True) -> None:
+        field = str(field or "").strip()
+        if not field or field not in all_columns or field == "id" or enabled is False:
+            return
+        try:
+            normalized_operator = normalize_filter_operator(str(operator or "contains"))
+        except ValueError:
+            normalized_operator = "contains"
+        normalized.append(
+            {
+                "field": field,
+                "operator": normalized_operator,
+                "value": value,
+                "enabled": True,
+            }
+        )
+
+    if isinstance(raw_filters, list):
+        for item in raw_filters:
+            if isinstance(item, dict):
+                append_filter(item.get("field", ""), item.get("operator", "contains"), item.get("value", ""), item.get("enabled", True))
+        return normalized
+
+    if isinstance(raw_filters, dict):
+        for field, raw_value in raw_filters.items():
+            if isinstance(raw_value, dict):
+                append_filter(field, raw_value.get("operator", "contains"), raw_value.get("value", ""), raw_value.get("enabled", True))
+            else:
+                value = str(raw_value or "").strip()
+                if value:
+                    append_filter(field, "contains", value, True)
+    return normalized
+
+
 def normalize_direction(value: Any) -> str:
     direction = str(value or "asc").strip().lower()
     if direction not in {"asc", "desc"}:

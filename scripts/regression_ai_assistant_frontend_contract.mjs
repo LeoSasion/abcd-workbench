@@ -105,7 +105,7 @@ requirePattern(
 );
 requirePattern(
   webAgentRunsText,
-  /useEffect\(\(\) => \(\) => stopPolling\(true\)[\s\S]*?busy: Boolean\(run && !isTerminalOperationStatus\(run\.status\)\)/,
+  /useEffect\(\(\) => \(\) => stopPolling\(true\)[\s\S]*?busy: phase !== 'idle' && phase !== 'interrupted'/,
   'ai-assistant-finally-missing-current-guard',
   'AI assistant busy state should derive from the current persisted run and polling must stop on unmount.',
 );
@@ -294,7 +294,7 @@ const restoreSelectionIndex = sessionRestoreSource.indexOf(
 const draftHydrationIndex = sessionRestoreSource.indexOf('hydrateSessionDraft(snapshot);');
 const invalidRestoreGuardIndex = sessionRestoreSource.indexOf('if (!activeRun) return;', restoreSelectionIndex);
 const snapshotHydrationIndex = sessionRestoreSource.indexOf('hydrateSnapshot(snapshot);', restoreSelectionIndex);
-const runRestoreIndex = sessionRestoreSource.indexOf('webAgentRuns.restore(activeRun)', snapshotHydrationIndex);
+const runRestoreIndex = sessionRestoreSource.indexOf('await restoreRun(activeRun, active)', snapshotHydrationIndex);
 if (
   draftHydrationIndex < 0
   || restoreSelectionIndex <= draftHydrationIndex
@@ -308,8 +308,8 @@ if (
   });
 }
 requirePattern(
-  sessionRestoreSource,
-  /await webAgentRuns\.restore\(activeRun\)[\s\S]*?if \(!active\(\)\) return;[\s\S]*?status === 'succeeded' && request\.eventType === 'action-result'[\s\S]*?setActionResult\(getVerifiedAgentActionResult\(outcome\.run\.result,[\s\S]*?String\(request\.actionKey/,
+  aiAssistantPanelImplementationText,
+  /async function restoreRun[\s\S]*?await webAgentRuns\.restore\(activeRun\)[\s\S]*?if \(!active\(\)\) return;[\s\S]*?outcome\.run\.status !== 'succeeded'\) return;[\s\S]*?request\.eventType === 'action-result'[\s\S]*?setActionResult\(getVerifiedAgentActionResult\(outcome\.run\.result,[\s\S]*?String\(request\.actionKey/,
   'web-agent-session-verified-action-result-missing',
   'A restored action result must display only the selected current-scope run through the shared trusted receipt selector.',
 );
@@ -445,7 +445,7 @@ requirePattern(
 );
 requirePattern(
   actionControllerText,
-  /command\.risk === 'warning' \|\| command\.risk === 'danger'[\s\S]*?!actionStates\[stateKey\]\?\.confirming[\s\S]*?\[stateKey\]: \{ \.\.\.current\[stateKey\], confirming: true \}[\s\S]*?请再次点击确认执行/,
+  /command\.risk === 'warning' \|\| command\.risk === 'danger'[\s\S]*?previous\?\.signature !== signature[\s\S]*?transition\(stateKey, \{ phase: 'confirming', signature \}[\s\S]*?请再次点击确认执行/,
   'ai-assistant-action-second-click-confirmation-missing',
   'Warning and danger operation cards should require a second click before executing.',
 );
@@ -617,63 +617,13 @@ requirePattern(
   'ai-assistant-server-verification-gate-missing',
   'A succeeded run alone must not resolve an action report without its verified server result.',
 );
+// The compiled controller is exercised by assertWebAgentLifecycle, including lost responses and delayed clicks.
 requirePattern(
-  actionControllerText,
-  /adoptTrustedActionResult[\s\S]*?rememberAction\(command, trustedResult\)[\s\S]*?if \(!isCurrent\(\)\) return;[\s\S]*?setActionResult\(trustedResult\)[\s\S]*?\[stateKey\]: completed \? \{ result: trustedResult \} : \{\}[\s\S]*?Toast\.success\(trustedResult\.title[\s\S]*?rejectUnverifiedActionResult[\s\S]*?setActionResult\(null\)[\s\S]*?\[stateKey\]: \{\}[\s\S]*?\u53ef\u80fd\u5df2\u63d0\u4ea4[\s\S]*?recoverAndAdoptTrustedResult[\s\S]*?onReportActionResult\(command, stateKey, null, executionError\)[\s\S]*?adoptTrustedActionResult\(command, stateKey, commandAction, trustedResult\)/,
-  'ai-assistant-trusted-result-adoption-missing',
-  'UI, completion state, toast, and history must adopt only a trusted result returned by action-result verification.',
+  actionCardText,
+  /disabled=\{!canRun \|\| Boolean\(alternateLockReason\)\}[\s\S]*?onClick=\{onRunAlternate\}/,
+  'ai-assistant-alternate-action-lock-missing',
+  'Repeated creation must honor the main and alternative action locks.',
 );
-requirePattern(
-  actionControllerText,
-  /nextResult = await onRunAction\(commandAction\)[\s\S]*?catch \(error\)[\s\S]*?recoverAndAdoptTrustedResult\(command, stateKey, commandAction, executionError\)[\s\S]*?if \(!nextResult\)[\s\S]*?recoverAndAdoptTrustedResult\(command, stateKey, commandAction, missingResult\)/,
-  'ai-assistant-unknown-business-result-not-recovered',
-  'A committed business POST with an unknown response or no local result must adopt a later verified server result.',
-);
-try {
-  const source = actionControllerText.match(/  async function recoverAndAdoptTrustedResult\([\s\S]*?\n  \}/)?.[0]
-    ?.replace(
-      /async function recoverAndAdoptTrustedResult\([\s\S]*?\n  \) \{/,
-      'async function recoverAndAdoptTrustedResult(command, stateKey, commandAction, executionError) {',
-    );
-  if (!source) throw new Error('recovery source not found');
-  const createRecovery = (report, adopt, reject) => Function(
-    'onReportActionResult', 'adoptTrustedActionResult', 'rejectUnverifiedActionResult',
-    `${source}; return recoverAndAdoptTrustedResult;`,
-  )(report, adopt, reject);
-  const command = { action: { kind: 'insert-widget' } };
-  const networkError = new Error('network response unknown after commit');
-  const trusted = { title: 'server verified', detail: 'persisted', verificationReceipt: { status: 'verified' } };
-  let reportedArgs = null;
-  let adoptedArgs = null;
-  let rejected = false;
-  const recoverCommitted = createRecovery(
-    async (...args) => { reportedArgs = args; return trusted; },
-    (...args) => { adoptedArgs = args; },
-    () => { rejected = true; },
-  );
-  await recoverCommitted(command, 'action-1', command.action, networkError);
-  if (reportedArgs?.[2] !== null || reportedArgs?.[3] !== networkError
-      || adoptedArgs?.[3] !== trusted || rejected) {
-    throw new Error('verified result after unknown committed POST was not adopted');
-  }
-  const verifierError = new Error('\u64cd\u4f5c\u53ef\u80fd\u5df2\u63d0\u4ea4\u4f46\u9a8c\u8bc1\u5931\u8d25');
-  let falselyAdopted = false;
-  let rejectedError = null;
-  const recoverUnverified = createRecovery(
-    async () => { throw verifierError; },
-    () => { falselyAdopted = true; },
-    (_stateKey, error) => { rejectedError = error; },
-  );
-  await recoverUnverified(command, 'action-1', command.action, networkError);
-  if (falselyAdopted || rejectedError !== verifierError) {
-    throw new Error('unverified recovery was accepted');
-  }
-} catch (error) {
-  findings.push({
-    code: 'ai-assistant-unknown-commit-recovery-broken',
-    detail: `Network-unknown committed actions must adopt only the later verified server result: ${error instanceof Error ? error.message : String(error)}`,
-  });
-}
 const buildSessionSnapshotSection = aiAssistantPanelImplementationText
   .match(/function buildSessionSnapshot\([\s\S]*?\n  \}/)?.[0] ?? '';
 if (/actionStates|actionResult/.test(buildSessionSnapshotSection)
@@ -757,7 +707,7 @@ requirePattern(
 );
 requirePattern(
   `${actionControllerText}\n${planSectionsText}`,
-  /export type AgentActionState[\s\S]*?busy\?: boolean[\s\S]*?confirming\?: boolean[\s\S]*?result\?: AgentActionExecutionResult[\s\S]*?\[stateKey\]: completed \? \{ result: trustedResult \} : \{\}[\s\S]*?\[stateKey\]: \{ \.\.\.current\[stateKey\], busy: true[\s\S]*?busy=\{actionState\?\.busy === true\}[\s\S]*?completedResult=\{actionState\?\.result\}/,
+  /export type AgentActionState[\s\S]*?phase: 'confirming'; signature: string[\s\S]*?phase: 'completed'; result: AgentActionExecutionResult[\s\S]*?const actionState = actionStates\[actionKey\][\s\S]*?busy=\{actionState\?\.phase === 'working'\}[\s\S]*?completedResult=\{actionState\?\.result\}/,
   'ai-assistant-operation-card-state-not-independent',
   'Each AI operation draft should retain its own confirmation and completion result when another draft runs.',
 );
@@ -835,9 +785,9 @@ function createReconnectHarness() {
     return modules[name];
   }, exports, window, document);
   const refreshData = () => { refreshes++; return refresh(); };
-  function render(suspended = false) {
+  function render(suspended = false, requestScope, enabled = true) {
     index = 0;
-    return exports.useServiceConnection({ enabled: true, suspended, refreshData });
+    return exports.useServiceConnection({ enabled, requestScope, suspended, refreshData });
   }
   function disconnect() {
     render();
@@ -854,12 +804,42 @@ function createReconnectHarness() {
   }
   return {
     render, disconnect, changeVisibility, unmount, probes, toasts, timers,
+    fire: (name) => browserEvents.get(name)(),
     setRefresh: (next) => { refresh = next; },
     refreshCount: () => refreshes,
   };
 }
 
 async function assertReconnectInterleavings() {
+  const offline = createReconnectHarness();
+  const oldProbe = offline.render().retry();
+  offline.fire('offline');
+  offline.probes[0].resolve();
+  await oldProbe;
+  assert.equal(offline.render().state, 'disconnected', 'a pre-offline probe cannot reconnect the workspace');
+
+  const flapping = createReconnectHarness();
+  flapping.render();
+  flapping.fire('offline');
+  flapping.fire('online');
+  assert.equal(flapping.probes.length, 1);
+  flapping.probes[0].resolve();
+  await Promise.resolve();
+  assert.equal(flapping.refreshCount(), 1, 'rapid offline/online events must reload before reporting recovery');
+  await Promise.resolve();
+  assert.equal(flapping.render().state, 'connected');
+
+  const changedScope = createReconnectHarness();
+  const parent = { userWorkspaceKey: 'user', workspaceKey: 'first' };
+  changedScope.render(false, parent);
+  changedScope.fire('offline');
+  const oldScope = changedScope.render(false, parent).retry();
+  changedScope.render(false, { ...parent, workspaceKey: 'second' });
+  changedScope.probes[0].resolve();
+  await oldScope;
+  assert.equal(changedScope.refreshCount(), 0, 'a probe from another workspace must not reload the active one');
+  assert.deepEqual(changedScope.toasts, []);
+
   const paused = createReconnectHarness();
   paused.disconnect();
   const automatic = paused.render().retry();

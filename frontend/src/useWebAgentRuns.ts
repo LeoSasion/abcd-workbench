@@ -23,11 +23,26 @@ export type WebAgentRunOutcome = {
   workflow: WebAgentWorkflowState | null;
 };
 
-type WebAgentRequest = { controller: AbortController; durable: boolean; options: { signal: AbortSignal; requestScope: WorkspaceRequestScope } };
+// Local observation and server execution are independent. Losing the poll
+// never implies that a durable task failed or that its action can be replayed.
+export type RunPhase = 'idle' | 'submitting' | 'polling' | 'canceling' | 'draining' | 'interrupted';
+
+function cancelPending(run: AgentRunRecord) {
+  return run.status === 'canceling' || Boolean(run.cancelRequested);
+}
+
+type WebAgentRequest = {
+  controller: AbortController;
+  durable: boolean;
+  options: { signal: AbortSignal; requestScope: WorkspaceRequestScope };
+  canceling?: boolean;
+  finalReceipt?: AgentRunRecord;
+};
 type DurableActionRequest = DurableWebAgentEventIdentity
   & Omit<WebAgentRunRequest, keyof DurableWebAgentEventIdentity | 'requestId'>;
 
 export function useWebAgentRuns(requestScope?: WorkspaceRequestScope) {
+  const [phase, setPhase] = useState<RunPhase>('idle');
   const [run, setRun] = useState<AgentRunRecord | null>(null);
   const [workflow, setWorkflow] = useState<WebAgentWorkflowState | null>(null);
   const [events, setEvents] = useState<AgentRunEvent[]>([]);
@@ -55,7 +70,7 @@ export function useWebAgentRuns(requestScope?: WorkspaceRequestScope) {
     return requestRef.current = { controller, durable, options: { signal: controller.signal, requestScope } };
   }, [requestScope, stopPolling]);
 
-  const poll = useCallback(async (initialRun: AgentRunRecord, request: WebAgentRequest): Promise<WebAgentRunOutcome> => {
+  const poll = useCallback(async (initialRun: AgentRunRecord, request: WebAgentRequest): Promise<AgentRunRecord> => {
     const { options } = request;
     let current = initialRun;
     let sequence = 0;
@@ -72,14 +87,20 @@ export function useWebAgentRuns(requestScope?: WorkspaceRequestScope) {
         assignRun(current);
         break;
       }
-      current = update.agentRun;
+      // Once a terminal result has arrived, later pages may only contribute events.
+      if (!isTerminalOperationStatus(current.status)) current = update.agentRun;
       const terminal = isTerminalOperationStatus(current.status);
       const deliveredSequence = Math.max(sequence, ...update.events.map((event) => event.sequence));
       hasBacklog = deliveredSequence > sequence && deliveredSequence < current.lastSequence;
       sequence = deliveredSequence;
       // Keep the controls busy until paging ends, while avoiding canceling an already settled run.
-      if (terminal && hasBacklog) runRef.current = current;
-      else assignRun(current);
+      if (terminal && hasBacklog) {
+        runRef.current = current;
+        setPhase('draining');
+      } else {
+        assignRun(current);
+        if (!terminal && cancelPending(current)) setPhase('canceling');
+      }
       if (update.events.length) {
         setEvents((existing) => {
           const bySequence = new Map(existing.map((event) => [event.sequence, event]));
@@ -90,39 +111,69 @@ export function useWebAgentRuns(requestScope?: WorkspaceRequestScope) {
       if (hasBacklog || terminal) continue;
       await abortableDelay(options.signal, document.visibilityState === 'hidden' ? 2000 : 600, 'Aborted');
     }
-    if (requestRef.current === request) requestRef.current = null;
+    return current;
+  }, [assignRun]);
+
+  const observe = useCallback(async (request: WebAgentRequest, initial: AgentRunRecord): Promise<WebAgentRunOutcome> => {
+    assignRun(initial);
+    setPhase(cancelPending(initial) ? 'canceling' : 'polling');
+    let current: AgentRunRecord;
+    try {
+      current = await poll(initial, request);
+    } catch (error) {
+      // A terminal cancel response can finish the read while a GET is in flight.
+      if (requestRef.current !== request) throw error;
+      if (!request.finalReceipt) {
+        requestRef.current = null;
+        setPhase('interrupted');
+        throw error;
+      }
+      current = request.finalReceipt;
+    }
+    if (requestRef.current !== request) throw new DOMException('Aborted', 'AbortError');
+    requestRef.current = null;
+    assignRun(current);
+    setPhase('idle');
     const nextWorkflow = current.result.workflow ?? current.result.agentAsk?.workflow ?? null;
     setWorkflow(nextWorkflow);
     return { run: current, workflow: nextWorkflow };
-  }, [assignRun]);
+  }, [assignRun, poll]);
 
   const start = useCallback(async (payload: WebAgentRunRequest): Promise<WebAgentRunOutcome> => {
     const durableEvent = payload.eventType === 'confirm-action' || payload.eventType === 'action-result';
     const request = begin(durableEvent);
     const { options } = request;
+    setPhase('submitting');
     setEvents([]);
+    assignRun(null);
+    setWorkflow(null);
     let created: WebAgentRunResponse;
     try {
-      created = await createWebAgentRun(payload, options);
+      created = await createWebAgentRun(payload, options).catch((error: unknown) => {
+        options.signal.throwIfAborted();
+        const responseUnknown = !(error instanceof ApiResponseError);
+        if (!durableEvent || !responseUnknown) throw error;
+        return createWebAgentRun(payload, options);
+      });
+      options.signal.throwIfAborted();
     } catch (error) {
-      const responseUnknown = !options.signal.aborted && !(error instanceof ApiResponseError);
-      if (!durableEvent || !responseUnknown) throw error;
-      created = await createWebAgentRun(payload, options);
+      options.signal.throwIfAborted();
+      if (requestRef.current === request) {
+        requestRef.current = null;
+        setPhase('idle');
+      }
+      throw error;
     }
-    options.signal.throwIfAborted();
     setWorkflow(created.workflow);
-    assignRun(created.agentRun);
-    return poll(created.agentRun, request);
-  }, [assignRun, begin, poll]);
+    return observe(request, created.agentRun);
+  }, [assignRun, begin, observe]);
 
   const restore = useCallback(async (existingRun: AgentRunRecord): Promise<WebAgentRunOutcome> => {
+    const request = begin();
     setEvents([]);
-    assignRun(existingRun);
-    const existingWorkflow = existingRun.result.workflow ?? existingRun.result.agentAsk?.workflow ?? null;
-    setWorkflow(existingWorkflow);
-    if (isTerminalOperationStatus(existingRun.status)) return { run: existingRun, workflow: existingWorkflow };
-    return poll(existingRun, begin());
-  }, [assignRun, begin, poll]);
+    setWorkflow(existingRun.result.workflow ?? existingRun.result.agentAsk?.workflow ?? null);
+    return observe(request, existingRun);
+  }, [begin, observe]);
 
   async function startDurable({ workflowKey, ...event }: DurableActionRequest): Promise<WebAgentRunOutcome> {
     if (!requestScope) throw new Error('当前工作区尚未加载');
@@ -133,14 +184,34 @@ export function useWebAgentRuns(requestScope?: WorkspaceRequestScope) {
   }
 
   const cancel = useCallback(async () => {
+    const request = requestRef.current;
     const current = runRef.current;
-    if (!requestScope || !current || isTerminalOperationStatus(current.status)) return;
-    const canceled = await cancelWebAgentRun(current.runKey, { requestScope });
-    assignRun(canceled);
-  }, [assignRun, requestScope]);
+    if (!request || request.canceling || !current || cancelPending(current)
+      || isTerminalOperationStatus(current.status)) return false;
+    request.canceling = true;
+    setPhase('canceling');
+    try {
+      const canceled = await cancelWebAgentRun(current.runKey, { requestScope: request.options.requestScope });
+      if (requestRef.current !== request || isTerminalOperationStatus(runRef.current?.status)) return false;
+      if (isTerminalOperationStatus(canceled.status)) {
+        request.finalReceipt = canceled;
+        request.controller.abort();
+        return false;
+      }
+      if (!cancelPending(canceled)) throw new Error('尚未确认取消请求，正在继续查询进度');
+      assignRun(canceled);
+      return true;
+    } catch (error) {
+      if (requestRef.current !== request || isTerminalOperationStatus(runRef.current?.status)) return false;
+      request.canceling = false;
+      setPhase(runRef.current && cancelPending(runRef.current) ? 'canceling' : 'polling');
+      throw error;
+    }
+  }, [assignRun]);
 
   const reset = useCallback(() => {
     stopPolling();
+    setPhase('idle');
     assignRun(null);
     setWorkflow(null);
     setEvents([]);
@@ -150,7 +221,12 @@ export function useWebAgentRuns(requestScope?: WorkspaceRequestScope) {
     run,
     workflow,
     events,
-    busy: Boolean(run && !isTerminalOperationStatus(run.status)),
+    phase,
+    progressHint: phase === 'submitting' ? '正在提交请求' : phase === 'canceling' ? '正在取消，请等待任务回执'
+      : phase === 'draining' ? '任务已结束，正在读取剩余记录' : '',
+    busy: phase !== 'idle' && phase !== 'interrupted',
+    canCancel: phase === 'polling' && Boolean(run && !cancelPending(run)
+      && !isTerminalOperationStatus(run.status)),
     start,
     startDurable,
     restore,

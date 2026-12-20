@@ -78,7 +78,7 @@ def setting_overrides_intent_digest(scope: str, preferences: dict[str, Any]) -> 
     return sha256_compact_sorted_json(_normalize_for_scope(scope, preferences))
 
 
-def _scope_key(scope: str, user_workspace_key: str, workspace_key: str) -> str:
+def setting_scope_key(scope: str, user_workspace_key: str, workspace_key: str) -> str:
     if scope == "global":
         return GLOBAL_SCOPE_KEY
     if scope == "user":
@@ -257,7 +257,7 @@ def _settings_state_from_connection(
     workspace_key: str,
 ) -> dict[str, Any]:
     overrides = _read_overrides(connection, {
-        scope: _scope_key(scope, user_workspace_key, workspace_key)
+        scope: setting_scope_key(scope, user_workspace_key, workspace_key)
         for scope in SETTING_SCOPES
     })
     effective = dict(DEFAULT_USER_PREFERENCES)
@@ -313,7 +313,7 @@ def save_setting_overrides(
     normalized = _normalize_for_scope(scope, preferences)
     target = credential_database_path(project_root)
     target.parent.mkdir(parents=True, exist_ok=True)
-    key = _scope_key(scope, user_workspace_key, workspace_key)
+    key = setting_scope_key(scope, user_workspace_key, workspace_key)
 
     def save(active_connection: sqlite3.Connection) -> dict[str, Any]:
         ensure_settings_migrated(

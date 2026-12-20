@@ -468,13 +468,7 @@ def save_session(
     scope = _session_scope(user_workspace_key, workspace_key, actor, role)
     normalized_session_key = str(session_key or "").strip() or f"session_{uuid.uuid4().hex}"
 
-    def read_current() -> dict[str, Any] | None:
-        # Without a caller-owned transaction, this read can start a new snapshot.
-        if not connection.in_transaction:
-            ensure_web_agent_session_table(connection)
-        return _read_session(connection, normalized_session_key, scope)
-
-    current = read_current()
+    current = _read_session(connection, normalized_session_key, scope)
     if not keep:
         if current:
             if not connection.in_transaction:
@@ -488,39 +482,41 @@ def save_session(
     compact, original_size, compact_size, _ = compact_session_snapshot(snapshot)
     summary = build_context_summary(compact)
     updated_at = timestamp or now_text()
-    if current:
-        with connection:
-            connection.execute(
+    # Compaction can overlap another tab's write. Match the version at the write
+    # and return that exact row, including for concurrent first saves.
+    contents = (
+        workflow_key, current_run_key, encode_compact_stored_json(compact), encode_compact_stored_json(summary),
+        original_size, compact_size,
+    )
+    with connection:
+        if current:
+            row = connection.execute(
                 f"""
                 UPDATE {quote_identifier(SESSION_TABLE)}
                 SET "保持" = 1, "版本" = "版本" + 1, "工作流键" = ?, "当前运行键" = ?,
                     "快照JSON" = ?, "上下文摘要JSON" = ?, "原始大小" = ?, "压缩大小" = ?, "更新时间" = ?
                 WHERE "会话键" = ? AND "用户工作区键" = ? AND "工作区键" = ?
-                  AND "操作者" = ? AND "角色" = ?
+                  AND "操作者" = ? AND "角色" = ? AND "版本" = ?
+                RETURNING *
                 """,
-                (
-                    workflow_key, current_run_key, encode_compact_stored_json(compact), encode_compact_stored_json(summary),
-                    original_size, compact_size,
-                    updated_at, normalized_session_key, *scope,
-                ),
-            )
-    else:
-        with connection:
-            connection.execute(
+                (*contents, updated_at, normalized_session_key, *scope, current["version"]),
+            ).fetchone()
+        else:
+            row = connection.execute(
                 f"""
                 INSERT INTO {quote_identifier(SESSION_TABLE)}
                 ("会话键", "用户工作区键", "工作区键", "操作者", "角色", "保持", "版本",
                  "工作流键", "当前运行键", "快照JSON", "上下文摘要JSON",
                  "原始大小", "压缩大小", "创建时间", "更新时间")
                 VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                RETURNING *
                 """,
-                (
-                    normalized_session_key, *scope,
-                    workflow_key, current_run_key, encode_compact_stored_json(compact), encode_compact_stored_json(summary),
-                    original_size, compact_size, updated_at, updated_at,
-                ),
-            )
-    return read_current()
+                (normalized_session_key, *scope, *contents, updated_at, updated_at),
+            ).fetchone()
+        if row is None:
+            raise WebAgentSessionError("SESSION_VERSION_CONFLICT", "会话已在其他页面更新，请重新加载", status=409)
+        return _row_to_session(row)
 
 
 def clear_session(

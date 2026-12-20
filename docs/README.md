@@ -22,6 +22,7 @@
 | 关联建模 | [关联建模](product/relationship-modeling.md) | 补字段规则、字段等价证据、空闲续跑及模板操作 |
 | 设计 | [DESIGN.md](../DESIGN.md) | 信息架构、布局、视觉与可访问性约束 |
 | 系统架构 | [系统架构与改动入口](architecture/overview.md) | 入口依赖、共享业务逻辑、仪表盘保存路径和对应回归 |
+| 状态与恢复 | [应用状态机与恢复索引](architecture/state-machines.md) | 跨端流程、隐式状态、迁移守卫、恢复入口与只读扫描 |
 | 工作区 | [工作区模型](architecture/workspaces.md) | 用户工作区、沙盒、角色、认证与生命周期 |
 | Agent 体系 | [三层 Agent 体系架构](architecture/agent-system.md) | CodingAgent、CLIAgent、WebAgent 的身份与依赖，AI Assistant 所属关系和共享能力边界 |
 | 领域增强 | [领域增强包架构](architecture/domain-enhancement-packs.md) | 运行资源边界、包协议、三层选择、来源和回归不变量 |

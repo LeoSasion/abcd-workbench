@@ -1567,6 +1567,7 @@ def exercise_metadata_query_caches(path: Path) -> dict[str, object]:
     from unittest.mock import patch
     import analysis_matching
     import bi_cli
+    import config_validation
     import bi_metadata
     import dashboard_widget_catalog as usage
     import system_status_service
@@ -1662,13 +1663,13 @@ def exercise_metadata_query_caches(path: Path) -> dict[str, object]:
         bi_metadata.ensure_user_preferences_table(connection)
         bi_metadata.ensure_theme_palette_table(connection)
         bi_cli.ensure_config_schema(connection)
-        with patch.object(bi_cli, "table_columns", wraps=bi_cli.table_columns) as columns:
+        with patch.object(config_validation, "table_columns", wraps=config_validation.table_columns) as columns:
             errors, _ = bi_cli.validate_config(connection)
             assert not errors, errors
             baseline_reads = sum(call.args[1] == "table_0" for call in columns.call_args_list)
         connection.executemany('INSERT INTO "表格字段配置" VALUES (?, ?)',
                                [("table_0", f"field_{index}") for index in range(80)])
-        with patch.object(bi_cli, "table_columns", wraps=bi_cli.table_columns) as columns:
+        with patch.object(config_validation, "table_columns", wraps=config_validation.table_columns) as columns:
             errors, warnings = bi_cli.validate_config(connection)
             assert not errors, (errors, warnings)
             table_reads = sum(call.args[1] == "table_0" for call in columns.call_args_list)
@@ -1690,7 +1691,7 @@ def exercise_metadata_query_caches(path: Path) -> dict[str, object]:
             ("模块键", "标题", "图表类型", "数据源键", "配置JSON", "创建时间", "更新时间")
             VALUES (?, ?, 'table', 'table_0', ?, '', '')''',
             [(f"widget-{i}", f"widget-{i}", json.dumps({"dimension": "订单号", "aggregation": "count"})) for i in range(8)])
-        with patch.object(bi_cli, "queryable_analysis_field_names", wraps=bi_cli.queryable_analysis_field_names) as query_fields:
+        with patch.object(config_validation, "queryable_analysis_field_names", wraps=config_validation.queryable_analysis_field_names) as query_fields:
             errors, warnings = bi_cli.validate_config(connection)
             assert not errors, (errors, warnings)
             assert query_fields.call_count == 1, "views and widgets must share the same table field resolution"

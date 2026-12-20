@@ -15,6 +15,39 @@ export type AgentActionExecutionResult = {
   analysisReceipt?: AgentAnalysisReceipt;
   verificationReceipt?: AgentActionVerificationReceipt;
 };
+export type AiAssistantPhase = 'idle' | 'analyzing' | 'awaiting-match' | 'confirming' | 'ready' | 'completed';
+
+export function describeAssistantPlan(
+  result: AgentAskResponse | null,
+  { busy, matchConfirmed, matchConfirming, hasConfirmableMatch, actionResult }: {
+    busy: boolean;
+    matchConfirmed: boolean;
+    matchConfirming: boolean;
+    hasConfirmableMatch: boolean;
+    actionResult: AgentActionExecutionResult | null;
+  },
+) {
+  const awaitingMatchConfirmation = Boolean(result && !matchConfirmed && hasConfirmableMatch && !matchConfirming);
+  const showConfirmedAiAssistantPlan = Boolean(result && !busy && (!hasConfirmableMatch || matchConfirmed));
+  const agentPhase: AiAssistantPhase = matchConfirming
+    ? 'confirming'
+    : busy ? 'analyzing'
+      : awaitingMatchConfirmation ? 'awaiting-match'
+        : actionResult ? 'completed'
+          : result ? 'ready' : 'idle';
+  const duplicateWidgetAction = (result?.recommendedCommands ?? [])
+    .map((command) => command.action)
+    .find((action) => action?.kind === 'open-dashboard' && Number(action.duplicateCount ?? 0) > 0);
+  const heroSummary = agentPhase === 'confirming'
+    ? '正在按确认的对象生成分析计划'
+    : awaitingMatchConfirmation
+      ? '已识别分析意图，请先确认匹配对象'
+      : duplicateWidgetAction
+        ? `看板中已有 ${Number(duplicateWidgetAction.duplicateCount)} 个相同口径组件，本次不重复创建`
+        : result?.llmPlan?.plan?.summary || '已生成分析建议';
+  return { agentPhase, awaitingMatchConfirmation, showConfirmedAiAssistantPlan, heroSummary };
+}
+
 export type AgentActionLogEntry = {
   id: string;
   createdAt: string;
@@ -79,18 +112,18 @@ export function getVerifiedAgentActionResult(
   };
 }
 
+const RECORDED_ACTION_KINDS = new Set([
+  'copy-view', 'create-index', 'delete-dashboard', 'insert-recommended-widgets',
+  'insert-widget', 'save-calculated-field', 'save-relationship',
+]);
+
+export function isRecordedAction(kind: string) {
+  return RECORDED_ACTION_KINDS.has(kind);
+}
+
 const AGENT_WRITE_ACTION_KINDS = new Set([
-  'copy-view',
-  'create-index',
-  'delete-calculated-field',
-  'delete-dashboard',
-  'insert-recommended-widgets',
-  'insert-widget',
-  'open-config-code',
-  'restore-dashboard-snapshot',
-  'save-calculated-field',
-  'save-relationship',
-  'show-recommendations',
+  ...RECORDED_ACTION_KINDS, 'delete-calculated-field', 'open-config-code',
+  'restore-dashboard-snapshot', 'show-recommendations',
 ]);
 
 export function isAgentWriteAction(action: AgentCommandAction | null | undefined): boolean {
@@ -110,6 +143,20 @@ export function normalizeAgentActionForReadOnly(action: AgentCommandAction): Age
 export function isAgentCommandWriteForReadOnly(command: AgentCommandCard): boolean {
   const action = command.action ? normalizeAgentActionForReadOnly(command.action) : undefined;
   return isAgentCommandWrite({ ...command, action });
+}
+
+export function actionConfirmationSignature(command: AgentCommandCard): string {
+  return JSON.stringify([command.risk, command.title, command.command, command.action]);
+}
+
+export function duplicateCommandFor(command: AgentCommandCard): AgentCommandCard | null {
+  const duplicate = command.action?.duplicateAction;
+  if (!duplicate || typeof duplicate !== 'object' || Array.isArray(duplicate)) return null;
+  return {
+    ...command, action: duplicate as AgentCommandAction, writes: true,
+    risk: command.risk === 'danger' ? 'danger' : 'warning',
+    title: `${command.title}（显式重复创建）`,
+  };
 }
 
 export function getAgentCommandActionKey(command: AgentCommandCard): string {
@@ -386,18 +433,9 @@ export function buildAgentCommandCards(
     seen.add(normalized);
   }
   const actionableCards = cards.filter((card) => Boolean(card.action?.kind));
-  const focusedTaskKinds = new Set([
-    'copy-view',
-    'save-calculated-field',
-    'save-relationship',
-    'create-index',
-    'insert-recommended-widgets',
-    'insert-widget',
-    'delete-dashboard',
-  ]);
   const focusedTaskCards = actionableCards.filter((card) => {
     const kind = String(card.action?.kind ?? '');
-    return focusedTaskKinds.has(kind)
+    return isRecordedAction(kind)
       || (kind === 'open-dashboard' && Boolean(card.action?.widgetId));
   });
   if (focusedTaskCards.length) return focusedTaskCards;

@@ -28,6 +28,7 @@ function loadImportModel(file, dependencies = {}) {
 const workspaceNavigation = loadImportModel('workspaceNavigation.ts');
 const importModel = loadImportModel('importJobModel.ts', {
   './importOptions': loadImportModel('importOptions.ts'),
+  './importJobStatus': loadImportModel('importJobStatus.ts'),
   './importApi': {},
   './abortableDelay': {},
 });

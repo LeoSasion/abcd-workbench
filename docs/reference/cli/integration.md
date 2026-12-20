@@ -51,6 +51,7 @@ Remove-Item Env:\DEEPSEEK_API_KEY
 - 存在表、字段、关系或看板歧义时，确认前 `analysisDefinition` 必须为空。
 - 确认后由本地编译器生成定义；执行结果使用同一 `definitionDigest` 的 `analysisReceipt` 对账。
 - 网页 `/api/web-agent/runs` 只编排受控 WebAgent 工作流，机器执行合同只能是结构化白名单 `action`，不执行建议文本中的 `command`；`/api/web-agent/session` 只管理会话快照。
+- 文件导入中断时先[按原任务或首次请求键核对进度](imports.md#核对持久导入任务)，区分等待、待确认和已提交。
 - CLIAgent 的确认、幂等、停止条件与最终回执格式由 `.agents/skills/cli-agent/SKILL.md` 维护。
 
 ## 在线工作区生命周期执行

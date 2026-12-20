@@ -152,6 +152,8 @@ function checkPreflightAutoScope(filePath) {
     { name: 'trades', paths: ['trade_history.py'], expected: 'risky' },
     ...[
       'field_equivalence_worker.py', 'field_equivalence_store.py', 'relationship_effect.py',
+      'config_validation.py', 'system_status_service.py', 'settings_registry.py',
+      'cli_arguments.py', 'import_job_plan.py', 'relationship_service.py', 'settings_service.py', 'web_agent/run_submission.py',
       'dashboard_save.py', 'browser_runtime.py', 'douyin_bridge.py',
       'dashboard_filters.py', 'dashboard_pages.py', 'dashboard_widget_config.py', 'local_http.py', 'talent_sync_service.py',
       'relationship_tools.py', 'semantic_query_planner.py', 'import_dashboard_data.py',
@@ -180,13 +182,13 @@ function checkPreflightAutoScope(filePath) {
     { name: 'asset-plus-frontend', paths: ['.agents/skills/web-agent/assets/core/semantic_vocabulary.json', 'frontend/src/Foo.tsx'], expected: 'full' },
     { name: 'docs-plus-backend', paths: ['docs/quality/checks.md', 'dashboard_server.py'], expected: 'risky' },
   ];
-  const casesBase64 = Buffer.from(JSON.stringify(cases), 'utf8').toString('base64');
+  // Pass the matrix via stdin so new paths cannot exhaust the Windows command-line limit.
   const script = `
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 ${functionSource}
-$casesJson = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${casesBase64}'))
-$cases = ConvertFrom-Json $casesJson
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+$cases = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
 $results = foreach ($case in @($cases)) {
     [pscustomobject]@{
         name = [string]$case.name
@@ -201,13 +203,14 @@ ConvertTo-Json -InputObject @($results) -Compress
   const execution = spawnSync(
     executable,
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedCommand],
-    { cwd: projectRoot, encoding: 'utf8' },
+    { cwd: projectRoot, encoding: 'utf8', input: JSON.stringify(cases) },
   );
   assert(
     execution.status === 0,
     `Resolve-AutoScope regression subprocess failed: ${execution.stderr || execution.stdout || execution.error?.message || 'unknown error'}`,
   );
   const results = JSON.parse(execution.stdout.trim());
+  assert(results.length === cases.length, 'Resolve-AutoScope did not return every requested case.');
   results.forEach((result) => {
     assert(
       result.actual === result.expected,

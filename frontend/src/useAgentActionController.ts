@@ -5,6 +5,8 @@ import {
   writeStoredAgentActionLog,
 } from './aiAssistantState';
 import {
+  actionConfirmationSignature,
+  isRecordedAction,
   getAgentCommandActionKey,
   isAgentCommandWriteForReadOnly,
   normalizeAgentActionForReadOnly,
@@ -15,14 +17,10 @@ import {
 } from './agentActionModel';
 import type { WorkspaceRequestScope } from './workspaceClient';
 
-export type AgentActionState = { busy?: boolean; confirming?: boolean; result?: AgentActionExecutionResult };
-
-const ACTION_KIND_FLAGS: Record<string, { logged?: boolean; completed?: boolean }> = {
-  'insert-widget': { logged: true, completed: true }, 'insert-recommended-widgets': { logged: true, completed: true },
-  'copy-view': { logged: true, completed: true }, 'save-calculated-field': { logged: true, completed: true },
-  'save-relationship': { logged: true, completed: true }, 'create-index': { logged: true, completed: true },
-  'delete-dashboard': { logged: true },
-};
+export type AgentActionState =
+  | { phase: 'idle' | 'working' | 'review'; signature?: never; result?: never }
+  | { phase: 'confirming'; signature: string; result?: never }
+  | { phase: 'completed'; result: AgentActionExecutionResult; signature?: never };
 
 export function useAgentActionController({
   onRunAction,
@@ -45,14 +43,28 @@ export function useAgentActionController({
   canExecuteWriteActions?: boolean;
 }) {
   const [actionStates, setActionStates] = useState<Record<string, AgentActionState>>({});
-  const [actionResult, setActionResult] = useState<AgentActionExecutionResult | null>(null);
+  const statesRef = useRef(actionStates);
+  const actionBusy = Object.values(actionStates).some((state) => state.phase === 'working');
+  const [actionResult, publishResult] = useState<AgentActionExecutionResult | null>(null);
   const [actionLog, setActionLog] = useState(() => readStoredAgentActionLog(requestScope));
   const actionLogRef = useRef(actionLog);
   const authorizeAction = (action: AgentCommandAction) => canExecuteWriteActions ? action : normalizeAgentActionForReadOnly(action);
 
+  function transition(key: string, next: AgentActionState) {
+    statesRef.current = { ...statesRef.current, [key]: next };
+    setActionStates(statesRef.current);
+  }
+
+  function setActionResult(result: AgentActionExecutionResult | null, key?: string) {
+    if (result && result.verificationReceipt?.status !== 'verified') return;
+    if (key && result) transition(key, { phase: 'completed', result });
+    publishResult(result);
+  }
+
   function resetActions() {
     setActionResult(null);
-    setActionStates({});
+    statesRef.current = {};
+    setActionStates(statesRef.current);
   }
 
   async function openActionResult(nextResult: AgentActionExecutionResult) {
@@ -87,9 +99,8 @@ export function useAgentActionController({
   }
 
   function rememberAction(command: AgentCommandCard, nextResult: AgentActionExecutionResult) {
-    const commandAction = command.action ?? {};
-    const actionKind = String(commandAction.kind ?? '');
-    if (!ACTION_KIND_FLAGS[actionKind]?.logged) return;
+    const actionKind = String(command.action?.kind ?? '');
+    if (!isRecordedAction(actionKind)) return;
     const createdAt = new Date().toISOString();
     patchActionLog((current) => [{
       id: `${createdAt}-${Math.random().toString(16).slice(2)}`,
@@ -104,45 +115,11 @@ export function useAgentActionController({
     }, ...current]);
   }
 
-  function adoptTrustedActionResult(
-    command: AgentCommandCard,
-    stateKey: string,
-    commandAction: AgentCommandAction,
-    trustedResult: AgentActionExecutionResult,
-  ) {
-    rememberAction(command, trustedResult);
-    if (!isCurrent()) return;
-    setActionResult(trustedResult);
-    const actionKind = String(commandAction.kind ?? '');
-    const completed = Boolean(command.writes || ACTION_KIND_FLAGS[actionKind]?.completed);
-    setActionStates((current) => ({ ...current, [stateKey]: completed ? { result: trustedResult } : {} }));
-    Toast.success(trustedResult.title ?? '动作已完成');
-  }
-
-  function rejectUnverifiedActionResult(stateKey: string, error: unknown) {
-    if (!isCurrent()) return;
-    setActionResult(null);
-    setActionStates((current) => ({ ...current, [stateKey]: {} }));
-    const detail = error instanceof Error ? error.message : '请刷新后复核';
-    Toast.error(detail.includes('可能已提交') ? detail : `操作可能已提交但验证失败：${detail}`);
-  }
-
-  async function recoverAndAdoptTrustedResult(
-    command: AgentCommandCard,
-    stateKey: string,
-    commandAction: AgentCommandAction,
-    executionError: Error,
-  ) {
-    try {
-      const trustedResult = await onReportActionResult(command, stateKey, null, executionError);
-      adoptTrustedActionResult(command, stateKey, commandAction, trustedResult);
-    } catch (verificationError) {
-      rejectUnverifiedActionResult(stateKey, verificationError);
-    }
-  }
-
   async function runCommandAction(command: AgentCommandCard, stateKey = getAgentCommandActionKey(command)) {
-    if (!isCurrent()) return;
+    // A second click must come from a render that actually displayed this decision.
+    if (!isCurrent() || statesRef.current !== actionStates || actionBusy) return;
+    const previous = actionStates[stateKey];
+    if (previous?.phase === 'completed' || previous?.phase === 'review') return;
     const commandAction = command.action ? authorizeAction(command.action) : undefined;
     if (!commandAction?.kind) {
       Toast.info('这个草案暂时只能复制命令，不能在网页内直接执行');
@@ -152,51 +129,57 @@ export function useAgentActionController({
       Toast.warning('查看者不能确认或执行写入动作');
       return;
     }
-    if ((command.risk === 'warning' || command.risk === 'danger') && !actionStates[stateKey]?.confirming) {
-      setActionStates((current) => ({ ...current, [stateKey]: { ...current[stateKey], confirming: true } }));
+    const signature = actionConfirmationSignature(command);
+    if ((command.risk === 'warning' || command.risk === 'danger') && previous?.signature !== signature) {
+      transition(stateKey, { phase: 'confirming', signature });
       Toast.warning(command.risk === 'danger' ? '这是高风险操作，请再次点击确认执行' : '这是写入类操作，请再次点击确认执行');
       return;
     }
-    setActionStates((current) => ({ ...current, [stateKey]: { ...current[stateKey], busy: true, confirming: false } }));
+    const ticket = { phase: 'working' } as const;
+    const current = () => statesRef.current[stateKey] === ticket && isCurrent();
+    transition(stateKey, ticket);
     try {
       await onConfirmAction(command, stateKey);
     } catch (error) {
-      if (!isCurrent()) return;
-      setActionStates((current) => ({
-        ...current,
-        [stateKey]: { ...current[stateKey], busy: false },
-      }));
+      if (!current()) return;
+      transition(stateKey, { phase: 'idle' });
       Toast.error(error instanceof Error ? error.message : '操作确认失败');
       return;
     }
-
-    let nextResult: AgentActionExecutionResult | null | void;
+    if (statesRef.current[stateKey] !== ticket) return;
+    let nextResult: AgentActionExecutionResult | null = null;
+    let executionError: Error | undefined;
     try {
       if (!isCurrent()) throw new Error('工作区已切换，未执行操作');
-      nextResult = await onRunAction(commandAction);
+      nextResult = await onRunAction(commandAction) || null;
+      if (!nextResult) executionError = new Error('操作未返回可验证结果');
     } catch (error) {
-      const executionError = error instanceof Error ? error : new Error('操作执行失败');
-      await recoverAndAdoptTrustedResult(command, stateKey, commandAction, executionError);
-      return;
+      executionError = error instanceof Error ? error : new Error('操作执行失败');
     }
 
-    if (!nextResult) {
-      const missingResult = new Error('操作未返回可验证结果');
-      await recoverAndAdoptTrustedResult(command, stateKey, commandAction, missingResult);
-      return;
-    }
-
+    // A lost business response may follow a successful commit. Verify once, never replay it.
     let trustedResult: AgentActionExecutionResult;
     try {
-      trustedResult = await onReportActionResult(command, stateKey, nextResult);
+      trustedResult = await onReportActionResult(command, stateKey, nextResult, executionError);
+      if (trustedResult.verificationReceipt?.status !== 'verified') throw new Error('服务端结果尚未核实');
     } catch (error) {
-      rejectUnverifiedActionResult(stateKey, error);
+      if (!current()) return;
+      setActionResult(null);
+      transition(stateKey, { phase: isAgentCommandWriteForReadOnly(command) ? 'review' : 'idle' });
+      const detail = error instanceof Error ? error.message : '请刷新后复核';
+      Toast.error(detail.includes('可能已提交') ? detail : `操作可能已提交但验证失败：${detail}`);
       return;
     }
-    adoptTrustedActionResult(command, stateKey, commandAction, trustedResult);
+    rememberAction(command, trustedResult);
+    if (!current()) return;
+    const kind = String(commandAction.kind);
+    const completed = command.writes || (kind !== 'delete-dashboard' && isRecordedAction(kind));
+    setActionResult(trustedResult, completed ? stateKey : undefined);
+    if (!completed) transition(stateKey, { phase: 'idle' });
+    Toast.success(trustedResult.title ?? '动作已完成');
   }
 
   return [actionStates, actionResult, actionLog, resetActions,
     setActionResult, openActionResult, clearActionLog,
-    runCommandAction] as const;
+    runCommandAction, actionBusy] as const;
 }

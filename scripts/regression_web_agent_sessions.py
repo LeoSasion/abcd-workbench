@@ -39,7 +39,8 @@ session_runtime = tempfile.TemporaryDirectory(prefix="abcd-web-agent-sessions-",
 
 def open_regression_connection(name: str):
     database_path = Path(session_runtime.name) / f"{name}.duckdb"
-    load_duckdb(ROOT).connect(str(database_path)).close()
+    if not database_path.exists():
+        load_duckdb(ROOT).connect(str(database_path)).close()
     descriptor = WorkspaceStorageDescriptor("duckdb", database_path, "user-main", "main")
     return connect_workspace_database(
         descriptor,
@@ -143,12 +144,47 @@ updated = save_session(
 )
 assert updated and updated["version"] == 2 and updated["snapshot"]["prompt"] == "更新后的问题"
 
+for older in (0, 1):
+    try:
+        save_session(connection, snapshot=snapshot, keep=True, session_key="session_1", expected_version=older, **SCOPE)
+    except WebAgentSessionError as error:
+        assert error.code == "SESSION_VERSION_CONFLICT" and error.status == 409
+    else:
+        raise AssertionError("expected session version conflict")
+    assert get_session(connection, "session_1", **SCOPE)["snapshot"]["prompt"] == "更新后的问题"
+
+# Force the other writer into the gap between validation and persistence.
+other_tab = open_regression_connection("sessions")
 try:
-    save_session(connection, snapshot=snapshot, keep=True, session_key="session_1", expected_version=1, **SCOPE)
-except WebAgentSessionError as error:
-    assert error.code == "SESSION_VERSION_CONFLICT"
-else:
-    raise AssertionError("expected session version conflict")
+    for expected in (1, 0):
+        race_key = f"race_{expected}"
+        if expected:
+            save_session(connection, snapshot={}, keep=True, session_key=race_key, **SCOPE)
+        compact = session_store.compact_session_snapshot
+
+        def concurrent_write(value):
+            with patch.object(session_store, "compact_session_snapshot", compact):
+                save_session(
+                    other_tab, snapshot={"prompt": "较新快照"}, keep=True,
+                    session_key=race_key, expected_version=expected, **SCOPE,
+                )
+            return compact(value)
+
+        with patch.object(session_store, "compact_session_snapshot", concurrent_write):
+            try:
+                save_session(
+                    connection, snapshot={"prompt": "旧快照"}, keep=True,
+                    session_key=race_key, expected_version=expected, **SCOPE,
+                )
+            except WebAgentSessionError as error:
+                assert error.code == "SESSION_VERSION_CONFLICT" and error.status == 409
+            else:
+                raise AssertionError("A stale save replaced a newer session during snapshot compaction")
+        winner = get_session(connection, race_key, **SCOPE)
+        assert winner["version"] == expected + 1 and winner["snapshot"]["prompt"] == "较新快照"
+        assert clear_session(connection, race_key, **SCOPE) == 1
+finally:
+    other_tab.close()
 
 assert save_session(connection, snapshot={}, keep=False, session_key="session_1", **SCOPE) is None
 assert get_session(connection, "session_1", **SCOPE) is None

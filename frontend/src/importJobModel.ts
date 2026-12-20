@@ -1,6 +1,7 @@
+import { importJobGroup, importJobStopsPolling, shouldApplyJobUpdate } from './importJobStatus';
 import { abortableDelay } from './abortableDelay';
 import { IMPORT_ACTION_LABELS, IMPORT_CONFLICT_OPTIONS, IMPORT_MODE_OPTIONS, IMPORT_SOURCE_LABELS, IMPORT_STATUS_META } from './importOptions';
-import { fetchImportJob, importJobIsTerminal, type ImportJobEnvelope, type ImportUploadReceipt, type PersistentImportJobStatus } from './importApi';
+import { fetchImportJob, type ImportJobEnvelope, type ImportUploadReceipt, type PersistentImportJobStatus } from './importApi';
 import type { ImportConflictRule, ImportJobLog, ImportMode, ImportUniqueKeyProfile, ModuleImportResult } from './types';
 import type { WorkspaceRequestScope } from './workspaceClient';
 
@@ -53,14 +54,18 @@ export async function settleImportJob(
   onUpdate: (envelope: ImportJobEnvelope) => void,
 ): Promise<ImportJobEnvelope> {
   const options = { signal, requestScope: initial.job };
-  const alreadyTerminal = importJobIsTerminal(initial.job.status);
   let current = initial;
-  if (!alreadyTerminal) onUpdate(current);
+  let wait = !importJobStopsPolling(initial.job.status);
+  if (wait) onUpdate(current);
   do {
-    if (!alreadyTerminal) await abortableDelay(signal, 650, '请求已取消');
-    current = await fetchImportJob(current.job.jobKey, options);
+    if (wait) await abortableDelay(signal, 650, '请求已取消');
+    const next = await fetchImportJob(initial.job.jobKey, options);
+    signal.throwIfAborted();
+    if (!shouldApplyJobUpdate(current.job, next.job, 'detail')) throw new Error('导入回执冲突，请到任务中心核对原任务。');
+    current = next;
     onUpdate(current);
-  } while (!alreadyTerminal && !importJobIsTerminal(current.job.status));
+    wait = true;
+  } while (!importJobStopsPolling(current.job.status));
   return current;
 }
 
@@ -96,7 +101,8 @@ export function jobActionLabel(action: string): string {
 }
 
 export function jobStatusMeta(status: string): { label: string; color: 'green' | 'red' | 'blue' | 'grey' } {
-  return IMPORT_STATUS_META[status] ?? { label: status || '未知', color: 'grey' };
+  return Object.prototype.hasOwnProperty.call(IMPORT_STATUS_META, status)
+    ? IMPORT_STATUS_META[status] : { label: status || '未知', color: 'grey' };
 }
 
 export function normalizeRetryImportMode(action: string): Exclude<ImportMode, 'created'> | null {
@@ -130,16 +136,29 @@ export function jobImportResult(job: Pick<ImportJobLog, 'result'>): Partial<Modu
   return job.result && typeof job.result === 'object' ? job.result as Partial<ModuleImportResult> : null;
 }
 
+export function summarizeImportJobs(jobs: Pick<ImportJobLog, 'status'>[]) {
+  const counts = { active: 0, preview: 0, failed: 0, unknown: 0, success: 0, canceled: 0 };
+  for (const job of jobs) counts[importJobGroup(job.status)] += 1;
+  const { failed, unknown, active, preview, success } = counts;
+  if (failed) return { success, label: `${failed} 个失败`, tone: 'danger' };
+  if (unknown) return { success, label: `${unknown} 个待核对`, tone: 'danger' };
+  if (active) return { success, label: `${active} 个运行中`, tone: '' };
+  if (preview) return { success, label: `${preview} 个待确认`, tone: '' };
+  if (!jobs.length) return { success, label: '暂无任务', tone: '' };
+  if (success === jobs.length) return { success, label: '全部成功', tone: 'success' };
+  return { success, label: success ? '已结束' : '已取消', tone: '' };
+}
+
 export function jobIsActive(job: ImportJobLog): boolean {
-  return ['staging', 'planning', 'committing', 'running'].includes(job.status);
+  return importJobGroup(job.status) === 'active';
 }
 
 export function jobHasFailureStatus(job: Pick<ImportJobLog, 'status'>): boolean {
-  return job.status === 'failed' || job.status === 'preview-stale';
+  return importJobGroup(job.status) === 'failed';
 }
 
 export function jobIsSuccessful(job: ImportJobLog): boolean {
-  return job.status === 'success' || job.status === 'succeeded';
+  return importJobGroup(job.status) === 'success';
 }
 
 export function jobUniqueKeyQuality(job: ImportJobLog): {

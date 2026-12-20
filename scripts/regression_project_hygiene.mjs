@@ -242,7 +242,12 @@ const namingSourceContracts = [
   },
   {
     path: 'bi_cli.py',
-    required: ['def command_system_events', 'add_parser("system-events"', '方便 CLIAgent 或外部 harness 读取'],
+    required: ['def command_system_events', '"system-events": command_system_events', 'return build_cli_parser('],
+    forbidden: ['def command_runtime_events', 'add_parser("runtime-events"', '方便 agent 读取'],
+  },
+  {
+    path: 'cli_arguments.py',
+    required: ['add_parser("system-events"', '方便 CLIAgent 或外部 harness 读取'],
     forbidden: ['def command_runtime_events', 'add_parser("runtime-events"', '方便 agent 读取'],
   },
   {
@@ -282,8 +287,8 @@ const namingSourceContracts = [
   },
   {
     path: 'frontend/src/AiAssistantAnalysisStatus.tsx',
-    required: ['export type AiAssistantPhase', 'export function AiAssistantAnalysisStatus'],
-    forbidden: ['export type AgentPhase', 'export function AgentAnalysisStatus'],
+    required: ["from './agentActionModel'", 'phase: AiAssistantPhase', 'export function AiAssistantAnalysisStatus'],
+    forbidden: ['export type AiAssistantPhase', 'export type AgentPhase', 'export function AgentAnalysisStatus'],
   },
   {
     path: 'frontend/src/AiAssistantContextEvidence.tsx',
@@ -317,7 +322,7 @@ const namingSourceContracts = [
   },
   {
     path: 'frontend/src/agentActionModel.ts',
-    required: ['export type AgentCommandAction', 'export function buildAgentCommandCards'],
+    required: ['export type AgentCommandAction', 'export function buildAgentCommandCards', 'export type AiAssistantPhase', 'export function describeAssistantPlan'],
     forbidden: ['readWorkspaceStorage', 'writeWorkspaceStorage', 'biAgentAskKeepSession', 'biAgentActionLog'],
   },
   {

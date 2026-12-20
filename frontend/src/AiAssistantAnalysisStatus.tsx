@@ -2,12 +2,11 @@ import { lazy, Suspense } from 'react';
 import Button from './Button';
 import Tag from '@douyinfe/semi-ui/lib/es/tag';
 import { IconEyeOpened } from '@douyinfe/semi-icons';
-import type { AgentActionExecutionResult } from './agentActionModel';
+import type { AgentActionExecutionResult, AiAssistantPhase } from './agentActionModel';
 import { WebAgentFailure } from './WebAgentFailure';
 import type { AgentAskResponse, AgentRunEvent, AgentRunRecord, WebAgentWorkflowState } from './types';
 const AiAssistantContextEvidence = lazy(() => import('./AiAssistantContextEvidence'));
 const AnalysisDefinitionPanel = lazy(() => import('./AnalysisDefinitionPanel'));
-export type AiAssistantPhase = 'idle' | 'analyzing' | 'awaiting-match' | 'confirming' | 'ready' | 'completed';
 type AiAssistantAnalysisStatusProps = {
   result: AgentAskResponse | null;
   busy: boolean;
@@ -19,10 +18,12 @@ type AiAssistantAnalysisStatusProps = {
   heroSummary: string;
   actionResult: AgentActionExecutionResult | null;
   webAgentRun?: AgentRunRecord | null;
+  progressHint?: string;
   webAgentWorkflow?: WebAgentWorkflowState | null;
   webAgentEvents?: AgentRunEvent[];
   onCurrentStepNode: (node: HTMLElement | null) => void;
-  onCancel: () => void;
+  onCancel?: () => void;
+  onReconnect?: () => void;
   onModifyMatch: () => void;
   onOpenResult: (result: AgentActionExecutionResult) => void;
   onDismissResult: () => void;
@@ -39,33 +40,37 @@ export function AiAssistantAnalysisStatus({
   heroSummary,
   actionResult,
   webAgentRun,
+  progressHint,
   webAgentWorkflow,
   webAgentEvents = [],
   onCurrentStepNode,
   onCancel,
+  onReconnect,
   onModifyMatch,
   onOpenResult,
   onDismissResult,
   onRetry,
 }: AiAssistantAnalysisStatusProps) {
   const latestEvent = webAgentEvents[webAgentEvents.length - 1];
-  const webAgentStep = webAgentRun?.currentStep || latestEvent?.message || webAgentWorkflow?.transitionReason || '';
+  const webAgentStep = progressHint || webAgentRun?.currentStep || latestEvent?.message || webAgentWorkflow?.transitionReason || '';
   const progress = webAgentRun?.progress ?? latestEvent?.progress ?? null;
+  const cancel = onCancel && <Button size="small" onClick={onCancel}>取消</Button>;
   const failurePanel = !busy
-    ? <WebAgentFailure run={webAgentRun} workflow={webAgentWorkflow} onRetry={onRetry} />
+    ? <WebAgentFailure run={webAgentRun} workflow={webAgentWorkflow} onRetry={onRetry} onReconnect={onReconnect} />
     : null;
   if (busy && !result) {
     return (
-      <div className="status-loading" ref={onCurrentStepNode}>
+      <div className="status-loading" role="status" ref={onCurrentStepNode}>
         <span>
           <strong>{webAgentWorkflow?.stageLabel || '正在识别需求'}</strong>
           <em>{webAgentStep || `已运行 ${elapsedSeconds} 秒`}</em>
         </span>
-        <Button size="small" onClick={onCancel}>取消</Button>
+        {cancel}
         {progress !== null && <progress max="100" value={progress} aria-label={`进度 ${progress}%`} />}
       </div>
     );
   }
+  if (onReconnect) return failurePanel;
   if (!result) return failurePanel;
   const llmPlan = result.llmPlan;
   return (
@@ -106,7 +111,7 @@ export function AiAssistantAnalysisStatus({
           </div>
           <p>{webAgentStep || (matchConfirming ? '正在校验匹配与关系，随后生成动作草案。' : '正在根据当前问题更新分析计划。')}</p>
           {progress !== null && <progress max="100" value={progress} aria-label={`进度 ${progress}%`} />}
-          <div className="status-actions"><Button size="small" onClick={onCancel}>取消</Button></div>
+          {cancel && <div className="status-actions">{cancel}</div>}
         </section>
       )}
       {failurePanel}

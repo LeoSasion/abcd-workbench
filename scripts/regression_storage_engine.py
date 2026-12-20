@@ -2475,6 +2475,22 @@ def _verify_cli_import_and_connector_contracts(temp_parent: Path, storage_engine
         assert len(str(preview["planDigest"])) == 64
         assert dict(preview["staging"])["rowCount"] == 2
         preview_path.unlink()
+        by_job = run_cli("list-import-jobs", "--persistent-job", str(preview["jobKey"]))
+        assert by_job == run_cli("list-import-jobs", "--import-request-key", f"{prefix}-preview")
+        progress, = by_job["importJobs"]
+        assert by_job["count"] == 1 and progress["status"] == "preview-ready"
+        assert progress["nextStep"] == "review-preview" and progress["terminal"] is False
+        assert set(progress) == {
+            "jobKey", "requestScope", "status", "terminal", "cancelRequested", "progress",
+            "nextStep", "postprocessPending", "updatedAt",
+        }
+        for outside in (sibling_workspace, foreign_workspace):
+            _, missing, _ = _run_scoped_cli(
+                project, str(outside["key"]), "list-import-jobs", "--persistent-job",
+                str(preview["jobKey"]), expect_success=False,
+            )
+            assert missing["code"] == "IMPORT_RUNTIME_NOT_FOUND" and missing["nextStep"] == "reconcile"
+            assert "importJobs" not in missing
         preview_commit = run_cli(
             "import-file", "--preview-job", str(preview["jobKey"]),
             "--plan-digest", str(preview["planDigest"]),
@@ -2484,6 +2500,9 @@ def _verify_cli_import_and_connector_contracts(temp_parent: Path, storage_engine
         assert committed_result["afterRows"] == 3
         assert committed_result["insertedRows"] == 1
         assert committed_result["overwrittenRows"] == 1
+        settled, = run_cli("list-import-jobs", "--persistent-job", str(preview["jobKey"]))["importJobs"]
+        assert settled["status"] == "succeeded" and settled["terminal"] is True
+        assert settled["nextStep"] == "inspect-result" and not settled["postprocessPending"]
 
         isolated_path = project / f"{prefix}-isolated.csv"
         isolated_path.write_text("record_key,value\nS,8\n", encoding="utf-8")

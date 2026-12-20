@@ -5,13 +5,13 @@ import Empty from '@douyinfe/semi-ui/lib/es/empty';
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
 import { AiAssistantAnalysisStatus } from './AiAssistantAnalysisStatus';
 import { AiAssistantMatchSection } from './AiAssistantMatchSection';
-import { AiAssistantPlanSections } from './AiAssistantPlanSections';
 import { AiAssistantPromptComposer } from './AiAssistantPromptComposer';
 import { buildCalculatedFieldMatchOptions } from './agentMatchOptions';
 import {
   buildAgentCommandCards,
   getAgentCommandActionKey,
   getAgentMatchTone,
+  describeAssistantPlan,
   getVerifiedAgentActionResult,
   isAgentCommandWriteForReadOnly,
   type AgentActionExecutionResult,
@@ -26,21 +26,22 @@ import {
   writeStoredAgentAskKeepSession,
 } from './aiAssistantState';
 import {
-  clearWebAgentSession,
   fetchWebAgentSession,
-  saveWebAgentSession,
   selectWebAgentRunForRestore,
   type WebAgentSelection,
 } from './webAgentApi';
 import { getUserPreferences } from './theme';
 import { isTerminalOperationStatus } from './operationStatus';
-import type { AgentAskResponse, DashboardDataPayload, DashboardPageConfig, UserPreferencesConfig } from './types';
+import type { AgentAskResponse, AgentRunRecord, DashboardDataPayload, DashboardPageConfig, UserPreferencesConfig } from './types';
 import { useAgentActionController } from './useAgentActionController';
+import { createWebAgentSessionWriter } from './webAgentSession';
 import { useLatestRequest } from './useLatestRequest';
 import { useWebAgentRuns, type WebAgentRunOutcome } from './useWebAgentRuns';
 import type { DashboardCreatePreset } from './dashboardCreateModel';
 import { buildAgentAskExamples, pickAgentAskExamples } from './agentPromptExamples';
 import { getPayloadRequestScope, hasSameScope, isCurrentWorkspaceRequestScope, type WorkspaceRequestScope } from './workspaceClient';
+
+const AiAssistantPlanSections = lazy(() => import('./AiAssistantPlanSections').then(module => ({ default: module.AiAssistantPlanSections })));
 
 const LazyAiAssistantActionHistoryPanel = lazy(async () => {
   const module = await import('./AiAssistantActionHistoryPanel');
@@ -120,20 +121,21 @@ export function AiAssistantPanel({
   const currentStepRef = useRef<HTMLElement | null>(null);
   const appliedPresetRef = useRef('');
   const sessionRead = useLatestRequest();
-  const sessionKeyRef = useRef('');
-  const sessionVersionRef = useRef(0);
+  const [session] = useState(() => createWebAgentSessionWriter(requestScope, keepSession));
   const webAgentRunKeyRef = useRef('');
   const selectionUpdatePromiseRef = useRef<Promise<void>>(Promise.resolve());
   const webAgentRuns = useWebAgentRuns(requestScope);
-  const busy = webAgentRuns.busy;
   const [actionStates, actionResult, actionLog, resetActions,
     setActionResult, openActionResult, clearActionLog,
-    runCommandAction] = useAgentActionController({
+    runCommandAction, actionBusy] = useAgentActionController({
     onRunAction, requestScope, isCurrent,
     onConfirmAction: confirmWebAgentAction,
     onReportActionResult: reportWebAgentActionResult,
     canExecuteWriteActions: memberRole !== 'viewer',
   });
+  const busy = webAgentRuns.busy || actionBusy;
+  const hidePlan = webAgentRuns.phase === 'interrupted' || Boolean(webAgentRuns.run?.error?.requiresReview
+    && FAILED_AGENT_RUN_STATUSES.has(webAgentRuns.run.status));
 
   useEffect(() => {
     if (!keepSession || !requestScope || !isCurrent()) return;
@@ -162,8 +164,7 @@ export function AiAssistantPanel({
     };
     void fetchWebAgentSession({ requestScope, signal: lease.controller.signal }).then(async ({ agentSession, recentRuns }) => {
       if (!active() || !agentSession) return;
-      sessionKeyRef.current = agentSession.sessionKey;
-      sessionVersionRef.current = agentSession.version;
+      session.adopt(agentSession.sessionKey, agentSession.version);
       const snapshot = agentSession.snapshot ?? {};
       hydrateSessionDraft(snapshot);
       recentRuns.forEach((item) => {
@@ -174,18 +175,7 @@ export function AiAssistantPanel({
       const activeRun = selectWebAgentRunForRestore(agentSession, recentRuns);
       if (!activeRun) return;
       hydrateSnapshot(snapshot);
-      const outcome = await webAgentRuns.restore(activeRun);
-      if (!active()) return;
-      adoptWebAgentOutcome(outcome, outcome.workflow?.stage !== 'awaiting_match_confirmation');
-      const { request, status } = outcome.run;
-      if (status === 'succeeded' && request.eventType === 'action-result') {
-        try {
-          setActionResult(getVerifiedAgentActionResult(outcome.run.result,
-            String(request.actionKey ?? ''), String((request.action as AgentCommandAction)?.kind ?? '')));
-        } catch {
-          // Unverified outcomes retain the existing failure view.
-        }
-      }
+      await restoreRun(activeRun, active);
     }).catch((error) => {
       if (active()) Toast.warning(error instanceof Error ? error.message : '恢复 AI 会话失败');
     }).finally(() => sessionRead.finish(lease));
@@ -213,8 +203,7 @@ export function AiAssistantPanel({
   useEffect(() => {
     if (!requestScope || !askPreset?.prompt || !hasSameScope(requestScope, askPreset.scope) || appliedPresetRef.current === askPreset.key) return;
     appliedPresetRef.current = askPreset.key;
-    setPrompt(askPreset.prompt);
-    setPromptExpanded(true);
+    editPrompt(askPreset.prompt);
     if (askPreset.autoRun) void runAsk({ prompt: askPreset.prompt });
   }, [askPreset]);
 
@@ -223,10 +212,10 @@ export function AiAssistantPanel({
     return () => { mounted.current = false; };
   }, []);
 
-  async function clearStoredSession(scope: WorkspaceRequestScope) {
-    await clearWebAgentSession(sessionKeyRef.current, { requestScope: scope });
-    sessionKeyRef.current = '';
-    sessionVersionRef.current = 0;
+  function editPrompt(value: string) {
+    sessionRead.cancel();
+    setPrompt(value);
+    setPromptExpanded(true);
   }
 
   function setSessionPersistence(enabled: boolean) {
@@ -235,52 +224,44 @@ export function AiAssistantPanel({
     setKeepSession(enabled);
     writeStoredAgentAskKeepSession(enabled, requestScope);
     if (enabled) {
-      void persistSessionState({ forceKeep: true });
+      session.enable();
+      void persistSessionState();
     } else {
-      void clearStoredSession(requestScope).catch((error) => {
+      void session.clear(true).catch((error) => {
         if (isCurrent()) Toast.warning(error instanceof Error ? error.message : '关闭会话保持失败');
       });
     }
   }
 
-  function buildSessionSnapshot(overrides: Partial<{
-    prompt: string;
-    result: AgentAskResponse | null;
-    matchConfirmed: boolean;
-    matchHidden: boolean;
-  }> = {}) {
+  type SessionUpdate = { outcome?: WebAgentRunOutcome; prompt?: string; result?: AgentAskResponse; confirmed?: boolean };
+
+  function buildSessionSnapshot(overrides: SessionUpdate) {
     return {
       prompt: overrides.prompt ?? prompt,
-      result: overrides.result === undefined ? result : overrides.result,
-      workflow: webAgentRuns.workflow ?? result?.workflow ?? null,
+      result: overrides.result ?? result,
+      workflow: overrides.outcome?.workflow ?? webAgentRuns.workflow ?? result?.workflow ?? null,
       selection: selectionDraft,
-      matchConfirmed: overrides.matchConfirmed ?? matchConfirmed,
-      matchHidden: overrides.matchHidden ?? matchHidden,
+      matchConfirmed: overrides.confirmed ?? matchConfirmed,
+      matchHidden: overrides.confirmed ?? matchHidden,
     };
   }
 
-  async function persistSessionState(options: {
-    forceKeep?: boolean;
-    runKey?: string;
-    workflowKey?: string;
-    snapshot?: ReturnType<typeof buildSessionSnapshot>;
-  } = {}) {
-    if (!requestScope || (!keepSession && !options.forceKeep)) return;
-    const saved = await saveWebAgentSession({
-      sessionKey: sessionKeyRef.current,
-      keep: true,
-      expectedVersion: sessionVersionRef.current || undefined,
-      workflowKey: options.workflowKey ?? webAgentRuns.workflow?.workflowKey ?? '',
-      currentRunKey: options.runKey ?? webAgentRuns.run?.runKey ?? '',
-      snapshot: options.snapshot ?? buildSessionSnapshot(),
-    }, { requestScope });
-    if (!saved) return;
-    sessionKeyRef.current = saved.sessionKey;
-    sessionVersionRef.current = saved.version;
+  async function persistSessionState(update: SessionUpdate = {}) {
+    if (!session.enabled) return;
+    const snapshot = buildSessionSnapshot(update);
+    try {
+      await session.save({
+        workflowKey: snapshot.workflow?.workflowKey ?? '',
+        currentRunKey: update.outcome?.run.runKey ?? webAgentRuns.run?.runKey ?? '',
+        snapshot,
+      });
+    } catch (error) {
+      if (isCurrent() && session.enabled) Toast.warning(`会话未保存。${error instanceof Error ? error.message : '请稍后重试'}`);
+    }
   }
 
   function adoptWebAgentOutcome(outcome: WebAgentRunOutcome, confirmed: boolean): AgentAskResponse | null {
-    sessionKeyRef.current = outcome.run.sessionKey;
+    session.adopt(outcome.run.sessionKey);
     webAgentRunKeyRef.current = outcome.run.runKey;
     const runResult = outcome.run.result.agentAsk ?? null;
     const nextResult = runResult && outcome.run.result.webAgentContextReceipt && !runResult.webAgentContextReceipt
@@ -296,12 +277,36 @@ export function AiAssistantPanel({
     return nextResult;
   }
 
+  async function restoreRun(activeRun: AgentRunRecord, active = isCurrent) {
+    const outcome = await webAgentRuns.restore(activeRun);
+    if (!active()) return;
+    if (requestScope && outcome.run.requestId) settleDurableWebAgentEventRequest(outcome.run.requestId, requestScope);
+    if (outcome.run.status !== 'succeeded') return;
+    adoptWebAgentOutcome(outcome, outcome.workflow?.stage !== 'awaiting_match_confirmation');
+    const { request } = outcome.run;
+    if (request.eventType === 'action-result') {
+      try {
+        setActionResult(getVerifiedAgentActionResult(outcome.run.result,
+          String(request.actionKey ?? ''), String((request.action as AgentCommandAction)?.kind ?? '')), String(request.actionKey ?? ''));
+      } catch {
+        // Unverified outcomes retain the existing failure view.
+      }
+    }
+  }
+
+  function reconnect() {
+    if (!webAgentRuns.run || !isCurrent()) return;
+    void restoreRun(webAgentRuns.run).catch((error) => {
+      if (isCurrent() && !isAbortError(error)) Toast.warning('暂时无法读取进度，请稍后再试');
+    });
+  }
+
   async function runAsk(options: {
     eventType?: 'start-request' | 'confirm-match';
     selection?: WebAgentSelection;
     prompt?: string;
   } = {}) {
-    if (!isCurrent()) return null;
+    if (!isCurrent() || busy) return null;
     const nextPrompt = (options.prompt ?? prompt).trim();
     if (!nextPrompt) {
       Toast.warning('请输入分析需求');
@@ -322,7 +327,7 @@ export function AiAssistantPanel({
       const outcome = await webAgentRuns.start({
         eventType,
         prompt: eventType === 'start-request' ? nextPrompt : undefined,
-        sessionKey: sessionKeyRef.current || webAgentRuns.run?.sessionKey,
+        sessionKey: session.key || webAgentRuns.run?.sessionKey,
         previousRunKey: eventType === 'confirm-match' ? webAgentRunKeyRef.current : undefined,
         requestId: createAgentRequestId(),
         selection: options.selection,
@@ -339,18 +344,7 @@ export function AiAssistantPanel({
       const nextResult = adoptWebAgentOutcome(outcome, confirmingMatch);
       if (!nextResult) throw new Error('AI 分析结果不完整');
       const nextConfirmed = confirmingMatch && outcome.workflow?.stage !== 'awaiting_match_confirmation';
-      if (keepSession) {
-        await persistSessionState({
-          runKey: outcome.run.runKey,
-          workflowKey: outcome.workflow?.workflowKey,
-          snapshot: buildSessionSnapshot({
-            prompt: nextPrompt,
-            result: nextResult,
-            matchConfirmed: nextConfirmed,
-            matchHidden: nextConfirmed,
-          }),
-        });
-      }
+      await persistSessionState({ outcome, result: nextResult, confirmed: nextConfirmed, prompt: nextPrompt });
       if (!isCurrent()) return null;
       if (confirmingMatch && nextConfirmed) {
         Toast.success('匹配已确认，分析计划已生成');
@@ -372,17 +366,17 @@ export function AiAssistantPanel({
 
   function cancelAsk() {
     if (!isCurrent()) return;
-    void webAgentRuns.cancel().then(() => {
-      if (!isCurrent()) return;
+    void webAgentRuns.cancel().then((pending) => {
+      if (!isCurrent() || !pending) return;
       setMatchConfirming(false);
       Toast.info('正在取消本次 AI 分析');
     }).catch((error) => { if (isCurrent()) Toast.error(error instanceof Error ? error.message : '取消 AI 分析失败'); });
   }
 
   function clearSession() {
-    if (!requestScope || !isCurrent()) return;
+    if (actionBusy || !requestScope || !isCurrent()) return;
     sessionRead.cancel();
-    if (busy) void webAgentRuns.cancel();
+    if (busy) void webAgentRuns.cancel().catch(() => undefined);
     webAgentRuns.reset();
     setMatchHidden(false);
     setMatchConfirming(false);
@@ -393,7 +387,8 @@ export function AiAssistantPanel({
     setPrompt('');
     setPromptExpanded(true);
     setExampleVersion((current) => current + 1);
-    void clearStoredSession(requestScope).then(() => {
+    webAgentRunKeyRef.current = '';
+    void session.clear().then(() => {
       if (isCurrent()) Toast.success('已清空 AI 会话');
     }).catch((error) => { if (isCurrent()) Toast.error(error instanceof Error ? error.message : '清空 AI 会话失败'); });
   }
@@ -409,7 +404,7 @@ export function AiAssistantPanel({
 
   function actionRunContext(command: AgentCommandCard, actionKey: string) {
     return {
-      sessionKey: sessionKeyRef.current || webAgentRuns.run?.sessionKey || '',
+      sessionKey: session.key || webAgentRuns.run?.sessionKey || '',
       workflowKey: webAgentRuns.workflow?.workflowKey || result?.workflow?.workflowKey || '',
       previousRunKey: webAgentRunKeyRef.current,
       action: command.action,
@@ -461,13 +456,7 @@ export function AiAssistantPanel({
     }
     const trustedActionResult = getVerifiedAgentActionResult(outcome.run.result, actionKey, actionKind);
     const nextResult = adoptWebAgentOutcome(outcome, true);
-    if (keepSession && nextResult) {
-      await persistSessionState({
-        runKey: outcome.run.runKey,
-        workflowKey: outcome.workflow?.workflowKey,
-        snapshot: buildSessionSnapshot({ result: nextResult, matchConfirmed: true, matchHidden: true }),
-      });
-    }
+    if (nextResult) await persistSessionState({ outcome, result: nextResult, confirmed: true });
     return trustedActionResult;
   }
 
@@ -590,24 +579,9 @@ export function AiAssistantPanel({
     ? 'muted'
     : leftMatchTone === 'warning' || rightMatchTone === 'warning' ? 'warning' : 'success';
   const hasConfirmableMatch = Boolean(hasCompositeRelationshipMatch || selectedBusinessScope || selectedFieldCandidate || selectedTableCandidate || selectedDashboardCandidate || isNewDashboardSelection || leftHasMatch || rightHasMatch);
-  const awaitingMatchConfirmation = Boolean(result && !matchConfirmed && hasConfirmableMatch && !matchConfirming);
-  const showConfirmedAiAssistantPlan = Boolean(result && !busy && (!hasConfirmableMatch || matchConfirmed));
-  const agentPhase = matchConfirming
-    ? 'confirming'
-    : busy ? 'analyzing'
-      : awaitingMatchConfirmation ? 'awaiting-match'
-        : actionResult ? 'completed'
-          : result ? 'ready' : 'idle';
-  const duplicateWidgetAction = (result?.recommendedCommands ?? [])
-    .map((command) => command.action)
-    .find((action) => action?.kind === 'open-dashboard' && Number(action.duplicateCount ?? 0) > 0);
-  const heroSummary = agentPhase === 'confirming'
-    ? '正在按确认的对象生成分析计划'
-    : awaitingMatchConfirmation
-      ? '已识别分析意图，请先确认匹配对象'
-      : duplicateWidgetAction
-        ? `看板中已有 ${Number(duplicateWidgetAction.duplicateCount)} 个相同口径组件，本次不重复创建`
-        : plan.summary || '已生成分析建议';
+  const { agentPhase, awaitingMatchConfirmation, showConfirmedAiAssistantPlan, heroSummary } = describeAssistantPlan(
+    result, { busy, matchConfirmed, matchConfirming, hasConfirmableMatch, actionResult },
+  );
   const selectedDashboardLabel = isNewDashboardSelection
     ? '+ 新建仪表盘'
     : dashboardNeedsConfirmation
@@ -669,7 +643,7 @@ export function AiAssistantPanel({
       setMatchConfirming(true);
       const outcome = await webAgentRuns.start({
         eventType: 'update-selection',
-        sessionKey: sessionKeyRef.current || webAgentRuns.run?.sessionKey,
+        sessionKey: session.key || webAgentRuns.run?.sessionKey,
         previousRunKey: webAgentRunKeyRef.current,
         requestId: createAgentRequestId(),
         selection: nextSelection,
@@ -775,15 +749,16 @@ export function AiAssistantPanel({
         busy={busy}
         matchConfirming={matchConfirming}
         actionLogCount={actionLog.length}
-        onPromptChange={setPrompt}
+        onPromptChange={editPrompt}
         onExpandedChange={setPromptExpanded}
         onKeepSessionChange={setSessionPersistence}
         onOpenHistory={() => setHistoryOpen(true)}
-        onClear={clearSession}
+        onClear={actionBusy ? undefined : clearSession}
         onSubmit={() => void runAsk()}
       />
       <AiAssistantAnalysisStatus
-        result={result}
+        result={hidePlan ? null : result}
+        progressHint={webAgentRuns.progressHint}
         busy={busy}
         matchConfirming={matchConfirming}
         matchConfirmed={matchConfirmed}
@@ -796,7 +771,8 @@ export function AiAssistantPanel({
         webAgentWorkflow={webAgentRuns.workflow}
         webAgentEvents={webAgentRuns.events}
         onCurrentStepNode={(node) => { currentStepRef.current = node; }}
-        onCancel={cancelAsk}
+        onCancel={webAgentRuns.canCancel ? cancelAsk : undefined}
+        onReconnect={webAgentRuns.phase === 'interrupted' ? reconnect : undefined}
         onModifyMatch={() => {
           setMatchConfirmed(false);
           setMatchHidden(false);
@@ -805,7 +781,7 @@ export function AiAssistantPanel({
         onDismissResult={() => setActionResult(null)}
         onRetry={() => void runAsk()}
       />
-      {result ? (
+      {result && !hidePlan ? (
         <>
           <AiAssistantMatchSection
             visible={!matchHidden}
@@ -855,31 +831,28 @@ export function AiAssistantPanel({
             onDashboardChange={selectDashboard}
             onConfirm={confirmSelection}
           />
-          <AiAssistantPlanSections
-            visible={showConfirmedAiAssistantPlan}
-            compositeRelationship={hasCompositeRelationshipMatch}
-            profileMatches={profileMatches}
-            semanticPlan={semanticQueryPlan}
-            analysisSteps={analysisSteps}
-            suggestedCharts={suggestedCharts}
-            risks={risks}
-            notes={notes}
-            llmError={llmPlan?.error}
-            commands={commandCards}
-            actionStates={actionStates}
-            getLockReason={commandLockReason}
-            onRun={(command) => void runCommandAction(command)}
-            onRunAlternate={(command, alternateAction) => void runCommandAction({
-              ...command,
-              action: alternateAction,
-              risk: 'normal',
-              title: `${command.title}（显式重复创建）`,
-            }, getAgentCommandActionKey(command))}
-            onOpenResult={(nextResult) => void openActionResult(nextResult)}
-            onCopy={(command) => void copyCommand(command)}
-          />
+          {showConfirmedAiAssistantPlan && (
+            <Suspense fallback={<div role="status">正在加载分析计划</div>}>
+              <AiAssistantPlanSections
+                compositeRelationship={hasCompositeRelationshipMatch}
+                profileMatches={profileMatches}
+                semanticPlan={semanticQueryPlan}
+                analysisSteps={analysisSteps}
+                suggestedCharts={suggestedCharts}
+                risks={risks}
+                notes={notes}
+                llmError={llmPlan?.error}
+                commands={commandCards}
+                actionStates={actionStates}
+                getLockReason={commandLockReason}
+                onRun={(command, key) => void runCommandAction(command, key)}
+                onOpenResult={(nextResult) => void openActionResult(nextResult)}
+                onCopy={(command) => void copyCommand(command)}
+              />
+            </Suspense>
+          )}
         </>
-      ) : !busy ? (
+      ) : !busy && !hidePlan ? (
         <Empty title="还没有分析计划" description="输入问题后生成，系统会先匹配数据口径。" />
       ) : null}
     </div>

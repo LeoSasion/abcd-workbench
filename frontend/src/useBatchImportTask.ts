@@ -56,6 +56,9 @@ function terminalJobError(envelope: ImportJobEnvelope, fallback: string): Error 
 
 export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, groupLocked = false) {
   const [state, setState] = useState(INITIAL_BATCH);
+  const patch = useCallback((update: Partial<BatchImportState>) => {
+    setState(current => ({ ...current, ...update }));
+  }, []);
   const displayedScopeRef = useRef(displayedScope);
   displayedScopeRef.current = displayedScope;
   const controllerRef = useRef<AbortController | null>(null);
@@ -98,11 +101,11 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
   }
 
   const run = useCallback(async () => {
-    if (!selection || controllerRef.current || !['ready', 'outcome-unknown'].includes(state.phase)) return null;
+    if (!selection || batchRef.current !== selection || controllerRef.current || !['ready', 'outcome-unknown'].includes(state.phase)) return null;
     const { batchKey, requestScope, folderOptions } = selection;
     if (state.items.length < (folderOptions ? 1 : 2)) return null;
     if (!requestScope || (!state.startedAt && !canPublish())) {
-      setState((current) => ({ ...current, error: '工作区已切换，请重新选择文件' }));
+      patch({ error: '工作区已切换，请重新选择文件' });
       return null;
     }
     const controller = new AbortController();
@@ -115,9 +118,9 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
     const retainedGroups = state.groups.map((group) => ({ ...group, fileIds: [...group.fileIds] }));
     let workingItems = state.items;
     let transferring = false;
-    const patchItem = (index: number, patch: Partial<BatchImportFileItem>) => {
-      workingItems = workingItems.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item);
-      setState((current) => ({ ...current, items: workingItems }));
+    const patchItem = (index: number, update: Partial<BatchImportFileItem>) => {
+      workingItems = workingItems.map((item, itemIndex) => itemIndex === index ? { ...item, ...update } : item);
+      patch({ items: workingItems });
     };
     const settle = async (initial: ImportJobEnvelope, index: number, status: BatchImportFileStatus) => {
       currentJobKeyRef.current = initial.job.jobKey;
@@ -130,72 +133,65 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
     };
     let folderCopyApi: typeof import('./importFolderApi') | null = null;
     let folderCopy: BatchImportState['folderCopy'] = folderOptions?.copyToProject ? state.folderCopy : null;
-    const cleanupPendingPreviews = async () => {
-      for (let index = 0; index < workingItems.length; index += 1) {
-        const item = workingItems[index];
-        if (!item.previewJobKey || item.status === 'succeeded') continue;
-        try {
-          const cleanupKey = requestKey(batchKey, 'cleanup', index);
-          await cancelImportJob(item.previewJobKey, { operationKey: cleanupKey, requestScope });
-        } catch {
-          // 取消失败的预览由到期清理回收。
-        }
+    const cleanupPreview = async (key: string, index: number) => {
+      try {
+        await cancelImportJob(key, { operationKey: requestKey(batchKey, 'cleanup', index), requestScope });
+      } catch {
+        // 取消失败的预览由到期清理回收。
       }
     };
-    setState((current) => ({
-      ...current,
+    patch({
       phase: 'running',
       items: workingItems,
       groups: retainedGroups,
       error: '',
-      folderCopy: folderOptions?.copyToProject ? state.folderCopy : null,
+      folderCopy,
       folderCopyMessage: folderOptions?.copyToProject ? '正在准备项目内文件夹副本' : '',
       startedAt: Date.now(),
       elapsedMs: 0,
-    }));
+    });
     const finishBatch = async () => {
       completingRef.current = true;
       businessMutationInFlightRef.current = true;
       const { batch } = await completeFirstImportBatch(batchKey, options('complete', 0));
-      if (batch.status !== 'completed' || batch.batchKey !== batchKey) throw new Error('未收到本批次完成回执');
+      if (batch.status !== 'completed' || batch.batchKey !== batchKey || !hasSameScope(batch, requestScope)) throw new Error('未收到本批次完成回执');
       completingRef.current = false;
       businessMutationInFlightRef.current = false;
       selection.reserved = false;
       controllerRef.current = null;
-      setState((current) => ({ ...current, phase: 'succeeded', groups: retainedGroups, folderCopy, error: '' }));
+      patch({ phase: 'succeeded', groups: retainedGroups, folderCopy, error: '' });
       return { groups: retainedGroups, requestScope, canPublish };
     };
     try {
       // 完成回执丢失时仅重放完成请求。
       if (completingRef.current) return await finishBatch();
       if (!selection.reserved) {
-        const reserveKey = requestKey(batchKey, 'reserve', 0);
+        const reserve = options('reserve', 0);
         businessMutationInFlightRef.current = true;
         const { batch } = await reserveFirstImportBatch(
-          { batchKey, requestKey: reserveKey },
-          { signal, operationKey: reserveKey, requestScope },
+          { batchKey, requestKey: reserve.operationKey },
+          reserve,
         );
         businessMutationInFlightRef.current = false;
-        if (batch.batchKey !== batchKey || !['reserved', 'active'].includes(batch.status)) throw new Error('批次预留未确认');
+        if (!hasSameScope(batch, requestScope) || batch.batchKey !== batchKey || !['reserved', 'active'].includes(batch.status)) throw new Error('批次预留未确认');
         selection.reserved = true;
       }
       if (folderOptions?.copyToProject) folderCopyApi = await import('./importFolderApi');
       if (folderCopyApi && folderOptions && !folderCopy) {
         transferring = true;
-        const createCopyKey = requestKey(batchKey, 'folder-copy', 0);
+        const createCopy = options('folder-copy', 0);
         const createdCopy = await folderCopyApi.createImportFolderCopy({
           rootName: folderOptions.rootName,
           expectedFiles: folderOptions.allFiles.length,
           expectedBytes: folderOptions.allFiles.reduce((total, file) => total + file.size, 0),
-          requestKey: createCopyKey,
-        }, { signal, operationKey: createCopyKey, requestScope });
+          requestKey: createCopy.operationKey,
+        }, createCopy);
         folderCopy = createdCopy.folderCopy;
         transferring = false;
-        setState((current) => ({
-          ...current,
+        patch({
           folderCopy,
           folderCopyMessage: `正在复制“${folderOptions.rootName}”的完整文件结构`,
-        }));
+        });
       }
       const groupReceipts: BatchImportGroup[] = retainedGroups;
       const groupsBySignature = new Map(
@@ -203,7 +199,7 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
       );
       let nextGroupIndex = groupReceipts.reduce((maximum, group) => Math.max(maximum, group.groupIndex), 0) + 1;
       const publishGroups = () => {
-        setState((current) => ({ ...current, groups: groupReceipts.map((group) => ({ ...group })) }));
+        patch({ groups: groupReceipts.map((group) => ({ ...group })) });
       };
       for (let index = 0; index < workingItems.length; index += 1) {
         if (cancelRequestedRef.current) throw new DOMException('批量导入已取消', 'AbortError');
@@ -213,17 +209,16 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
         transferring = true;
         const uploadResponse = item.upload ? { upload: item.upload } : await uploadImportFile(item.file, options('upload', index));
         if (!item.upload && folderCopy && folderOptions && folderCopyApi) {
-          const copyKey = requestKey(batchKey, 'folder-copy-data', index);
           const copied = await folderCopyApi.copyImportUploadToFolder(folderCopy.copyKey, {
             uploadToken: uploadResponse.upload.uploadToken,
             relativePath: batchFileRelativePath(item.file),
-          }, { signal, operationKey: copyKey, requestScope });
+          }, options('folder-copy-data', index));
           folderCopy = copied.folderCopy;
-          setState((current) => ({ ...current, folderCopy }));
+          patch({ folderCopy });
         }
         transferring = false;
         patchItem(index, { upload: uploadResponse.upload, status: 'analyzing', message: '正在封存文件并识别表头' });
-        const previewKey = requestKey(batchKey, 'inspect', index);
+        const inspect = options('inspect', index);
         const created = item.previewJobKey
           ? await fetchImportJob(item.previewJobKey, { signal, requestScope })
           : await createImportJob({
@@ -231,8 +226,8 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
             execution: 'preview',
             action: 'create',
             batchKey,
-            requestKey: previewKey,
-          }, { signal, operationKey: previewKey, requestScope });
+            requestKey: inspect.operationKey,
+          }, inspect);
         patchItem(index, { previewJobKey: created.job.jobKey });
         const analyzed = await settle(created, index, 'analyzing');
         if (!item.appendJobKey && !['preview-ready', 'succeeded'].includes(analyzed.job.status)) {
@@ -261,13 +256,13 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
           let createdEnvelope = analyzed;
           if (!(analyzed.job.status === 'succeeded' && analyzed.importResult)) {
             if (!analyzed.job.planDigest) throw new Error(`${item.file.name} 缺少封存计划摘要`);
-            const createKey = requestKey(batchKey, 'create', groupIndex);
+            const create = options('create', groupIndex);
             currentJobKeyRef.current = analyzed.job.jobKey;
             businessMutationInFlightRef.current = true;
             const committed = await commitImportJob(analyzed.job.jobKey, {
               planDigest: analyzed.job.planDigest,
-              requestKey: createKey,
-            }, { signal, operationKey: createKey, requestScope });
+              requestKey: create.operationKey,
+            }, create);
             businessMutationInFlightRef.current = false;
             createdEnvelope = await settle(committed, index, 'creating');
           }
@@ -298,7 +293,7 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
           status: 'appending',
           message: `正在追加到“${group.tableName}”；不做去重`,
         });
-        const appendKey = requestKey(batchKey, 'append', index);
+        const append = options('append', index);
         businessMutationInFlightRef.current = true;
         const appendCreated = item.appendJobKey
           ? await fetchImportJob(item.appendJobKey, { signal, requestScope })
@@ -308,8 +303,8 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
             action: 'append',
             tableKey: group.tableKey,
             batchKey,
-            requestKey: appendKey,
-          }, { signal, operationKey: appendKey, requestScope });
+            requestKey: append.operationKey,
+          }, append);
         businessMutationInFlightRef.current = false;
         patchItem(index, { appendJobKey: appendCreated.job.jobKey });
         const appended = await settle(appendCreated, index, 'appending');
@@ -333,12 +328,7 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
         });
 
         // 追加后尽早释放与预览共享的暂存表。
-        try {
-          const cleanupKey = requestKey(batchKey, 'cleanup', index);
-          await cancelImportJob(analyzed.job.jobKey, { operationKey: cleanupKey, requestScope });
-        } catch {
-          // 追加已落库，预览可到期清理。
-        }
+        await cleanupPreview(analyzed.job.jobKey, index);
       }
 
       if (folderCopy && folderCopy.status !== 'ready' && folderOptions && folderCopyApi) {
@@ -347,27 +337,24 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
         const copyOnlyFiles = folderOptions.allFiles.filter((file) => !importFiles.has(file));
         for (let index = 0; index < copyOnlyFiles.length; index += 1) {
           const file = copyOnlyFiles[index];
-          const copyKey = requestKey(batchKey, 'folder-copy-only', index);
-          setState((current) => ({
-            ...current,
+          patch({
             folderCopyMessage: `正在复制附带文件 ${index + 1} / ${copyOnlyFiles.length}`,
-          }));
+          });
           const copied = await folderCopyApi.uploadImportFolderCopyFile(
             folderCopy.copyKey,
             file,
             batchFileRelativePath(file),
-            { signal, operationKey: copyKey, requestScope },
+            options('folder-copy-only', index),
           );
           folderCopy = copied.folderCopy;
         }
         const completed = await folderCopyApi.completeImportFolderCopy(folderCopy.copyKey, options('folder-copy-complete', 0));
         folderCopy = completed.folderCopy;
         transferring = false;
-        setState((current) => ({
-          ...current,
+        patch({
           folderCopy,
           folderCopyMessage: `文件夹副本已保存至 ${folderCopy?.projectPath || ''}`,
-        }));
+        });
       }
 
       const grouped = groupBatchImportItems(workingItems);
@@ -394,12 +381,11 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
           .map((itemIndex) => workingItems[itemIndex].result)
           .find((result) => result?.tableKey === receipt.tableKey);
         if (group.desiredName && group.desiredName !== receipt.tableName && firstResult?.moduleKey) {
-          const renameKey = requestKey(batchKey, 'rename', group.groupIndex);
           businessMutationInFlightRef.current = true;
           await updateNavigationModule(firstResult.moduleKey, {
             action: 'update',
             name: group.desiredName,
-          }, { signal, operationKey: renameKey, requestScope });
+          }, options('rename', group.groupIndex));
           businessMutationInFlightRef.current = false;
           const renamedReceipt = { ...receipt, tableName: group.desiredName };
           groupReceipts[receiptIndex] = renamedReceipt;
@@ -423,7 +409,11 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
       const refused = transferring && error instanceof ApiResponseError && error.status >= 400 && error.status < 500;
       const unknown = !stopped && !refused && !(error instanceof FailedImportJob)
         && stableMutationFailureOutcome(error) === 'unknown';
-      if (!unknown) await cleanupPendingPreviews();
+      if (!unknown) {
+        for (const [index, item] of workingItems.entries()) {
+          if (item.previewJobKey && item.status !== 'succeeded') await cleanupPreview(item.previewJobKey, index);
+        }
+      }
       const message = canceled && !unknown ? '已停止批量导入' : error instanceof Error ? error.message : '批量导入未完成';
       setState((current) => ({
         ...current,
@@ -441,11 +431,12 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
       }));
       return null;
     }
-  }, [canPublish, selection, state.folderCopy, state.groups, state.items, state.phase, state.startedAt]);
+  }, [canPublish, patch, selection, state.folderCopy, state.groups, state.items, state.phase, state.startedAt]);
 
   const cancel = useCallback(async () => {
     const batch = batchRef.current;
-    if (!batch || state.phase !== 'running') return;
+    const controller = controllerRef.current;
+    if (!controller || !batch || batch !== selection || state.phase !== 'running' || cancelRequestedRef.current) return;
     cancelRequestedRef.current = true;
     const jobKey = currentJobKeyRef.current;
     if (jobKey) {
@@ -454,26 +445,26 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
         const cancelKey = requestKey(batchKey, 'cancel', 0);
         await cancelImportJob(jobKey, { operationKey: cancelKey, requestScope });
       } catch {
+        if (controllerRef.current !== controller || currentJobKeyRef.current !== jobKey) return;
         cancelOutcomeUnknownRef.current = true;
-        controllerRef.current?.abort();
+        controller.abort();
       }
       return;
     }
     if (businessMutationInFlightRef.current) cancelOutcomeUnknownRef.current = true;
-    controllerRef.current?.abort();
-  }, [state.phase]);
+    controller.abort();
+  }, [selection, state.phase]);
 
   const release = useCallback(async (): Promise<boolean> => {
-    if (groupLocked || state.phase === 'running' || state.phase === 'outcome-unknown') return false;
-    controllerRef.current?.abort();
-    const selection = batchRef.current;
+    if (groupLocked || controllerRef.current || selection !== batchRef.current
+      || state.phase === 'running' || state.phase === 'outcome-unknown') return false;
     if (!selection) return true;
     const { batchKey, requestScope } = selection;
     if (selection.reserved) {
       try {
         const releaseKey = requestKey(batchKey, 'release', 0);
         const released = await cancelFirstImportBatch(batchKey, { operationKey: releaseKey, requestScope });
-        if (released.batch.batchKey !== batchKey || !['canceled', 'completed'].includes(released.batch.status)) return false;
+        if (!hasSameScope(released.batch, requestScope) || released.batch.batchKey !== batchKey || !['canceled', 'completed'].includes(released.batch.status)) return false;
       } catch (e) {
         if (!(e instanceof ApiResponseError && e.status === 404 && e.code === 'IMPORT_RUNTIME_NOT_FOUND'
           && e.committed === false)) return false;
@@ -493,7 +484,7 @@ export function useBatchImportTask(displayedScope?: WorkspaceRequestScope, group
       }
     }
     return true;
-  }, [groupLocked, state.folderCopy, state.phase]);
+  }, [groupLocked, selection, state.folderCopy, state.phase]);
 
   useEffect(() => {
     if (!state.startedAt || state.phase !== 'running') return undefined;

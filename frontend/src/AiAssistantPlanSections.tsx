@@ -1,11 +1,10 @@
 import type { AgentSemanticQueryPlan } from './types';
-import type { AgentActionExecutionResult, AgentCommandAction, AgentCommandCard } from './agentActionModel';
-import { getAgentCommandActionKey } from './agentActionModel';
+import type { AgentActionExecutionResult, AgentCommandCard } from './agentActionModel';
+import { actionConfirmationSignature, duplicateCommandFor, getAgentCommandActionKey } from './agentActionModel';
 import { AiAssistantOperationDraftCard } from './AiAssistantOperationDraftCard';
 import type { AgentActionState } from './useAgentActionController';
 
 export function AiAssistantPlanSections({
-  visible,
   compositeRelationship,
   profileMatches,
   semanticPlan,
@@ -18,11 +17,9 @@ export function AiAssistantPlanSections({
   actionStates,
   getLockReason,
   onRun,
-  onRunAlternate,
   onOpenResult,
   onCopy,
 }: {
-  visible: boolean;
   compositeRelationship: boolean;
   profileMatches: Array<Record<string, unknown>>;
   semanticPlan?: AgentSemanticQueryPlan;
@@ -34,12 +31,10 @@ export function AiAssistantPlanSections({
   commands: AgentCommandCard[];
   actionStates: Record<string, AgentActionState>;
   getLockReason: (command: AgentCommandCard) => string;
-  onRun: (command: AgentCommandCard) => void;
-  onRunAlternate: (command: AgentCommandCard, action: AgentCommandAction) => void;
+  onRun: (command: AgentCommandCard, key: string) => void;
   onOpenResult: (result: AgentActionExecutionResult) => void;
   onCopy: (command: string) => void;
 }) {
-  if (!visible) return null;
   const semanticStatus = ({
     ready: ['语义与关系已校验', '可进入受控执行'],
     'needs-clarification': ['字段仍有歧义', '需要选择字段'],
@@ -116,16 +111,20 @@ export function AiAssistantPlanSections({
             {commands.map((command, index) => {
               const actionKey = getAgentCommandActionKey(command);
               const actionState = actionStates[actionKey];
+              const alternate = duplicateCommandFor(command);
+              const review = actionState?.phase === 'review' ? '执行结果待核对，请先检查目标和操作记录，避免重复写入。' : '';
               return (
                 <AiAssistantOperationDraftCard
                   key={`${command.command}-${index}`}
                   command={command}
-                  lockReason={getLockReason(command)}
-                  busy={actionState?.busy === true}
-                  confirming={actionState?.confirming === true}
+                  lockReason={review || getLockReason(command)}
+                  busy={actionState?.phase === 'working'}
+                  confirming={actionState?.signature === actionConfirmationSignature(command)}
                   completedResult={actionState?.result}
-                  onRun={() => onRun(command)}
-                  onRunAlternate={(action) => onRunAlternate(command, action)}
+                  onRun={() => onRun(command, actionKey)}
+                  alternateConfirming={Boolean(alternate && actionState?.signature === actionConfirmationSignature(alternate))}
+                  alternateLockReason={alternate ? review || getLockReason(alternate) : ''}
+                  onRunAlternate={alternate ? () => onRun(alternate, actionKey) : undefined}
                   onOpenResult={onOpenResult}
                   onCopy={() => onCopy(command.command)}
                 />

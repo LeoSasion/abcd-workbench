@@ -9,7 +9,7 @@ import shutil
 import sqlite3
 import stat
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -20,6 +20,7 @@ from deterministic_json import compact_sorted_json, sha256_compact_sorted_json
 from import_job_schema import (
     IMPORT_ACTIVE_STATUSES,
     IMPORT_EXECUTION_JOB_TABLE,
+    IMPORT_JOB_ALLOWED_FROM,
     IMPORT_JOB_STATUSES,
     IMPORT_PREVIEW_CLEANUP_PENDING_COLUMN,
     IMPORT_REUSABLE_UPLOAD_STATUSES,
@@ -2744,6 +2745,54 @@ def find_import_job_for_request(
     )
 
 
+def read_cli_import_progress(
+    connection: WorkspaceDatabaseConnection,
+    user_workspace_key: str,
+    workspace_key: str,
+    *,
+    job_key: str | None = None,
+    request_key: str | None = None,
+) -> dict[str, Any]:
+    """Read an existing CLI job without creating tables, waking a worker or exposing the plan."""
+    if (job_key is None) == (request_key is None) or not str(job_key or request_key or "").strip():
+        raise ImportRuntimeError("请指定一个非空的持久任务键或原始导入请求键")
+    if not table_exists(connection, IMPORT_EXECUTION_JOB_TABLE):
+        raise ImportRuntimeNotFound("未找到导入任务")
+    if job_key is not None:
+        job = get_import_job(connection, job_key.strip(), user_workspace_key, workspace_key, ensure_tables=False)
+    else:
+        job = find_import_job_for_request(connection, str(request_key).strip(), user_workspace_key, workspace_key)
+    if (
+        not job or not _same_import_subject(job, "local-owner", "owner", "cli")
+        or (request_key is not None and job["requestKey"] != request_key.strip())
+        or (job_key is not None and job["jobKey"] != job_key.strip())
+    ):
+        raise ImportRuntimeNotFound("未找到导入任务")
+    status = job["status"]
+    result = job["result"]
+    if status in IMPORT_ACTIVE_STATUSES:
+        next_step = "wait"
+    elif status == "preview-ready":
+        next_step = "preview-again" if import_job_preview_is_expired(job) else "review-preview"
+    elif status == "succeeded" and result.get("committed") is True:
+        next_step = "inspect-result"
+    else:
+        next_step = {"failed": "inspect-error", "preview-stale": "preview-again", "canceled": "stop"}.get(
+            status, "reconcile",
+        )
+    return {
+        "jobKey": job["jobKey"],
+        "requestScope": {"userWorkspaceKey": user_workspace_key, "workspaceKey": workspace_key},
+        "status": status,
+        "terminal": status in IMPORT_TERMINAL_STATUSES,
+        "cancelRequested": job["cancelRequested"],
+        "progress": job["progress"],
+        "nextStep": next_step,
+        "postprocessPending": import_result_has_pending_postprocess(result),
+        "updatedAt": job["updatedAt"],
+    }
+
+
 def update_import_job(
     connection: sqlite3.Connection,
     job_key: str,
@@ -2790,13 +2839,43 @@ def update_import_job(
         if value is not None:
             assignments.append(f'{quote_identifier(column)} = ?')
             values.append(compact_sorted_json(dict(value)))
-    values.extend((safe_token(job_key, "导入任务键"), user_workspace_key, workspace_key))
+    identity = (safe_token(job_key, "导入任务键"), user_workspace_key, workspace_key)
+    values.extend(identity)
+    guard = ""
+    allowed: tuple[str, ...] = ()
+    if status is not None:
+        allowed = IMPORT_JOB_ALLOWED_FROM[status]
+    elif any(value is not None for value in (
+        stage, progress, preview, error, plan_digest, target_revision, cancel_requested,
+    )):
+        # Do not let late progress or cancellation overwrite a settled receipt.
+        allowed = tuple(sorted(IMPORT_ACTIVE_STATUSES))
+    elif operation_key is not None or worker_instance is not None:
+        # The HTTP commit first assigns a worker to the sealed preview.
+        allowed = tuple(sorted(IMPORT_JOB_STATUSES - IMPORT_TERMINAL_STATUSES))
+    # A message or result alone may add details without changing the lifecycle.
+    if allowed:
+        guard = f' AND {_IMPORT_STATUS_SQL} IN ({", ".join("?" for _ in allowed)})'
+        values.extend(allowed)
+    scoped_key = _unique_scoped_runtime_key_sql(IMPORT_EXECUTION_JOB_TABLE, "任务键")
     updated = connection.execute(
         f'UPDATE {quote_identifier(IMPORT_EXECUTION_JOB_TABLE)} SET {", ".join(assignments)} '
-        f'WHERE "任务键" = ({_unique_scoped_runtime_key_sql(IMPORT_EXECUTION_JOB_TABLE, "任务键")})',
+        f'WHERE "任务键" = ({scoped_key}){guard}',
         values,
     )
     if updated.rowcount == 0:
+        # Repeat the same uniqueness and scope check on the exceptional path
+        # only. Never disclose a foreign or ambiguous job's state.
+        if guard:
+            row = connection.execute(
+                f'SELECT "状态" FROM {quote_identifier(IMPORT_EXECUTION_JOB_TABLE)} WHERE "任务键" = ({scoped_key})',
+                identity,
+            ).fetchone()
+            if row is not None:
+                raise ImportRuntimeConflict(
+                    "导入任务状态已变化，请核对原任务回执",
+                    {"code": "IMPORT_JOB_STATE_CONFLICT", "jobKey": job_key, "status": str(row[0])},
+                )
         raise ImportRuntimeNotFound("未找到导入任务")
 
 
@@ -3545,6 +3624,140 @@ def cleanup_expired_import_runtime(
         directory.close()
 
 
+def stage_import_job_upload(
+    connection: Any,
+    job: Mapping[str, Any],
+    upload: Mapping[str, Any],
+    *,
+    project_root: Path,
+    import_engine: Any,
+    operation: Any = None,
+) -> tuple[dict[str, Any], str]:
+    """Parse a verified copy. The caller owns failure reporting and sealing."""
+    from import_dashboard_data import stage_uploaded_table
+
+    with verified_upload_staging_source(upload, project_root=project_root) as (source, digest):
+        with operation.database_connection(connection) if operation is not None else nullcontext():
+            staged = stage_uploaded_table(
+                connection, str(job["stagingTable"]), str(upload["filename"]), source, operation,
+                import_engine=import_engine, allowed_root=source.parent,
+            )
+    return staged, digest
+
+
+def build_import_job_preview(
+    connection: Any, job: Mapping[str, Any], upload: Mapping[str, Any], *, compute_target_revision: bool,
+) -> tuple[dict[str, Any], str]:
+    from import_dashboard_data import build_staged_import_preview
+
+    return build_staged_import_preview(
+        connection,
+        str(job["stagingTable"]),
+        str(upload["filename"]),
+        action=str(job["action"]),
+        target_table_key=str(job["tableKey"]),
+        unique_fields=list(job["uniqueFields"]),
+        conflict_rule=str(job["conflictRule"]),
+        compute_target_revision=compute_target_revision,
+    )
+
+
+def seal_import_job_plan(
+    connection: Any,
+    job: Mapping[str, Any],
+    staging: Mapping[str, Any],
+    preview: Mapping[str, Any],
+    target_revision: str,
+    *,
+    committing_message: str,
+) -> tuple[str, bool]:
+    """Persist one plan. Even a direct replace must pause if the schema changed."""
+    plan_digest = calculate_plan_digest(job, preview, target_revision, str(staging.get("stagingDigest") or ""))
+    schema_change = preview.get("schemaChange")
+    requires_confirmation = bool(
+        isinstance(schema_change, dict)
+        and schema_change.get("kind") == "replace-schema"
+        and schema_change.get("confirmationRequired") is True
+    )
+    wait_for_approval = job["execution"] == "preview" or requires_confirmation
+    status = "preview-ready" if wait_for_approval else "committing"
+    update_import_job(
+        connection,
+        str(job["jobKey"]),
+        str(job["userWorkspaceKey"]),
+        str(job["workspaceKey"]),
+        status=status,
+        stage=status,
+        progress=100 if wait_for_approval else 55,
+        message=(
+            "替换整表字段发生变化，等待显式确认" if requires_confirmation
+            else "预演完成，等待确认" if wait_for_approval
+            else committing_message
+        ),
+        preview=preview,
+        plan_digest=plan_digest,
+        target_revision=target_revision,
+        error={},
+        worker_instance=PROCESS_INSTANCE_KEY,
+    )
+    return plan_digest, wait_for_approval
+
+
+def import_job_target_revision(connection: Any, job: Mapping[str, Any]) -> str:
+    from import_dashboard_data import replace_schema_plan_revision, table_import_revision
+
+    schema_change = import_job_replace_schema_change(job)
+    if schema_change:
+        return replace_schema_plan_revision(connection, str(job["tableKey"]), schema_change)
+    if job["action"] == "create":
+        return "new-table"
+    return table_import_revision(connection, str(job["tableKey"]))
+
+
+def import_job_plan_is_current(
+    connection: Any,
+    job: Mapping[str, Any],
+    upload: Mapping[str, Any],
+    *,
+    validate_target_revision: bool,
+    staging_error: ImportRuntimeConflict,
+) -> bool:
+    """Check the sealed upload and stage on every commit, even under a continuous target lock."""
+    staging = upload.get("staging") if isinstance(upload.get("staging"), dict) else {}
+    upload_digest = str(upload.get("sha256") or "")
+    stored_digest = str(staging.get("stagingDigest") or "")
+    try:
+        actual_digest = calculate_staging_table_digest(connection, str(job["stagingTable"]))
+    except Exception as error:
+        raise staging_error from error
+    if not (
+        staging.get("status") == "ready"
+        and upload_digest
+        and stored_digest
+        and staging_receipt_digest_matches(upload_digest, str(staging.get("uploadDigest") or ""))
+        and staging_receipt_digest_matches(stored_digest, actual_digest)
+    ):
+        raise staging_error
+    revision = import_job_target_revision(connection, job) if validate_target_revision else str(job["targetRevision"])
+    digest = calculate_plan_digest(job, dict(job.get("preview") or {}), revision, actual_digest)
+    return revision == str(job["targetRevision"]) and digest == str(job["planDigest"])
+
+
+def _record_import_preparation_failure(
+    connection: Any, job: Mapping[str, Any], error: BaseException,
+) -> None:
+    job_key = str(job["jobKey"])
+    details = getattr(error, "details", {})
+    fail_synchronous_import_job(
+        connection, job_key, error,
+        user_workspace_key=str(job["userWorkspaceKey"]),
+        workspace_key=str(job["workspaceKey"]),
+        details=details,
+    )
+    if isinstance(details, dict):
+        details.setdefault("persistentJobKey", job_key)
+
+
 def prepare_synchronous_import_job(
     connection: Any,
     *,
@@ -3572,8 +3785,6 @@ def prepare_synchronous_import_job(
     The helper stops at ``committing`` so the caller can keep its own recovery
     point and audit mutation around the final business transaction.
     """
-
-    from import_dashboard_data import build_staged_import_preview, stage_uploaded_table
 
     path = Path(os.path.abspath(Path(source_path).expanduser()))
     stable_request_key = str(request_key or "").strip()
@@ -3666,8 +3877,8 @@ def prepare_synchronous_import_job(
     )
     if job["status"] == "succeeded":
         return job, upload, {}, created
-    reusable_terminal = "preview-ready" if execution == "preview" else "succeeded"
-    if job["status"] == reusable_terminal:
+    preview_only = job["execution"] == "preview"
+    if preview_only and job["status"] == "preview-ready":
         return job, upload, upload.get("staging") or {}, created
     if job["status"] in {"failed", "canceled", "preview-stale", "preview-ready"}:
         raise ImportRuntimeConflict(
@@ -3679,29 +3890,11 @@ def prepare_synchronous_import_job(
     )
     if staging is None:
         try:
-            with verified_upload_staging_source(upload, project_root=project_root) as (
-                staging_source,
-                verified_upload_digest,
-            ):
-                staged = stage_uploaded_table(
-                    connection,
-                    str(job["stagingTable"]),
-                    str(upload["filename"]),
-                    staging_source,
-                    import_engine=import_engine,
-                    allowed_root=staging_source.parent,
-                )
-        except BaseException as error:
-            fail_synchronous_import_job(
-                connection,
-                str(job["jobKey"]),
-                error,
-                user_workspace_key=user_workspace_key,
-                workspace_key=workspace_key,
-                details=getattr(error, "details", {}),
+            staged, verified_upload_digest = stage_import_job_upload(
+                connection, job, upload, project_root=project_root, import_engine=import_engine,
             )
-            if isinstance(getattr(error, "details", None), dict):
-                error.details.setdefault("persistentJobKey", str(job["jobKey"]))
+        except BaseException as error:
+            _record_import_preparation_failure(connection, job, error)
             raise
         staging = seal_import_staging(
             connection, str(upload["uploadToken"]), user_workspace_key, workspace_key,
@@ -3709,62 +3902,17 @@ def prepare_synchronous_import_job(
         )
     job = get_import_job(connection, str(job["jobKey"]), user_workspace_key, workspace_key)
     try:
-        preview, target_revision = build_staged_import_preview(
-            connection,
-            str(job["stagingTable"]),
-            str(upload["filename"]),
-            action=str(job["action"]),
-            target_table_key=str(job["tableKey"]),
-            unique_fields=list(job["uniqueFields"]),
-            conflict_rule=str(job["conflictRule"]),
-            compute_target_revision=compute_target_revision,
+        preview, target_revision = build_import_job_preview(
+            connection, job, upload, compute_target_revision=compute_target_revision,
         )
     except BaseException as error:
-        fail_synchronous_import_job(
-            connection,
-            str(job["jobKey"]),
-            error,
-            user_workspace_key=user_workspace_key,
-            workspace_key=workspace_key,
-            details=getattr(error, "details", {}),
-        )
-        if isinstance(getattr(error, "details", None), dict):
-            error.details.setdefault("persistentJobKey", str(job["jobKey"]))
+        _record_import_preparation_failure(connection, job, error)
         raise
-    plan_digest = calculate_plan_digest(
-        job,
-        preview,
-        target_revision,
-        str(staging.get("stagingDigest") or ""),
-    )
-    schema_confirmation_required = bool(
-        isinstance(preview.get("schemaChange"), dict)
-        and preview["schemaChange"].get("kind") == "replace-schema"
-        and preview["schemaChange"].get("confirmationRequired") is True
-    )
-    preview_only = execution == "preview"
-    update_import_job(
-        connection,
-        str(job["jobKey"]),
-        user_workspace_key,
-        workspace_key,
-        status="preview-ready" if preview_only or schema_confirmation_required else "committing",
-        stage="preview-ready" if preview_only or schema_confirmation_required else "committing",
-        progress=100 if preview_only or schema_confirmation_required else 55,
-        message=(
-            "替换整表字段发生变化，等待显式确认"
-            if schema_confirmation_required
-            else "预演完成，等待确认" if preview_only
-            else "导入计划已确认，等待 CLI 事务写入"
-        ),
-        preview=preview,
-        plan_digest=plan_digest,
-        target_revision=target_revision,
-        error={},
-        worker_instance=PROCESS_INSTANCE_KEY,
+    plan_digest, wait_for_approval = seal_import_job_plan(
+        connection, job, staging, preview, target_revision, committing_message="导入计划已确认，等待 CLI 事务写入",
     )
     connection.commit()
-    if schema_confirmation_required and not preview_only:
+    if wait_for_approval and not preview_only:
         raise ImportRuntimeConflict(
             "替换整表检测到字段变化，必须预览差异并显式确认后才能覆盖",
             {
@@ -3811,6 +3959,40 @@ def fail_synchronous_import_job(
     connection.commit()
 
 
+def record_import_job_success(
+    connection: Any,
+    job: Mapping[str, Any],
+    mutation_result: Mapping[str, Any],
+    *,
+    recovery_snapshot: dict[str, Any] | None,
+    warnings: list[Any],
+    audit: dict[str, Any],
+    postprocess_completed: bool = False,
+    worker_instance: str | None = None,
+) -> dict[str, Any]:
+    """Save the durable receipt without committing the caller's transaction."""
+    stored = job.get("result") if isinstance(job.get("result"), Mapping) else {}
+    confirmation = stored.get("schemaConfirmation")
+    result_payload = {
+        **mutation_result,
+        "schemaConfirmation": dict(confirmation) if isinstance(confirmation, Mapping) else None,
+        "recoverySnapshot": recovery_snapshot,
+        "warnings": warnings,
+        "postprocess": {
+            "status": "completed" if postprocess_completed else "pending",
+            "updatedAt": now_text(),
+        },
+        "audit": audit,
+        "committed": True,
+    }
+    update_import_job(
+        connection, str(job["jobKey"]), str(job["userWorkspaceKey"]), str(job["workspaceKey"]),
+        status="succeeded", stage="succeeded", progress=100, message="导入完成",
+        result=result_payload, error={}, worker_instance=worker_instance,
+    )
+    return result_payload
+
+
 def commit_synchronous_import_job(
     connection: Any,
     *,
@@ -3834,7 +4016,7 @@ def commit_synchronous_import_job(
     set-based mutation. No commit is issued here.
     """
 
-    from import_dashboard_data import execute_staged_import, replace_schema_plan_revision, table_import_revision
+    from import_dashboard_data import execute_staged_import
 
     job = get_import_job(connection, job_key, user_workspace_key, workspace_key)
     if job["status"] == "succeeded":
@@ -3890,46 +4072,14 @@ def commit_synchronous_import_job(
             "持久导入暂存数据不存在或已失效",
             {"jobKey": job_key},
         )
-    upload_digest = str(upload.get("sha256") or "")
-    staging_upload_digest = str(staging.get("uploadDigest") or "")
-    stored_staging_digest = str(staging.get("stagingDigest") or "")
-    try:
-        actual_staging_digest = calculate_staging_table_digest(
-            connection,
-            str(job["stagingTable"]),
-        )
-    except Exception as error:
-        raise ImportRuntimeConflict(
+    if not import_job_plan_is_current(
+        connection, job, upload,
+        validate_target_revision=validate_target_revision,
+        staging_error=ImportRuntimeConflict(
             "持久导入暂存摘要缺失或不一致",
             {"jobKey": job_key, "code": "IMPORT_STAGING_DIGEST_MISMATCH"},
-        ) from error
-    if not (
-        upload_digest
-        and staging_upload_digest
-        and stored_staging_digest
-        and staging_receipt_digest_matches(upload_digest, staging_upload_digest)
-        and staging_receipt_digest_matches(stored_staging_digest, actual_staging_digest)
+        ),
     ):
-        raise ImportRuntimeConflict(
-            "持久导入暂存摘要缺失或不一致",
-            {"jobKey": job_key, "code": "IMPORT_STAGING_DIGEST_MISMATCH"},
-        )
-    current_revision = str(job["targetRevision"])
-    if validate_target_revision:
-        current_revision = (
-            replace_schema_plan_revision(connection, str(job["tableKey"]), schema_change)
-            if schema_change
-            else table_import_revision(connection, str(job["tableKey"]))
-            if job["action"] != "create"
-            else "new-table"
-        )
-    recomputed_digest = calculate_plan_digest(
-        job,
-        dict(job.get("preview") or {}),
-        current_revision,
-        actual_staging_digest,
-    )
-    if current_revision != str(job["targetRevision"]) or recomputed_digest != sealed_digest:
         raise ImportRuntimeConflict(
             "目标数据在导入计划后已变化，请重新执行导入",
             {"jobKey": job_key, "code": "IMPORT_PREVIEW_STALE"},
@@ -3947,35 +4097,14 @@ def commit_synchronous_import_job(
         include_recommendations=include_recommendations,
         confirm_replace_schema=bool(schema_change and already_confirmed),
     )
-    stored_job_result = job.get("result") if isinstance(job.get("result"), Mapping) else {}
-    schema_confirmation = (
-        dict(stored_job_result.get("schemaConfirmation"))
-        if isinstance(stored_job_result.get("schemaConfirmation"), Mapping)
-        else None
-    )
-    result_payload = {
-        "importResult": result,
-        "schemaConfirmation": schema_confirmation,
-        "recoverySnapshot": dict(recovery_snapshot or {}) or None,
-        "warnings": [str(item) for item in staging.get("warnings") or []],
-        "postprocess": {
-            "status": "completed" if include_recommendations else "pending",
-            "updatedAt": now_text(),
-        },
-        "audit": dict(audit or {}),
-        "committed": True,
-    }
-    update_import_job(
+    record_import_job_success(
         connection,
-        job_key,
-        user_workspace_key,
-        workspace_key,
-        status="succeeded",
-        stage="succeeded",
-        progress=100,
-        message="导入完成",
-        result=result_payload,
-        error={},
+        job,
+        {"importResult": result},
+        recovery_snapshot=dict(recovery_snapshot or {}) or None,
+        warnings=[str(item) for item in staging.get("warnings") or []],
+        audit=dict(audit or {}),
+        postprocess_completed=include_recommendations,
     )
     return result, False
 

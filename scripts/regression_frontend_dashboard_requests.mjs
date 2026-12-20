@@ -2088,7 +2088,7 @@ async function assertScopedMetadataWrites() {
   const { useMetadataActions } = load('useMetadataActions', {
     ...moduleDependencies,
     './relationshipApi': load('relationshipApi', { './apiClient': apiClient }),
-    './importApi': load('importApi', { './apiClient': apiClient }),
+    './importApi': load('importApi', { './apiClient': apiClient, './importJobStatus': load('importJobStatus', {}) }),
     './api': load('api', Object.fromEntries([
       ['./apiClient', apiClient], ...['dashboard', 'formula', 'import', 'relationship', 'source', 'system', 'workspace'].map((name) => ['./' + name + 'Api', {}]),
     ])),
@@ -3371,6 +3371,17 @@ async function assertBrowserHistory() {
   ]) {
     assert.deepEqual(codec.readAppRoute(new URL(codec.appRouteUrl(input), origin)), expected);
   }
+  const firstUrl = window.location;
+  for (const [raw, expected] of [['//', '/'], ['///app', '/app'], ['/sub//folder/', '/sub//folder/']]) {
+    entries[index].url = new URL(origin + raw + '?keep=scope#anchor');
+    const next = new URL(codec.appRouteUrl(sourceRoute), origin);
+    assert.equal(next.origin, origin);
+    assert.equal(next.pathname, expected);
+    assert.equal(next.searchParams.get('keep'), 'scope');
+    assert.equal(next.hash, '#anchor');
+    assert.deepEqual(codec.readAppRoute(next), sourceRoute);
+  }
+  entries[index].url = firstUrl;
   const { useAppRouteSync } = compile('useAppRouteSync.ts', {
     react: { ...react, useLayoutEffect: react.useEffect }, './appRoute': codec,
     'react-dom': { flushSync(commit) { commit(); draw(); } },

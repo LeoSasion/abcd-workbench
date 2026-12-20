@@ -110,7 +110,7 @@ export default function DailyReview({ payload, readOnly, onClose, onImport }: Pr
   const mutation = useRef<AbortController>();
   const heading = useRef<HTMLDivElement>(null);
   const request = useOperationRequest('apparel-metrics', { localCancelOnly: readOnly });
-  const running = request.status === 'running' || request.status === 'canceling';
+  const running = request.active;
   const busy = running || saving;
   const match = useMemo(() => matchReportSources(payload, roles, binding), [payload, roles, binding]);
   const saved = state?.plan;

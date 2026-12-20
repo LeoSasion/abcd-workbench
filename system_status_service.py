@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sqlite3
 import threading
 from datetime import datetime
@@ -25,7 +24,7 @@ from connector_sync import (
 from export_dashboard_data import load_app_config
 from import_dashboard_data import list_legacy_import_status_receipts
 from import_job_runtime import list_import_job_summaries
-from portable_config import CONFIG_TABLES
+from config_validation import missing_config_tables, validate_view_columns, widget_config_for_validation
 from product_hardening import (
     ensure_product_hardening_tables,
     list_audit_events,
@@ -38,7 +37,6 @@ from relationship_tools import (
     read_relationship_validation_rows,
     relationship_table_keys,
 )
-from stored_json import decode_stored_json
 from sqlite_helpers import quote_identifier, table_columns, table_data_columns, table_count, table_exists
 from table_query_tools import queryable_analysis_field_names
 from workspace_database import WorkspaceDatabaseConnection
@@ -93,9 +91,7 @@ def validate_system_config(
         return frozenset(facts[0] if facts is not None else table_columns(connection, table))
 
     query_columns_for = cache(lambda table: frozenset(queryable_analysis_field_names(connection, table, list(columns_for(table)))))
-    for table_name in CONFIG_TABLES:
-        if not table_exists(connection, table_name):
-            errors.append(f"缺少配置表：{table_name}")
+    errors.extend(missing_config_tables(connection))
 
     navigation = config.get("navigation") if isinstance(config.get("navigation"), list) else []
     table_keys: set[str] = set()
@@ -129,9 +125,7 @@ def validate_system_config(
             continue
         columns = query_columns_for(table_key)
         view_config = view.get("config") if isinstance(view.get("config"), dict) else {}
-        for field in view_config.get("columns") if isinstance(view_config.get("columns"), list) else []:
-            if str(field) not in columns:
-                errors.append(f"表格视图显示字段不存在：{view.get('viewKey') or ''}.{field}")
+        validate_view_columns(view.get("viewKey") or "", view_config, columns, errors)
 
     relationships: list[dict[str, Any]] = []
     if table_exists(connection, RELATION_TABLE):
@@ -205,14 +199,7 @@ def validate_system_config(
         ).fetchall()
         for row in rows:
             module_key = str(row["模块键"] or "")
-            try:
-                module_config = decode_stored_json(row["配置JSON"])
-            except (json.JSONDecodeError, TypeError, UnicodeDecodeError):
-                module_config = None
-                errors.append(f"仪表盘组件配置 JSON 无效：{module_key}")
-            else:
-                if not isinstance(module_config, dict):
-                    errors.append(f"仪表盘组件配置 JSON 无效：{module_key}")
+            module_config = widget_config_for_validation(row["配置JSON"], module_key, errors)
             modules.append({
                 "moduleKey": module_key,
                 "title": str(row["标题"] or ""),

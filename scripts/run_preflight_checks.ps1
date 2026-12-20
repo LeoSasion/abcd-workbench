@@ -52,7 +52,7 @@ function Resolve-AutoScope {
             $hasDocs = $true
             continue
         }
-        if ($path -match "^(bi_cli\.py|bi_metadata\.py|dashboard_server\.py|scripts/initialize_workspace\.py|frontend/src/api\.ts|frontend/src/types\.ts)$") {
+        if ($path -match "^(bi_cli\.py|cli_arguments\.py|config_validation\.py|system_status_service\.py|settings_registry\.py|settings_service\.py|bi_metadata\.py|dashboard_server\.py|scripts/initialize_workspace\.py|frontend/src/api\.ts|frontend/src/types\.ts)$") {
             $hasRisky = $true
         }
         if ($path -match "^(analysis_.*\.py|web_agent/.*|field_profiles\.py|grouped_import.*\.py|trade_.*\.py|apparel_.*\.py|business_.*\.py|workspace_.*\.py|storage_engine\.py|requirements/.*)$") {

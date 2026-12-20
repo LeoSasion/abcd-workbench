@@ -1,3 +1,4 @@
+import { checkImportJobReceipt, type PersistentImportJobStatus } from './importJobStatus';
 import { parseJsonResponse, postJson, request } from './apiClient';
 import type {
   DashboardDataPayload,
@@ -22,15 +23,7 @@ export type ImportUploadReceipt = {
   expiresAt: string;
 };
 
-export type PersistentImportJobStatus =
-  | 'staging'
-  | 'planning'
-  | 'preview-ready'
-  | 'committing'
-  | 'succeeded'
-  | 'failed'
-  | 'canceled'
-  | 'preview-stale';
+export type { PersistentImportJobStatus };
 
 export type ImportSchemaChangePreview = {
   kind: 'replace-schema' | string;
@@ -203,7 +196,8 @@ function normalizeImportPreview(value: unknown): ImportJobPreview | undefined {
   } as ImportJobPreview;
 }
 
-export function normalizeImportJobEnvelope(envelope: ImportJobEnvelope): ImportJobEnvelope {
+function jobReceipt(envelope: ImportJobEnvelope, options: ScopedRequestOptions, key?: string): ImportJobEnvelope {
+  checkImportJobReceipt(envelope.job, options.requestScope, key);
   return {
     ...envelope,
     job: { ...envelope.job, preview: normalizeImportPreview(envelope.job?.preview) },
@@ -211,23 +205,22 @@ export function normalizeImportJobEnvelope(envelope: ImportJobEnvelope): ImportJ
   };
 }
 
-export function importJobIsTerminal(status: PersistentImportJobStatus): boolean {
-  return ['preview-ready', 'succeeded', 'failed', 'canceled', 'preview-stale'].includes(status);
+export function importUploadHeaders(key?: string, extra?: Record<string, string>) {
+  const headers = new Headers({ ...extra, 'Content-Type': 'application/octet-stream' });
+  if (key) {
+    headers.set('X-BI-Operation-Key', key);
+    headers.set('X-BI-Request-Key', key);
+  }
+  return headers;
 }
 
 export async function uploadImportFile(
   file: File,
   options: ScopedRequestOptions & { headers?: Record<string, string> } = {},
 ): Promise<{ upload: ImportUploadReceipt }> {
-  const headers = new Headers({
-    ...options.headers,
-    'Content-Type': 'application/octet-stream',
-    'X-BI-Filename': encodeURIComponent(file.name),
+  const headers = importUploadHeaders(options.operationKey, {
+    ...options.headers, 'X-BI-Filename': encodeURIComponent(file.name),
   });
-  if (options.operationKey) {
-    headers.set('X-BI-Operation-Key', options.operationKey);
-    headers.set('X-BI-Request-Key', options.operationKey);
-  }
   const response = await request('/api/import-uploads', {
     method: 'POST',
     headers,
@@ -241,7 +234,7 @@ export async function createImportJob(
   payload: ImportJobSpec,
   options: ScopedRequestOptions = {},
 ): Promise<ImportJobEnvelope> {
-  return normalizeImportJobEnvelope(await postJson('/api/import-jobs', payload, options, payload.execution === 'preview' ? '导入预演失败' : '导入任务创建失败'));
+  return jobReceipt(await postJson('/api/import-jobs', payload, options, payload.execution === 'preview' ? '导入预演失败' : '导入任务创建失败'), options);
 }
 
 export async function reserveFirstImportBatch(
@@ -289,7 +282,7 @@ export async function fetchImportJob(
   const response = await request(`/api/import-jobs/${encodeURIComponent(jobKey)}`, {
     signal: options.signal,
   }, '导入任务状态加载失败', { scope: options.requestScope });
-  return normalizeImportJobEnvelope(await parseJsonResponse(response, '导入任务状态加载失败'));
+  return jobReceipt(await parseJsonResponse(response, '导入任务状态加载失败'), options, jobKey);
 }
 
 export async function commitImportJob(
@@ -297,14 +290,14 @@ export async function commitImportJob(
   payload: { planDigest: string; requestKey?: string; confirmReplaceSchema?: boolean },
   options: ScopedRequestOptions = {},
 ): Promise<ImportJobEnvelope> {
-  return normalizeImportJobEnvelope(await postJson(`/api/import-jobs/${encodeURIComponent(jobKey)}/commit`, payload, options, '预演结果提交失败'));
+  return jobReceipt(await postJson(`/api/import-jobs/${encodeURIComponent(jobKey)}/commit`, payload, options, '预演结果提交失败'), options, jobKey);
 }
 
 export async function cancelImportJob(
   jobKey: string,
   options: ScopedRequestOptions = {},
 ): Promise<ImportJobEnvelope> {
-  return normalizeImportJobEnvelope(await postJson(`/api/import-jobs/${encodeURIComponent(jobKey)}/cancel`, {}, options, '导入任务取消失败'));
+  return jobReceipt(await postJson(`/api/import-jobs/${encodeURIComponent(jobKey)}/cancel`, {}, options, '导入任务取消失败'), options, jobKey);
 }
 
 export async function deleteImportJob(

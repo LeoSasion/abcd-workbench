@@ -3589,6 +3589,72 @@ def test_import_stage_cleanup_checks_ownership() -> None:
             assert [tuple(row) for row in connection.execute(f'SELECT * FROM {job_table} ORDER BY "任务键"')] == jobs_before
 
 
+def test_import_job_state_transitions() -> None:
+    from import_job_runtime import (
+        ImportRuntimeConflict, ImportRuntimeNotFound, create_import_job, get_import_job,
+        persist_upload_stream, read_cli_import_progress, update_import_job,
+    )
+    from import_job_schema import IMPORT_JOB_STATUSES, IMPORT_TERMINAL_STATUSES
+
+    scope = ("user-main", "main")
+    with tempfile.TemporaryDirectory(prefix="job-transitions-", dir=TMP_ROOT) as directory:
+        root = Path(directory)
+        database = root / "transitions.duckdb"
+        load_duckdb(ROOT).connect(str(database)).close()
+        descriptor = WorkspaceStorageDescriptor("duckdb", database, *scope)
+        contents = b"id,value\n1,2\n"
+        with workspace_database(descriptor, project_root=ROOT) as connection:
+            for final in sorted(IMPORT_TERMINAL_STATUSES):
+                token = persist_upload_stream(
+                    connection, root, *scope, "test.csv", io.BytesIO(contents), len(contents),
+                    request_key=final, max_body_bytes=1024,
+                )["uploadToken"]
+                job, _ = create_import_job(
+                    connection, upload_token=token, user_workspace_key=scope[0], workspace_key=scope[1],
+                    execution="preview", action="create", request_key=f"{final}-job", project_root=root,
+                    actor="local-owner", role="owner", source="cli",
+                )
+                key = job["jobKey"]
+                for step in ("planning", "preview-ready", "committing", final):
+                    if step == "committing":
+                        update_import_job(connection, key, *scope, operation_key="fixture", worker_instance="fixture")
+                    update_import_job(connection, key, *scope, status=step, stage=step)
+                # Enrichment stays possible after commit. A stale worker cannot change the outcome.
+                update_import_job(connection, key, *scope, result={"fixture": final})
+                connection.commit()
+                before = get_import_job(connection, key, *scope, ensure_tables=False)
+                progress = read_cli_import_progress(connection, *scope, job_key=key)
+                assert progress["terminal"] and progress["nextStep"] == {
+                    "failed": "inspect-error", "succeeded": "reconcile",
+                    "preview-stale": "preview-again", "canceled": "stop",
+                }[final]
+                for patch in (
+                    {"stage": "staging", "progress": 2, "message": "stale worker"},
+                    {"cancel_requested": True}, {"operation_key": "late"},
+                ):
+                    try:
+                        update_import_job(connection, key, *scope, **patch)
+                    except ImportRuntimeConflict as error:
+                        assert error.details["code"] == "IMPORT_JOB_STATE_CONFLICT"
+                    else:
+                        raise AssertionError(f"stale progress changed a {final} receipt")
+                for late in sorted(IMPORT_JOB_STATUSES):
+                    try:
+                        update_import_job(connection, key, *scope, status=late, stage=late, result={})
+                    except ImportRuntimeConflict as error:
+                        assert error.details["code"] == "IMPORT_JOB_STATE_CONFLICT"
+                    else:
+                        raise AssertionError(f"late {late} overwrote {final}")
+                assert get_import_job(connection, key, *scope, ensure_tables=False) == before
+                for other in ((scope[0], "other"), ("other", scope[1])):
+                    try:
+                        update_import_job(connection, key, *other, status="planning")
+                    except ImportRuntimeNotFound:
+                        pass
+                    else:
+                        raise AssertionError("state guard disclosed a different workspace's job")
+
+
 def test_preview_cancel_retries_artifact_cleanup() -> None:
     from import_job_runtime import (
         create_import_job,
@@ -4856,14 +4922,13 @@ def test_persistent_import_http_lifecycle() -> float:
             # preview is confirmed by a later request and must revalidate once.
             import import_dashboard_data as import_dashboard_data_module
             target_table_key = str(succeeded["importResult"]["tableKey"])
-            original_table_revision = dashboard_server.table_import_revision
+            original_table_revision = import_dashboard_data_module.table_import_revision
             revision_calls: list[str] = []
 
             def tracked_table_revision(connection, table_key, *args, **kwargs):
                 revision_calls.append(str(table_key))
                 return original_table_revision(connection, table_key, *args, **kwargs)
 
-            dashboard_server.table_import_revision = tracked_table_revision
             import_dashboard_data_module.table_import_revision = tracked_table_revision
             try:
                 direct_revision_content = b"key,value\nDIRECT-REVISION,one-scan\n"
@@ -4980,7 +5045,6 @@ def test_persistent_import_http_lifecycle() -> float:
                     f"preview plus worker-held commit must hash target revision twice: {revision_calls}",
                 )
             finally:
-                dashboard_server.table_import_revision = original_table_revision
                 import_dashboard_data_module.table_import_revision = original_table_revision
 
             for malformed_index, (malformed_content, actual_columns, source_row) in enumerate((
@@ -5129,7 +5193,7 @@ def test_persistent_import_http_lifecycle() -> float:
             queue_active_stages = 0
             queue_max_active_stages = 0
             queue_stage_calls = 0
-            original_stage_for_queue = dashboard_server.stage_uploaded_table
+            original_stage_for_queue = import_dashboard_data_module.stage_uploaded_table
 
             def tracked_queue_stage(*args, **kwargs):
                 nonlocal queue_active_stages, queue_max_active_stages, queue_stage_calls
@@ -5159,7 +5223,7 @@ def test_persistent_import_http_lifecycle() -> float:
                     {"Content-Type": "application/json", "Content-Length": str(len(body))},
                 )
 
-            dashboard_server.stage_uploaded_table = tracked_queue_stage
+            import_dashboard_data_module.stage_uploaded_table = tracked_queue_stage
             try:
                 with ThreadPoolExecutor(max_workers=3) as executor:
                     queued_created = list(executor.map(
@@ -5187,7 +5251,7 @@ def test_persistent_import_http_lifecycle() -> float:
                         f"serialized queue exposed a catalog conflict: {completed_queue_job.get('warnings')}",
                     )
             finally:
-                dashboard_server.stage_uploaded_table = original_stage_for_queue
+                import_dashboard_data_module.stage_uploaded_table = original_stage_for_queue
             assert_true(queue_max_active_stages == 1, f"one workspace must have one staging writer: {queue_max_active_stages}")
             assert_true(queue_stage_calls == 2, f"shared upload must stage once while the other upload stages once: {queue_stage_calls}")
             assert_true(
@@ -5423,7 +5487,7 @@ def test_persistent_import_http_lifecycle() -> float:
             )
 
             stage_started = threading.Event()
-            original_stage = dashboard_server.stage_uploaded_table
+            original_stage = import_dashboard_data_module.stage_uploaded_table
             def slow_stage(*args, **kwargs):
                 operation = args[-1]
                 stage_started.set()
@@ -5431,7 +5495,7 @@ def test_persistent_import_http_lifecycle() -> float:
                     operation.check_canceled()
                     time.sleep(0.005)
                 return original_stage(*args, **kwargs)
-            dashboard_server.stage_uploaded_table = slow_stage
+            import_dashboard_data_module.stage_uploaded_table = slow_stage
             try:
                 cancel_content = ("key,value\n" + "\n".join(f"K{i},V{i}" for i in range(500))).encode()
                 status, cancel_upload = raw_request(base_url, "POST", "/api/import-uploads", cancel_content, {
@@ -5508,7 +5572,7 @@ def test_persistent_import_http_lifecycle() -> float:
                 canceled_done = wait_job(base_url, cancel_job["job"]["jobKey"], {"canceled", "failed", "succeeded"})
                 assert_true(canceled_done["job"]["status"] == "canceled", f"cancel did not converge safely: {canceled_done}")
             finally:
-                dashboard_server.stage_uploaded_table = original_stage
+                import_dashboard_data_module.stage_uploaded_table = original_stage
 
             # Crash-window recovery: cancelRequested is already durable, but
             # the process-local operation/worker disappeared before it could
@@ -5711,24 +5775,20 @@ def test_persistent_import_http_lifecycle() -> float:
             wait_postprocess(base_url, schema_base_job["job"]["jobKey"])
             schema_target_key = str(schema_base_done["importResult"]["tableKey"])
 
-            original_dashboard_stage = dashboard_server.stage_uploaded_table
             original_import_stage = import_dashboard_data_module.stage_uploaded_table
-            original_dashboard_revision = dashboard_server.table_import_revision
             original_import_revision = import_dashboard_data_module.table_import_revision
             schema_stage_calls: list[str] = []
             schema_revision_calls: list[str] = []
 
             def tracked_schema_stage(*args, **kwargs):
                 schema_stage_calls.append(str(args[1] if len(args) > 1 else kwargs.get("staging_table") or ""))
-                return original_dashboard_stage(*args, **kwargs)
+                return original_import_stage(*args, **kwargs)
 
             def forbidden_schema_content_revision(_connection, table_key, *args, **kwargs):
                 schema_revision_calls.append(str(table_key))
                 raise AssertionError("schema-only replace planning must not hash target contents")
 
-            dashboard_server.stage_uploaded_table = tracked_schema_stage
             import_dashboard_data_module.stage_uploaded_table = tracked_schema_stage
-            dashboard_server.table_import_revision = forbidden_schema_content_revision
             import_dashboard_data_module.table_import_revision = forbidden_schema_content_revision
             try:
                 schema_replace_content = b"schema_key,amount,new_field\nNEW,200,current\n"
@@ -5881,9 +5941,7 @@ def test_persistent_import_http_lifecycle() -> float:
                     f"terminal schema commit replay was not idempotent: {terminal_schema_replay}",
                 )
             finally:
-                dashboard_server.stage_uploaded_table = original_dashboard_stage
                 import_dashboard_data_module.stage_uploaded_table = original_import_stage
-                dashboard_server.table_import_revision = original_dashboard_revision
                 import_dashboard_data_module.table_import_revision = original_import_revision
 
             connector_schema_path = (
@@ -6709,6 +6767,7 @@ if __name__ == "__main__":
     test_import_upload_scope()
     test_terminal_upload_cleanup_follows_scope_and_commit()
     test_import_stage_cleanup_checks_ownership()
+    test_import_job_state_transitions()
     test_preview_cancel_retries_artifact_cleanup()
     test_expired_upload_active_job_scope()
     test_legacy_active_upload_is_not_an_orphan()

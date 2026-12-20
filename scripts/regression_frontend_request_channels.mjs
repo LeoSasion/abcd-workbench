@@ -388,6 +388,12 @@ requirePattern(
   'The panel must expose manual no-write preview and direct import as distinct actions.',
 );
 requirePattern(
+  tableImportPanel,
+  /outcomeUnknown && canPreview \? '按原请求重试预演'[\s\S]*?outcomeUnknown && canDirect\s*\? importTask.intent === 'commit' \? '核对原任务' : '核对或重试原导入'/,
+  'import-unknown-outcome-action-ambiguous',
+  'An unknown commit must offer a lookup, distinct from an idempotent retry of the original request.',
+);
+requirePattern(
   importTaskReceipt,
   /查看完整 JSON 回执[\s\S]*?复制回执[\s\S]*?继续导入/,
   'complete-import-receipt-missing',
@@ -395,13 +401,13 @@ requirePattern(
 );
 requirePattern(
   jobsWorkspace,
-  /const jobs = useImportJobPolling\(payload\.config\.importJobs, onRefresh\)[\s\S]*?jobImportResult\(job\)/,
+  /const \{ jobs, delayed \} = useImportJobPolling\(payload\.config\.importJobs, onRefresh\)[\s\S]*?jobImportResult\(job\)/,
   'durable-import-task-center-refresh-missing',
   'The task center must refresh active durable jobs and render their actual result.',
 );
 requirePattern(
   importJobPolling,
-  /const scope = rows\?\.\[0\]\?\.requestScope[\s\S]*?options = \{ requestScope: scope, signal \}[\s\S]*?fetchImportJob\(jobKey, options\)[\s\S]*?if \(isCurrent\(\)\)[\s\S]*?hasSameScope\(entry\.value\.job, scope\)[\s\S]*?importJobIsTerminal\(job\.status\)[\s\S]*?setDurableUpdates[\s\S]*?onRefresh\(scope\)[\s\S]*?setTimeout\(poll, 1200\)[\s\S]*?controller\.abort\(\)/,
+  /const scope = rows\?\.\[0\]\?\.requestScope[\s\S]*?options = \{ requestScope: scope, signal \}[\s\S]*?fetchImportJob\(jobKey, options\)[\s\S]*?if \(isCurrent\(\)\)[\s\S]*?hasSameScope\(entry\.value\.job, scope\)[\s\S]*?importJobStopsPolling\(job\.status\)[\s\S]*?setDurableUpdates[\s\S]*?onRefresh\(scope\)[\s\S]*?setTimeout\(poll, 1200\)[\s\S]*?controller\.abort\(\)/,
   'durable-import-task-center-poll-scope-missing',
   'Active task-center polling and its terminal refresh must use the saved scope and discard stale receipts.',
 );
@@ -512,7 +518,7 @@ forbidPattern(
 );
 requirePattern(
   batchImportTask,
-  /result: appended\.importResult,[\s\S]*?await cancelImportJob\(analyzed\.job\.jobKey/,
+  /result: appended\.importResult,[\s\S]*?await cleanupPreview\(analyzed\.job\.jobKey, index\)/,
   'batch-import-redundant-preview-cleanup-missing',
   'A redundant preview must be canceled immediately after its append converges so large folder imports keep bounded durable staging.',
 );
@@ -737,6 +743,11 @@ forbidPattern(
   'App.tsx should not reintroduce manual AbortController/request-id lifecycles outside useLatestRequest.',
 );
 
+const importJobStatusModule = compileTypeScriptFixture(
+  createRequire(path.join(projectRoot, 'frontend/package.json'))('typescript'),
+  fs.readFileSync(path.join(projectRoot, 'frontend/src/importJobStatus.ts'), 'utf8'),
+)({});
+
 async function assertImportReceiptSettlement(modelSource) {
   const ts = createRequire(path.join(projectRoot, 'frontend/package.json'))('typescript');
   const loadApi = compileTypeScriptFixture(ts, importApi);
@@ -744,7 +755,7 @@ async function assertImportReceiptSettlement(modelSource) {
   const loadDelay = compileTypeScriptFixture(ts, fs.readFileSync(path.join(projectRoot, 'frontend/src/abortableDelay.ts'), 'utf8'));
   const jobKey = 'synthetic receipt/#';
   const scope = { userWorkspaceKey: 'synthetic-user', workspaceKey: 'synthetic-sandbox' };
-  const fixture = (status, fields = {}, receiptScope = scope) => ({ job: { jobKey, status, ...receiptScope }, ...fields });
+  const fixture = (status, fields = {}, receiptScope = scope) => ({ job: { jobKey, status, updatedAt: '2026-01-02', ...receiptScope }, ...fields });
 
   function start(initial, replies, preAborted = false) {
     const controller = new AbortController();
@@ -764,7 +775,7 @@ async function assertImportReceiptSettlement(modelSource) {
         timers.delete(id);
       },
     };
-    const api = loadApi({ './apiClient': {
+    const api = loadApi({ './importJobStatus': importJobStatusModule, './apiClient': {
       request(url, { method = 'GET', signal }, _, { scope: requestScope }) {
         assert.equal(method, 'GET');
         assert.equal(url, '/api/import-jobs/' + encodeURIComponent(jobKey));
@@ -781,6 +792,7 @@ async function assertImportReceiptSettlement(modelSource) {
       parseJsonResponse: (response) => response,
     } }, { window });
     const { settleImportJob } = loadModel({
+      './importJobStatus': importJobStatusModule,
       './importApi': api, './importOptions': {}, './abortableDelay': loadDelay({}, { window }),
     });
     const result = settleImportJob(initial, controller.signal, (envelope) => {
@@ -805,16 +817,45 @@ async function assertImportReceiptSettlement(modelSource) {
       () => new Promise((resolve) => { resolveGet = resolve; }),
     ]);
     assert.deepEqual(terminal.trace, [['get']], 'Publish only after the terminal GET completes');
-    const getPhase = phase === 'preview-ready' ? 'planning' : phase;
+    const getPhase = phase;
     resolveGet(fixture(getPhase));
     const receipt = await terminal.result;
     assert.equal(receipt, terminal.observed[0]);
     assert.equal(receipt.importResult, undefined, 'A stripped GET receipt must not inherit the old result');
-    assert.deepEqual(terminal.trace, [['get'], ['publish', getPhase]], 'One terminal hydration GET even if status has changed');
+    assert.deepEqual(terminal.trace, [['get'], ['publish', getPhase]], 'Read the stop-state receipt once before publishing');
   }
 
+  // A detail GET may add the final result or advance a sealed preview, but must
+  // never reopen a write, roll a worker back, or substitute a different outcome.
+  for (const [previous, late] of [['committing', 'preview-ready'], ['succeeded', 'canceled'], ['failed', 'succeeded']]) {
+    const stale = start(fixture(previous), [() => Promise.resolve(fixture(late))]);
+    await Promise.all([assert.rejects(stale.result, /任务中心/), previous === 'committing' && stale.tick()]);
+    assert.deepEqual(stale.observed.map(({ job }) => job.status), previous === 'committing' ? [previous] : []);
+  }
+  const lateDetail = start(fixture('preview-ready'), [
+    () => Promise.resolve(fixture('preview-ready', {}, { ...scope, updatedAt: '2026-01-01' })),
+  ]);
+  await assert.rejects(lateDetail.result, /任务中心/);
+  assert.deepEqual(lateDetail.observed, []);
+
+  const resumed = start(fixture('preview-ready'), [
+    () => Promise.resolve(fixture('committing')),
+    () => Promise.resolve(fixture('succeeded')),
+  ]);
+  await new Promise(setImmediate);
+  assert.deepEqual(resumed.trace, [['get'], ['publish', 'committing'], ['wait', 650]]);
+  await resumed.tick();
+  assert.equal((await resumed.result).job.status, 'succeeded', 'A preview may be committed while hydrating');
+
+  for (const changed of [{ userWorkspaceKey: 'other' }, { workspaceKey: 'other' }, { jobKey: 'other' }, { status: 'unknown' }]) {
+    const foreign = start(fixture('preview-ready'), [
+      () => Promise.resolve(fixture('planning', {}, { ...scope, ...changed })),
+    ]);
+    await assert.rejects(foreign.result, /任务中心|原工作区/);
+    assert.deepEqual(foreign.observed, [], 'Never display or follow a different task or unknown state');
+  }
   const polling = start(fixture('staging'), [
-    () => Promise.resolve(fixture('planning', {}, { userWorkspaceKey: 'other-user', workspaceKey: 'other-sandbox' })),
+    () => Promise.resolve(fixture('planning')),
     () => Promise.resolve(fixture('succeeded', { importResult: { tableKey: 'fresh synthetic result' } })),
   ]);
   assert.deepEqual(polling.trace, [['publish', 'staging'], ['wait', 650]]);
@@ -925,7 +966,7 @@ async function assertScopedImportReceipt() {
   const syntheticFile = { name: 'synthetic.csv', size: 3, lastModified: 42 };
   const origin = { userWorkspaceKey: 'user-a', workspaceKey: 'sandbox-a' };
   const originPayload = { workspace: { userWorkspaceKey: 'user-a', key: 'sandbox-a' } };
-  const receipt = { job: { jobKey: 'job-a', status: 'succeeded', ...origin }, importResult: { tableKey: 'table-a', moduleKey: 'module-a', importedRows: 1 } };
+  const receipt = { job: { jobKey: 'job-a', status: 'succeeded', updatedAt: '2026-01-06', ...origin }, importResult: { tableKey: 'table-a', moduleKey: 'module-a', importedRows: 1 } };
   const { ast: modelFile, statements: model } = body('useMetadataActions.ts', 'useMetadataActions');
   const metadataFunctions = ['beginDashboardDataRequest', 'isCurrentDashboardDataRequest', 'finishDashboardDataRequest', 'refreshDashboardDataOnly'];
   const declarations = model.filter(ts.isVariableStatement).flatMap((statement) => Array.from(statement.declarationList.declarations));
@@ -1014,7 +1055,7 @@ async function assertScopedImportReceipt() {
       },
       createImportJob: async (spec, options) => {
         jobStarts.push({ spec, options });
-        return receipt;
+        return { job: { ...receipt.job, status: 'planning' } };
       },
       fetchImportJob: (jobKey, options) => new Promise((resolve, reject) => {
         pendingReceipts.push({ resolve, reject, jobKey, signal: options.signal, requestScope: options.requestScope });
@@ -1027,9 +1068,9 @@ async function assertScopedImportReceipt() {
         jobCommits.push({ jobKey, spec, options });
         return receipt;
       },
-      importJobIsTerminal: () => true,
     };
     const importJobModel = load('importJobModel.ts', {
+      './importJobStatus': { ...importJobStatusModule, importJobStopsPolling: () => true },
       './importApi': importApi, './importOptions': load('importOptions.ts'),
       './abortableDelay': load('abortableDelay.ts', {}, { window }),
     });
@@ -1089,7 +1130,85 @@ async function assertScopedImportReceipt() {
   const sealed = { job: { ...receipt.job, status: 'preview-ready', planDigest: 'task-center-plan' } };
   const summary = { ...sealed.job, action: 'create', requestScope: origin };
   const shownJobs = { ...originPayload, config: {} };
+  {
+    let poll;
+    let respond;
+    let refreshes = 0;
+    const window = { setTimeout(fn) { poll = fn; return 1; }, clearTimeout() { poll = null; } };
+    const { workspace } = createWorkspaceFixture(load, window, origin);
+    const hooks = createHookFixture();
+    const model = load('importJobModel.ts', {
+      './importJobStatus': importJobStatusModule, './importApi': {}, './importOptions': {}, './abortableDelay': {},
+    });
+    const { useImportJobPolling, mergeImportProgress } = load('useImportJobPolling.ts', {
+      react: hooks.react, './importJobStatus': importJobStatusModule,
+      './importApi': { fetchImportJob: () => new Promise((resolve) => { respond = resolve; }) },
+      './workspaceClient': workspace, './importJobModel': model,
+    }, { window });
+    const refresh = async () => { refreshes++; };
+    const draw = (row) => hooks.render(() => useImportJobPolling([row], refresh));
+    const active = { ...summary, updatedAt: '2026-01-02', status: 'planning', importedRows: 0 };
+    const latest = { ...active, status: 'committing', updatedAt: '2026-01-05' };
+    draw(active);
+    respond({ job: latest });
+    await tick();
+    assert.equal(draw(active).jobs[0].status, 'committing');
+    for (const older of [{ ...latest, updatedAt: '2026-01-04' }, sealed.job]) {
+      void poll();
+      respond({ job: older });
+      await tick();
+      const current = draw(active).jobs[0];
+      assert.equal(current.updatedAt, latest.updatedAt, 'A second poll cannot replace a newer cached receipt');
+      assert.equal(current.status, 'committing', 'A late preview must not stop a commit in progress');
+      assert.ok(poll);
+      assert.equal(refreshes, 0, 'A stale preview cannot trigger a completion refresh');
+      assert.equal(draw(active).delayed, true);
+    }
+    void poll();
+    respond(receipt);
+    await tick();
+    assert.equal(draw(active).jobs[0].status, 'succeeded');
+    assert.equal(refreshes, 1);
+    hooks.reset();
+    refreshes = 0;
+    assert.equal(draw(active).delayed, false);
+    respond({ job: { ...sealed.job, workspaceKey: 'other' } });
+    await tick();
+    assert.equal(draw(active).delayed, true);
+    assert.equal(refreshes, 0);
+    void poll();
+    respond(sealed);
+    await tick();
+    const preview = draw(active);
+    assert.equal(preview.delayed, false);
+    assert.equal(preview.jobs[0].status, 'preview-ready');
+    assert.equal(refreshes, 1);
+    assert.equal(poll, null);
+    const committing = { ...active, status: 'committing' };
+    assert.equal(draw(committing).jobs[0].status, 'committing', 'A cached preview must not mask an accepted commit');
+    respond(receipt);
+    await tick();
+    const completed = draw(committing).jobs[0];
+    assert.equal(completed.status, 'succeeded');
+    assert.equal(completed.importedRows, 1, 'An initial zero count must not mask rows reported by the completed job');
+    assert.equal(refreshes, 2);
+    assert.equal(poll, null);
+    assert.equal(mergeImportProgress(completed, sealed), completed);
+    assert.equal(mergeImportProgress(active, { job: { ...sealed.job, jobKey: 'other' } }), active);
+    assert.equal(mergeImportProgress(active, { job: { ...active, updatedAt: '2026-01-01' } }), active);
+    assert.equal(mergeImportProgress(active, { job: { ...sealed.job, userWorkspaceKey: 'other' } }), active);
+    for (const status of ['preview-ready', 'canceled', 'unknown', 'planning', 'failed']) {
+      assert.notEqual(model.summarizeImportJobs([{ status }]).tone, 'success');
+    }
+    assert.equal(model.summarizeImportJobs([{ status: 'success' }, completed]).success, 2);
+  }
   const jobs = setup();
+  for (const status of ['staging', 'planning', 'committing', 'running', 'future-state']) {
+    assert.equal(jobs.retryFromTaskCenter({ ...summary, status }, shownJobs), undefined, 'No duplicate import for ' + status);
+  }
+  for (const status of ['failed', 'succeeded', 'success', 'canceled', 'preview-stale']) {
+    assert.equal(jobs.retryFromTaskCenter({ ...summary, status }, shownJobs).resumeSealedPreview, false);
+  }
   jobs.jobsRefresh(shownJobs, true);
   await tick();
   assert.deepEqual(jobs.requestLog, [origin], 'Initial list refresh uses the displayed pair.');
@@ -1342,7 +1461,34 @@ async function assertBatchRequestScope() {
     ts, fs.readFileSync(path.join(projectRoot, 'frontend/src', name), 'utf8'), name,
   )(dependencies, globals);
   const tick = () => new Promise(setImmediate);
-  function setup() {
+  const receipt = {
+    copyKey: 'owned', status: 'ready', expectedFiles: 2, copiedFiles: 2,
+    expectedBytes: 12, copiedBytes: 12, projectPath: 'synthetic/files',
+  };
+  let reply;
+  const errors = load('apiErrors.ts');
+  const response = load('apiResponse.ts', { './apiErrors': errors, './operationStatus': load('operationStatus.ts') });
+  const client = load('apiClient.ts', {
+    './workspaceClient': { getUserWorkspaceToken: () => '' }, './apiResponse': response, './apiErrors': errors, './tableQueryBatch': {},
+  }, { fetch: async () => Response.json({ folderCopy: reply }) });
+  const folder = load('importFolderApi.ts', {
+    './apiClient': client,
+    './importApi': load('importApi.ts', { './apiClient': client, './importJobStatus': importJobStatusModule }),
+  });
+  const options = { requestScope: origin, operationKey: 'copy-test' };
+  for (const invalid of [{ status: 'copying' }, { status: 'canceled' }, { copyKey: 'wrong' }, { copiedFiles: 1 },
+    { copiedBytes: 10 }, { expectedBytes: -1, copiedBytes: -1 }, { expectedFiles: 0, copiedFiles: 0 }, { projectPath: '' }, { expectedBytes: undefined, copiedBytes: undefined }]) {
+    reply = { ...receipt, ...invalid };
+    await assert.rejects(folder.completeImportFolderCopy('owned', options), /文件夹副本封存失败/);
+  }
+  reply = { ...receipt, copyKey: 'another', status: 'copying' };
+  await assert.rejects(folder.copyImportUploadToFolder('owned', {}, options), /导入文件复制失败/);
+  await assert.rejects(folder.uploadImportFolderCopyFile('owned', files[0], 'a.csv', options), /文件夹副本文件上传失败/);
+  reply = { ...receipt, status: 'copying', copiedFiles: 1, copiedBytes: 6 };
+  assert.equal((await folder.uploadImportFolderCopyFile('owned', files[0], 'a.csv', options)).folderCopy.status, 'copying');
+  reply = receipt;
+  assert.deepEqual((await folder.completeImportFolderCopy('owned', options)).folderCopy, receipt);
+  function setup(reserveScope = origin) {
     const storage = new Map();
     const noop = () => undefined;
     const window = {
@@ -1368,25 +1514,26 @@ async function assertBatchRequestScope() {
         });
         if (url === '/api/import-batches') {
           if (reserves++ === 0) await new Promise((resolve) => { release = resolve; });
-          return Response.json({ batch: { batchKey: 'owned-batch', status: 'reserved' } });
+          return Response.json({ batch: { ...reserveScope, batchKey: 'owned-batch', status: 'reserved' } });
         }
         if (url === '/api/import-folder-copies') return Response.json({ folderCopy: { copyKey: 'owned', status: 'copying' } });
         if (url === '/api/import-uploads') {
           return Response.json({ error: 'synthetic upload failure', committed: false }, { status: uploads++ ? 409 : 500 });
         }
-        if (url === '/api/import-batches/owned-batch/cancel') return Response.json({ batch: { batchKey: 'owned-batch', status: 'canceled' } });
+        if (url === '/api/import-batches/owned-batch/cancel') return Response.json({ batch: { ...origin, batchKey: 'owned-batch', status: 'canceled' } });
         if (url === '/api/import-folder-copies/owned/cancel') return Response.json({ folderCopy: { status: 'canceled' } });
         throw new Error('Unexpected fixture request: ' + url);
       },
     });
-    const importApi = load('importApi.ts', { './apiClient': apiClient });
+    const importApi = load('importApi.ts', { './apiClient': apiClient, './importJobStatus': importJobStatusModule });
     const operationApi = { createOperationKey: () => 'owned-batch' };
     const { react, render } = createHookFixture();
     const { useBatchImportTask } = load('useBatchImportTask.ts', {
       react, './apiErrors': errors, './workspaceClient': workspace, './importApi': importApi,
       './batchImportModel': load('batchImportModel.ts'),
-      './importFolderApi': load('importFolderApi.ts', { './apiClient': apiClient }),
+      './importFolderApi': load('importFolderApi.ts', { './apiClient': apiClient, './importApi': importApi }),
       './importJobModel': load('importJobModel.ts', {
+        './importJobStatus': importJobStatusModule,
         './importApi': importApi, './importOptions': load('importOptions.ts'),
         './abortableDelay': load('abortableDelay.ts', {}, { window }),
       }),
@@ -1409,6 +1556,12 @@ async function assertBatchRequestScope() {
       assert.deepEqual(stale.transport, [], 'A stale selection cannot start a new reservation.');
       assert.equal(await attempted, null);
     }
+    const foreign = setup(destination);
+    const wrongScope = foreign.read().run();
+    foreign.releaseReserve();
+    await wrongScope;
+    assert.equal(foreign.read().phase, 'outcome-unknown');
+    assert.deepEqual(foreign.transport.map(({ url }) => url), ['/api/import-batches'], 'A mismatched reservation cannot start uploads.');
     const started = setup();
     const attempt = started.read().run();
     await tick();
@@ -1904,13 +2057,13 @@ async function testBatchFailureStatus() {
   }
   const batchKey = 'batch-test';
   const scope = { workspaceKey: 'main', userWorkspaceKey: 'synthetic' };
-  const preview = jobKey => ({ job: { ...scope, jobKey, status: 'preview-ready', planDigest: 'digest', preview: { headers: ['sku'] } } });
+  const preview = jobKey => ({ job: { ...scope, jobKey, status: 'preview-ready', updatedAt: '2026-01-02', planDigest: 'digest', preview: { headers: ['sku'] } } });
   const success = jobKey => ({ job: { ...preview(jobKey).job, status: 'succeeded' },
     importResult: { tableKey: 'orders', tableName: 'orders', importedRows: 1 } });
   const api = {
     reserveFirstImportBatch: async () => {
       calls.push('reserve');
-      return { batch: { batchKey, status: 'reserved' } };
+      return { batch: { ...scope, batchKey, status: 'reserved' } };
     },
     uploadImportFile: async file => {
       calls.push('upload');
@@ -1922,10 +2075,9 @@ async function testBatchFailureStatus() {
     },
     commitImportJob: async key => { calls.push('commit'); return success(key); },
     cancelImportJob: async key => { calls.push('cleanup:' + key); return {}; },
-    importJobIsTerminal: () => true,
     cancelFirstImportBatch: async key => {
       calls.push('cancel');
-      return { batch: { batchKey: key, status: 'canceled' } };
+      return { batch: { ...scope, batchKey: key, status: 'canceled' } };
     },
   };
   const modules = {
@@ -1942,6 +2094,7 @@ async function testBatchFailureStatus() {
       stableMutationErrorMessage: e => e.message },
   };
   modules['./batchImportModel'] = compile(batchImportModel);
+  modules['./importJobStatus'] = { ...importJobStatusModule, importJobStopsPolling: () => true };
   modules['./importJobModel'] = compile(importJobModel);
   const { ApiResponseError } = modules['./apiErrors'] = compile(fs.readFileSync(path.join(projectRoot, 'frontend/src/apiErrors.ts'), 'utf8'));
   const { useBatchImportTask } = compile(batchImportTask);
@@ -1961,7 +2114,7 @@ async function testBatchFailureStatus() {
     reset();
     api.fetchImportJob = async jobKey => {
       if (status === 'disconnected') throw new Error('response lost');
-      return { job: { jobKey, status } };
+      return { job: { ...scope, jobKey, status, updatedAt: '2026-01-03' } };
     };
     await render().run();
     const task = render();
@@ -2000,6 +2153,39 @@ async function testBatchFailureStatus() {
   api.cancelFirstImportBatch = release;
   api.uploadImportFile = upload;
   reset();
+  const notifyCancel = api.cancelImportJob;
+  let failCancel, failRead, resumeRead, retrySignal;
+  let cancelCalls = 0;
+  api.cancelImportJob = async () => {
+    cancelCalls++;
+    if (cancelCalls === 1) await new Promise((_, reject) => { failCancel = reject; });
+  };
+  api.fetchImportJob = async () => new Promise((_, reject) => { failRead = reject; });
+  const original = render().run();
+  await new Promise(setImmediate);
+  const stopping = render().cancel();
+  await render().cancel();
+  failRead(new Error('original poll disconnected'));
+  await original;
+  assert.equal(render().phase, 'outcome-unknown');
+  api.fetchImportJob = async (key, { signal }) => {
+    retrySignal = signal;
+    await new Promise(resolve => { resumeRead = resolve; });
+    return { job: { ...scope, jobKey: key, status: 'canceled', updatedAt: '2026-01-03' } };
+  };
+  const reconciling = render().run();
+  await new Promise(setImmediate);
+  failCancel(new Error('old cancel response lost'));
+  await stopping;
+  assert.equal(retrySignal.aborted, false, 'A stale cancellation must not abort reconciliation of the same job.');
+  assert.equal(cancelCalls, 1, 'A second stop click must not submit another cancellation.');
+  api.cancelImportJob = notifyCancel;
+  api.fetchImportJob = async key => ({ job: { ...scope, jobKey: key, status: 'canceled', updatedAt: '2026-01-03' } });
+  resumeRead();
+  await reconciling;
+  assert.equal(render().phase, 'failed');
+  assert.equal(await render().release(), true);
+  reset();
   let dropAppend = true;
   api.fetchImportJob = async key => {
     if (key === 'append' && dropAppend) { dropAppend = false; throw new Error('append reply lost'); }
@@ -2009,7 +2195,7 @@ async function testBatchFailureStatus() {
     const retry = calls.includes('complete');
     calls.push('complete');
     if (!retry) throw new Error('completion reply lost');
-    return { batch: { batchKey: key, status: 'completed' } };
+    return { batch: { ...scope, batchKey: key, status: 'completed' } };
   };
   await render().run();
   assert.equal(render().phase, 'outcome-unknown');

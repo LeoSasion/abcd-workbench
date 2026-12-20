@@ -13,7 +13,6 @@ import subprocess
 import threading
 import time
 import uuid
-from copy import deepcopy
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager, nullcontext
@@ -101,7 +100,6 @@ from product_hardening import (
     AUDIT_EVENT_TABLE,
     AuditEventSpec,
     AuditRequestConflict,
-    commit_audited_global_llm_config,
     dashboard_diff_summary,
     dashboard_restore_preview,
     dashboard_snapshot,
@@ -113,8 +111,6 @@ from product_hardening import (
     list_relationship_validation_history,
     public_audit_receipt,
     record_dashboard_version,
-    record_relationship_validation,
-    relationship_validation_receipt_for_audit,
     record_system_event,
     restore_dashboard_version,
     run_audited_dashboard_restore,
@@ -133,15 +129,11 @@ from bi_metadata import (
     insert_table_view,
     read_metric,
     list_theme_palettes,
-    read_theme_palette,
     next_table_view_sort,
     asset_creation_metadata,
     normalize_metric_formula_key,
     plan_recommended_index,
-    delete_theme_palette,
-    upsert_theme_palette,
     upsert_metric_formula_definition,
-    public_llm_status,
     read_navigation_module_identity,
     read_table_view_module_row,
     recommend_relationships,
@@ -149,7 +141,7 @@ from bi_metadata import (
     update_table_view_row,
     upsert_local_secret_row,
 )
-from llm_config_registry import build_global_llm_candidate, initialize_global_llm_config, load_global_llm_private_config
+from llm_config_registry import initialize_global_llm_config
 from llm_client import test_connection as test_llm_config_connection
 from dashboard_pages import new_dashboard_state
 from dashboard_save import DashboardAppendConflict, DashboardSaveError, normalize_canvas_width_mode, prepare_dashboard_save
@@ -168,19 +160,14 @@ from dashboard_schema import (
     upsert_dashboard_config,
 )
 from dashboard_widget_catalog import (
-    build_relationship_widget_migration_plan,
     calculated_field_disable_references,
     calculated_field_usage,
     calculated_field_usage_by_name,
-    find_relationship_widget_usage,
     metric_usage,
-    migrate_relationship_widgets,
 )
 from web_agent.application_service import (
     WebAgentExecutionGrantError,
     authorize_web_agent_execution_grant,
-    build_confirmation_prompt,
-    capture_web_agent_confirmation_high_water,
 )
 from system_status_service import build_system_status, pending_repair_count, validate_system_config
 from export_dashboard_data import build_payload as build_database_payload, load_app_config, write_payload_files
@@ -188,14 +175,11 @@ from view_edits import ViewEditConflict, annotate_view_targets, validate_view_ed
 from import_dashboard_data import (
     ImportValidationError,
     build_post_import_recommendations,
-    build_staged_import_preview,
     delete_import_job,
     execute_staged_import,
     list_import_jobs,
-    replace_schema_plan_revision,
-    stage_uploaded_table,
-    table_import_revision,
 )
+from import_job_plan import import_plan_audit_details, mark_import_job_preview_stale, prepare_worker_import_plan
 from import_job_schema import IMPORT_ACTIVE_STATUSES, IMPORT_TERMINAL_STATUSES, IMPORT_WORKER_STOP_STATUSES
 from import_job_runtime import (
     PROCESS_INSTANCE_KEY,
@@ -205,8 +189,6 @@ from import_job_runtime import (
     ImportRuntimeNotFound,
     assert_first_import_batch_job_allowed,
     assert_import_job_replace_schema_confirmed,
-    calculate_plan_digest,
-    calculate_staging_table_digest,
     cancel_first_import_batch,
     cancel_import_folder_copy,
     cleanup_expired_import_runtime,
@@ -222,8 +204,8 @@ from import_job_runtime import (
     get_upload,
     import_cancel_needs_settlement,
     import_job_needs_worker,
+    import_job_plan_is_current,
     import_job_preview_is_expired,
-    import_job_replace_schema_audit_details,
     import_job_replace_schema_change,
     import_job_replace_schema_is_confirmed,
     import_result_has_pending_postprocess,
@@ -237,12 +219,9 @@ from import_job_runtime import (
     persist_upload_stream,
     read_import_job_recovery_page,
     record_import_job_cancel_request,
+    record_import_job_success,
     reserve_first_import_batch,
-    reusable_import_staging,
-    seal_import_staging,
-    staging_receipt_digest_matches,
     update_import_job,
-    verified_upload_staging_source,
 )
 from talent_map_service import (
     TalentImportError,
@@ -278,25 +257,18 @@ from relationship_effect import (
     RelationshipEditConflict, compare_relationship_mapping, relationship_effect_page,
     relationship_revision, validate_relationship_edit,
 )
+from relationship_service import (
+    RelationshipConflict,
+    delete_reviewed_relationship,
+    normalize_relationship_payload,
+    prepare_relationship_save,
+    relationship_delete_impact,
+)
 from relationship_tools import (
-    VALID_RELATION_JOIN_TYPES,
-    VALID_RELATION_VALIDATION_STATUSES,
     build_relationship_preview,
     build_relationship_query,
-    delete_relationship,
     ensure_relationship_table,
     group_value_sql,
-    normalize_pre_aggregation,
-    normalize_relation_filters,
-    normalize_relationship_talent_sync,
-    persist_relationship,
-    project_relationship_mutation_row,
-    read_relationship_mutation_row,
-    relationship_reference_contract_error,
-    relationship_table_keys,
-    require_pre_aggregation_field_types,
-    relationship_validation_issues,
-    scoped_relationship_signature,
 )
 import apparel_review_plan
 import decision_review
@@ -342,8 +314,6 @@ from operation_runtime import (
     OperationTimedOut,
     OperationScheduler,
     TaskSpec,
-    operation_idempotency_intent_digest,
-    same_task_idempotency_intent,
 )
 from operation_handlers import build_operation_handler_registry
 from web_agent.operation_handlers import (
@@ -431,11 +401,14 @@ from workspace_snapshot import (
     restore_workspace_snapshot,
 )
 from workspace_operation_lock import WorkspaceOperationLockTimeout, workspace_operation_lifecycle
-from settings_registry import (
-    clear_setting_overrides,
-    load_settings_state,
-    save_setting_overrides,
-    setting_overrides_intent_digest,
+from settings_registry import SETTING_SCOPES, load_settings_state
+from settings_service import (
+    GlobalModelCommitError,
+    SettingsAudit,
+    apply_theme_change,
+    commit_preferences,
+    save_global_model_settings,
+    validate_preference_theme,
 )
 from web_agent.runs import (
     WebAgentRunError,
@@ -443,7 +416,6 @@ from web_agent.runs import (
     WebAgentRunStore,
     connection_scope as agent_run_connection_scope,
     ensure_web_agent_run_tables,
-    get_scoped_request_run as get_web_agent_request_run,
     get_scoped_run as get_web_agent_run_record,
     read_scoped_run_update as read_web_agent_run_update,
     list_scoped_runs as list_web_agent_runs,
@@ -456,16 +428,8 @@ from web_agent.sessions import (
     read_session_for_restore as read_web_agent_session_for_restore,
     save_session as save_web_agent_session,
 )
-from web_agent.workflow import (
-    WebAgentWorkflowError,
-    begin_verification,
-    confirm_action,
-    confirm_match,
-    new_workflow,
-    normalize_selection,
-    public_workflow,
-    update_selection,
-)
+from web_agent.run_submission import RunSubmission
+from web_agent.workflow import WebAgentWorkflowError
 from business_knowledge import (
     BusinessKnowledgeError,
     build_business_context,
@@ -2977,11 +2941,6 @@ def _run_persistent_import_job_owned(
         # block so planning, recovery snapshot and commit keep one lock order.
         with workspace_operation_lifecycle(ROOT, user_workspace_key, workspace_key):
             store = _persistent_import_store(database_path, user_workspace_key, workspace_key)
-            planned_job: dict[str, Any] = {}
-            planned_upload: dict[str, Any] = {}
-            staging: dict[str, Any] = {}
-            planned_in_current_lock = False
-
             # Parse and plan first, persist the reusable staging state, then close
             # the workspace connection.  DuckDB snapshots cannot safely open a
             # second physical connection while the import connection is alive.
@@ -2992,14 +2951,11 @@ def _run_persistent_import_job_owned(
                 if job.get("cancelRequested"):
                     raise OperationCanceled("导入已取消")
                 pending_postprocess = job["status"] == "succeeded" and import_result_has_pending_postprocess(job.get("result"))
-                if pending_postprocess:
-                    planned_job = dict(job)
-                if job["status"] in IMPORT_WORKER_STOP_STATUSES:
-                    if not pending_postprocess:
-                        return
+                if job["status"] in IMPORT_WORKER_STOP_STATUSES and not pending_postprocess:
+                    return
                 if job["status"] != "succeeded":
                     assert_first_import_batch_job_allowed(connection, job)
-                if planned_job:
+                if pending_postprocess:
                     connection.commit()
                 else:
                     operation = _ensure_import_operation(
@@ -3007,138 +2963,14 @@ def _run_persistent_import_job_owned(
                         job,
                         force_new=interrupted_job(job),
                     )
-                    update_import_job(
-                        connection,
-                        job_key,
-                        user_workspace_key,
-                        workspace_key,
-                        worker_instance=PROCESS_INSTANCE_KEY,
-                        message="正在准备导入",
-                        stage="staging",
-                        progress=2,
+                    plan = prepare_worker_import_plan(
+                        connection, job, project_root=ROOT, store=store, operation=operation,
                     )
-                    connection.commit()
-                    operation.progress("staging", 2, "正在准备上传暂存")
+                    if plan is None:
+                        return
+                    planned_job, planned_upload, planned_in_current_lock = plan
 
-                    upload = get_upload(
-                        connection,
-                        job["uploadToken"],
-                        user_workspace_key,
-                        workspace_key,
-                        allow_expired=True,
-                        project_root=ROOT,
-                        ensure_tables=False,
-                    )
-                    staging = reusable_import_staging(
-                        connection, upload, str(job["stagingTable"]), sealed=job["status"] == "committing",
-                    )
-                    if staging is None:
-                        with verified_upload_staging_source(upload, project_root=ROOT) as (
-                            staging_source,
-                            verified_upload_digest,
-                        ):
-                            with operation.database_connection(connection):
-                                staged = stage_uploaded_table(
-                                    connection,
-                                    str(job["stagingTable"]),
-                                    str(upload["filename"]),
-                                    staging_source,
-                                    operation,
-                                    import_engine=store.import_engine(),
-                                    allowed_root=staging_source.parent,
-                                )
-                        staging = seal_import_staging(
-                            connection, str(upload["uploadToken"]), user_workspace_key, workspace_key,
-                            str(job["stagingTable"]), staged, verified_upload_digest,
-                        )
-                        connection.commit()
-
-                    job = get_import_job(connection, job_key, user_workspace_key, workspace_key, ensure_tables=False)
-                    if job["status"] != "committing":
-                        operation.progress("planning", 45, "正在计算导入计划")
-                        update_import_job(
-                            connection,
-                            job_key,
-                            user_workspace_key,
-                            workspace_key,
-                            status="planning",
-                            stage="planning",
-                            progress=45,
-                            message="正在计算导入计划",
-                            worker_instance=PROCESS_INSTANCE_KEY,
-                        )
-                        connection.commit()
-                        job = get_import_job(connection, job_key, user_workspace_key, workspace_key, ensure_tables=False)
-                        preview, target_revision = build_staged_import_preview(
-                            connection,
-                            str(job["stagingTable"]),
-                            str(upload["filename"]),
-                            action=str(job["action"]),
-                            target_table_key=str(job["tableKey"]),
-                            unique_fields=list(job["uniqueFields"]),
-                            conflict_rule=str(job["conflictRule"]),
-                            compute_target_revision=job["execution"] == "preview",
-                        )
-                        plan_digest = calculate_plan_digest(
-                            job,
-                            preview,
-                            target_revision,
-                            str(staging.get("stagingDigest") or ""),
-                        )
-                        schema_confirmation_required = bool(
-                            isinstance(preview.get("schemaChange"), dict)
-                            and preview["schemaChange"].get("kind") == "replace-schema"
-                            and preview["schemaChange"].get("confirmationRequired") is True
-                        )
-                        if job["execution"] == "preview" or schema_confirmation_required:
-                            update_import_job(
-                                connection,
-                                job_key,
-                                user_workspace_key,
-                                workspace_key,
-                                status="preview-ready",
-                                stage="preview-ready",
-                                progress=100,
-                                message=(
-                                    "替换整表字段发生变化，等待显式确认"
-                                    if schema_confirmation_required
-                                    else "预演完成，等待确认"
-                                ),
-                                preview=preview,
-                                plan_digest=plan_digest,
-                                target_revision=target_revision,
-                                error={},
-                                worker_instance=PROCESS_INSTANCE_KEY,
-                            )
-                            connection.commit()
-                            operation.succeed(
-                                {"jobKey": job_key, "planDigest": plan_digest, "preview": preview},
-                                "导入预演完成",
-                            )
-                            return
-                        planned_in_current_lock = True
-                        update_import_job(
-                            connection,
-                            job_key,
-                            user_workspace_key,
-                            workspace_key,
-                            status="committing",
-                            stage="committing",
-                            progress=55,
-                            message="导入计划已确认，正在写入",
-                            preview=preview,
-                            plan_digest=plan_digest,
-                            target_revision=target_revision,
-                            error={},
-                            worker_instance=PROCESS_INSTANCE_KEY,
-                        )
-                        connection.commit()
-                        job = get_import_job(connection, job_key, user_workspace_key, workspace_key, ensure_tables=False)
-
-                    planned_job = dict(job)
-                    planned_upload = dict(upload)
-
-            if planned_job.get("status") == "succeeded":
+            if pending_postprocess:
                 _run_import_postprocess(database_path, user_workspace_key, workspace_key, job_key)
                 return
 
@@ -3191,59 +3023,15 @@ def _run_persistent_import_job_owned(
                 ):
                     raise ImportRuntimeConflict("导入暂存已变化或不存在，请重新上传")
                 staging = upload.get("staging") if isinstance(upload.get("staging"), dict) else {}
-                upload_digest = str(upload.get("sha256") or "")
-                stored_staging_digest = str(staging.get("stagingDigest") or "")
-                try:
-                    actual_staging_digest = calculate_staging_table_digest(
-                        connection,
-                        str(job["stagingTable"]),
-                    )
-                except Exception as error:
-                    raise ImportRuntimeConflict(
+                if not import_job_plan_is_current(
+                    connection, job, upload,
+                    validate_target_revision=not planned_in_current_lock,
+                    staging_error=ImportRuntimeConflict(
                         "导入暂存摘要缺失或不一致，请重新上传",
                         {"code": "IMPORT_STAGING_DIGEST_MISMATCH"},
-                    ) from error
-                if not (
-                    staging.get("status") == "ready"
-                    and upload_digest
-                    and stored_staging_digest
-                    and staging_receipt_digest_matches(upload_digest, str(staging.get("uploadDigest") or ""))
-                    and staging_receipt_digest_matches(stored_staging_digest, actual_staging_digest)
+                    ),
                 ):
-                    raise ImportRuntimeConflict(
-                        "导入暂存摘要缺失或不一致，请重新上传",
-                        {"code": "IMPORT_STAGING_DIGEST_MISMATCH"},
-                    )
-                sealed_schema_change = import_job_replace_schema_change(job)
-                current_revision = (
-                    str(job["targetRevision"])
-                    if planned_in_current_lock
-                    else replace_schema_plan_revision(connection, str(job["tableKey"]), sealed_schema_change)
-                    if sealed_schema_change
-                    else table_import_revision(connection, str(job["tableKey"]))
-                    if job["action"] != "create"
-                    else "new-table"
-                )
-                recomputed_plan_digest = calculate_plan_digest(
-                    job,
-                    dict(job.get("preview") or {}),
-                    current_revision,
-                    actual_staging_digest,
-                )
-                if (
-                    current_revision != str(job["targetRevision"])
-                    or recomputed_plan_digest != str(job["planDigest"])
-                ):
-                    update_import_job(
-                        connection,
-                        job_key,
-                        user_workspace_key,
-                        workspace_key,
-                        status="preview-stale",
-                        stage="preview-stale",
-                        message="目标数据在预演后已变化，请重新预演",
-                        error={"code": "IMPORT_PREVIEW_STALE", "message": "目标数据在预演后已变化"},
-                    )
+                    mark_import_job_preview_stale(connection, job)
                     connection.commit()
                     stale_error = ImportRuntimeConflict("目标数据在预演后已变化，请重新预演")
                     operation.fail(stale_error)
@@ -3269,11 +3057,7 @@ def _run_persistent_import_job_owned(
                         "uniqueFields": list(job["uniqueFields"]),
                         "conflictRule": str(job["conflictRule"]),
                         "planDigest": str(job["planDigest"]),
-                        **import_job_replace_schema_audit_details(job),
-                        **({
-                            "recoverySnapshotKey": recovery_snapshot["snapshotKey"],
-                            "recoverySnapshotDigest": recovery_snapshot["manifestSha256"],
-                        } if recovery_snapshot else {}),
+                        **import_plan_audit_details(job, recovery_snapshot),
                     },
                 )
                 operation.progress("writing", 62, "正在写入数据")
@@ -3300,7 +3084,7 @@ def _run_persistent_import_job_owned(
                             operation_context=operation,
                             request_key=audit_spec.request_key,
                             include_recommendations=False,
-                            confirm_replace_schema=bool(sealed_schema_change),
+                            confirm_replace_schema=bool(import_job_replace_schema_change(job)),
                         )
                     target_table_key = str(result.get("tableKey") or job["tableKey"])
                     record_system_event(
@@ -3321,32 +3105,13 @@ def _run_persistent_import_job_owned(
                     mutation_result = {"importResult": prior_result, "relationshipValidationReceipts": []}
                 else:
                     mutation_result = dict(outcome.value)
-                stored_job_result = job.get("result") if isinstance(job.get("result"), dict) else {}
-                schema_confirmation = (
-                    dict(stored_job_result.get("schemaConfirmation"))
-                    if isinstance(stored_job_result.get("schemaConfirmation"), dict)
-                    else None
-                )
-                result_payload = {
-                    **mutation_result,
-                    "schemaConfirmation": schema_confirmation,
-                    "recoverySnapshot": public_workspace_snapshot(recovery_snapshot) if recovery_snapshot else None,
-                    "warnings": list(staging.get("warnings") or []),
-                    "postprocess": {"status": "pending", "updatedAt": datetime.now().isoformat(timespec="seconds")},
-                    "audit": outcome.receipt(),
-                    "committed": True,
-                }
-                update_import_job(
+                result_payload = record_import_job_success(
                     connection,
-                    job_key,
-                    user_workspace_key,
-                    workspace_key,
-                    status="succeeded",
-                    stage="succeeded",
-                    progress=100,
-                    message="导入完成",
-                    result=result_payload,
-                    error={},
+                    job,
+                    mutation_result,
+                    recovery_snapshot=public_workspace_snapshot(recovery_snapshot) if recovery_snapshot else None,
+                    warnings=list(staging.get("warnings") or []),
+                    audit=outcome.receipt(),
                     worker_instance=PROCESS_INSTANCE_KEY,
                 )
                 connection.commit()
@@ -6876,6 +6641,14 @@ class DashboardHandler(LocalRequestHandler):
         except AssetProvenanceError as error:
             self.send_json({"error": str(error)}, status=400)
 
+    def settings_audit(self, payload: dict[str, Any], prefix: str) -> SettingsAudit:
+        return SettingsAudit(
+            request_key=self.audit_request_key(payload, prefix),
+            actor=self.request_actor(),
+            role=self.request_role(),
+            source="frontend",
+        )
+
     def update_preferences(self) -> None:
         if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以修改设置"):
             return
@@ -6885,103 +6658,52 @@ class DashboardHandler(LocalRequestHandler):
             return
         scope = str(payload.get("scope") or "workspace").strip().lower()
         action = str(payload.get("action") or "save").strip().lower()
-        preferences_payload = payload.get("preferences", payload)
-        if not isinstance(preferences_payload, dict):
+        updates = payload.get("preferences", payload)
+        if not isinstance(updates, dict):
             self.send_json({"error": "preferences 必须是对象"}, status=400)
             return
-        if scope not in {"global", "user", "workspace"}:
+        if scope not in SETTING_SCOPES:
             self.send_json({"error": f"不支持的设置层级：{scope}"}, status=400)
             return
-        enhancement_key = str(preferences_payload.get("domainEnhancementPackKey", "") or "").strip().lower()
-        valid_enhancement_keys = {
-            NO_DOMAIN_PACK,
-            *(
-                item["packKey"]
-                for item in list_web_agent_domain_pack_catalog(
-                    scope=WebAgentDomainPackScope(
-                        active_user_workspace_key(),
-                        active_workspace_key(),
-                    )
-                )["packs"]
-            ),
-        }
-        if enhancement_key and enhancement_key not in valid_enhancement_keys:
+        user_key, workspace_key = active_user_workspace_key(), active_workspace_key()
+        enhancement_key = str(updates.get("domainEnhancementPackKey") or "").strip().lower()
+        catalog = list_web_agent_domain_pack_catalog(scope=WebAgentDomainPackScope(user_key, workspace_key))
+        if enhancement_key and enhancement_key != NO_DOMAIN_PACK and not any(
+            item["packKey"] == enhancement_key for item in catalog["packs"]
+        ):
             self.send_json({"error": f"领域增强包不存在或不可用：{enhancement_key}"}, status=400)
             return
         with open_connection() as connection:
             themes = list_theme_palettes(connection)
-            valid_themes = {item["themeKey"] for item in themes}
-            theme_key = str(preferences_payload.get("themeKey", "") or "").strip()
-            if theme_key and theme_key not in valid_themes:
-                self.send_json({"error": f"主题不存在或未启用：{theme_key}"}, status=400)
-                return
-            if scope != "workspace" and theme_key:
-                selected_theme = next((item for item in themes if item["themeKey"] == theme_key), None)
-                if selected_theme and str(selected_theme.get("createdBy") or "system") != "system":
-                    self.send_json({"error": "全局和用户设置只能选择内置主题；自定义主题属于当前沙盒"}, status=400)
+            theme_key = str(updates.get("themeKey") or "").strip()
+            if theme_key:
+                try:
+                    validate_preference_theme(themes, theme_key, scope)
+                except ValueError as error:
+                    self.send_json({"error": str(error)}, status=400)
                     return
             connection.commit()
-        scope_object_key = (
-            "global" if scope == "global"
-            else active_user_workspace_key() if scope == "user"
-            else active_workspace_key()
-        )
-        audit_spec = self.audit_event_spec(
-            payload,
-            request_prefix=f"settings-{scope}-{action}",
-            object_type="settings",
-            object_key=scope_object_key,
-            action=f"{action}-{scope}",
-            details={
-                "scope": scope,
-                "keys": sorted(
-                    str(key) for key in preferences_payload
-                    if key not in {"requestKey", "requestId", "actionLogKey"}
-                ),
-            },
-            user_workspace_key="global" if scope == "global" else active_user_workspace_key(),
-            workspace_key="registry" if scope in {"global", "user"} else active_workspace_key(),
-        )
-        # Catalog initialization can migrate legacy credentials in its own transaction.
-        settings_context = workspace_settings_context(
-            ROOT, DB_PATH, active_user_workspace_key(), active_workspace_key()
-        )
-        registry_path = credential_database_path(ROOT)
-        with closing(sqlite3.connect(registry_path, timeout=30)) as registry_connection:
-            registry_connection.row_factory = sqlite3.Row
-            if action == "clear":
-                mutation = lambda target: clear_setting_overrides(
-                    ROOT, DB_PATH, active_user_workspace_key(), active_workspace_key(), scope,
-                    connection=target,
-                )
-            else:
-                mutation = lambda target: save_setting_overrides(
-                    ROOT, DB_PATH, active_user_workspace_key(), active_workspace_key(), scope,
-                    preferences_payload, connection=target,
-                )
-            try:
-                outcome = run_control_plane_audited_mutation(
-                    registry_connection, audit_spec, mutation,
-                    settings_intent_digest=(
-                        None if action == "clear" else setting_overrides_intent_digest(scope, preferences_payload)
-                    ),
-                )
-            except AuditRequestConflict as error:
-                self.send_audited_mutation_error(error, "保存偏好设置失败：")
-                return
-            registry_connection.commit()
-        settings = outcome.value or load_settings_state(
-            ROOT, DB_PATH, active_user_workspace_key(), active_workspace_key()
-        )
+
+        # Resolve the catalog before the audit transaction, as it may migrate legacy credentials.
+        context = workspace_settings_context(ROOT, DB_PATH, user_key, workspace_key)
+        try:
+            settings, audit = commit_preferences(
+                ROOT, DB_PATH, user_key, workspace_key,
+                audit=self.settings_audit(payload, f"settings-{scope}-{action}"),
+                scope=scope, action=action, updates=updates,
+            )
+        except AuditRequestConflict as error:
+            self.send_audited_mutation_error(error, "保存偏好设置失败：")
+            return
         self.send_committed_settings_receipt(
             {
                 "savedPreferences": settings["effective"],
                 "savedPreferenceScope": scope,
-                "audit": outcome.receipt(),
+                "audit": audit,
             },
             config_fallback={
                 "preferences": settings["effective"],
-                "preferenceSettings": {**settings, "context": settings_context},
+                "preferenceSettings": {**settings, "context": context},
             },
             committed_message="偏好设置已更新",
         )
@@ -7013,46 +6735,28 @@ class DashboardHandler(LocalRequestHandler):
     def update_llm_config(self) -> None:
         if not DashboardHandler.require_owner_role(self, "只有用户工作区所有者可以修改全局模型配置"):
             return
-        try:
-            payload = self.read_json_body()
-            api_key = str(payload.get("apiKey") or "").strip()
-            model_variant = str(payload.get("modelVariant") or "").strip().lower()
-            initialize_global_llm_config(ROOT)
-            candidate = build_global_llm_candidate(
-                ROOT,
-                api_key=api_key,
-                model_variant=model_variant,
-            )
+
+        def test_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
             if not candidate.get("apiKey"):
                 raise ValueError("请填写 DeepSeek API Key")
-            connection_test = test_llm_config_connection(candidate, timeout=30)
-            try:
-                outcome = commit_audited_global_llm_config(
-                    ROOT,
-                    request_key=self.audit_request_key(payload, "llm-config-save"),
-                    actor=self.request_actor(),
-                    role=self.request_role(),
-                    source="frontend",
-                    api_key=api_key,
-                    model_variant=model_variant,
-                    candidate=candidate,
-                    bind_tested_values=True,
-                    connection_test_passed=True,
-                )
-            except sqlite3.IntegrityError:
-                self.send_audited_mutation_error(
-                    RuntimeError("模型配置与审计均未提交"),
-                    "保存模型配置失败：",
-                )
-                return
-            SYSTEM_STATUS_CACHE.clear()
-            saved_config = outcome.value or load_global_llm_private_config(ROOT)
-            saved_status = public_llm_status(saved_config)
-            receipt = {
-                "savedLlmStatus": saved_status,
-                "llmTest": connection_test,
-                "audit": outcome.receipt(),
-            }
+            return test_llm_config_connection(candidate, timeout=30)
+
+        try:
+            payload = self.read_json_body()
+            result = save_global_model_settings(
+                ROOT,
+                audit=self.settings_audit(payload, "llm-config-save"),
+                api_key=str(payload.get("apiKey") or "").strip(),
+                model_variant=str(payload.get("modelVariant") or "").strip().lower(),
+                test_candidate=test_candidate,
+                invalidate_status=SYSTEM_STATUS_CACHE.clear,
+            )
+        except GlobalModelCommitError:
+            self.send_audited_mutation_error(
+                RuntimeError("模型配置与审计均未提交"),
+                "保存模型配置失败：",
+            )
+            return
         except json.JSONDecodeError:
             self.send_json({"error": "JSON 格式错误"}, status=400)
             return
@@ -7061,8 +6765,8 @@ class DashboardHandler(LocalRequestHandler):
             return
 
         self.send_committed_settings_receipt(
-            receipt,
-            config_fallback={"llmStatus": saved_status},
+            {"savedLlmStatus": result.status, "llmTest": result.test, "audit": result.audit},
+            config_fallback={"llmStatus": result.status},
             committed_message="模型配置已保存",
         )
 
@@ -7073,52 +6777,15 @@ class DashboardHandler(LocalRequestHandler):
         action = str(payload.get("action") or "upsert").strip()
         try:
             with open_connection() as connection:
-                if action == "delete":
-                    theme_key = str(payload.get("themeKey") or "").strip()
-                    audit_spec = self.audit_event_spec(
-                        payload,
-                        request_prefix="theme-delete",
-                        object_type="theme-palette",
-                        object_key=theme_key,
-                        action="delete",
-                        details={"themeKey": theme_key},
-                    )
-                    outcome = run_audited_mutation(
-                        connection, audit_spec,
-                        lambda target: delete_theme_palette(target, theme_key),
-                    )
-                    receipt = {"deletedThemePalette": outcome.value or {"themeKey": theme_key, "replayed": True}}
-                else:
-                    if action not in {"upsert", "save"}:
-                        self.send_json({"error": f"未知主题操作：{action}"}, status=400)
-                        return
-                    theme_payload = payload.get("theme", payload)
-                    if not isinstance(theme_payload, dict):
-                        self.send_json({"error": "theme 必须是对象"}, status=400)
-                        return
-                    theme_key = str(theme_payload.get("themeKey") or "").strip()
-                    audit_spec = self.audit_event_spec(
-                        payload,
-                        request_prefix="theme-save",
-                        object_type="theme-palette",
-                        object_key=theme_key,
-                        action="save",
-                        details={"themeKey": theme_key, "name": str(theme_payload.get("name") or "").strip()},
-                    )
-                    outcome = run_audited_mutation(
-                        connection, audit_spec,
-                        lambda target: upsert_theme_palette(target, theme_payload),
-                    )
-                    saved = outcome.value
-                    if saved is None:
-                        saved = read_theme_palette(connection, theme_key)
-                    if saved is None:
-                        raise RuntimeError("主题幂等重放后无法恢复结果")
-                    receipt = {"savedThemePalette": saved}
+                receipt = apply_theme_change(
+                    connection, active_user_workspace_key(), active_workspace_key(),
+                    audit=self.settings_audit(payload, "theme-delete" if action == "delete" else "theme-save"),
+                    action=action,
+                    theme=payload if action == "delete" else payload.get("theme", payload),
+                )
                 dashboard_data = build_payload(connection)
                 write_payload_files(dashboard_data)
                 dashboard_data.update(receipt)
-                dashboard_data["audit"] = outcome.receipt()
                 response_json = _encode_response_json(dashboard_data)
         except ValueError as error:
             self.send_json({"error": str(error)}, status=400)
@@ -7674,235 +7341,25 @@ class DashboardHandler(LocalRequestHandler):
     def create_web_agent_run(self) -> None:
         try:
             payload = self.read_json_body()
-            idempotency_request = deepcopy(payload)
             initialize_web_agent_service(active_db_path())
-            event_type = str(payload.get("eventType") or "start-request").strip()
-            session_key = str(payload.get("sessionKey") or "").strip() or f"session_{uuid.uuid4().hex}"
-            request_id = str(payload.get("requestId") or "").strip()
-            keep_session = bool(payload.get("keepSession"))
-            request_actor = self.request_actor()
-            request_role = self.request_role()
-            run_kinds = {
-                "start-request": "web-agent.ask",
-                "update-selection": "web-agent.match-update",
-                "confirm-match": "web-agent.plan",
-                "confirm-action": "web-agent.action-confirmation",
-                "action-result": "web-agent.action-result",
-            }
-            run_kind = run_kinds.get(event_type)
-            if not run_kind:
-                raise WebAgentWorkflowError("WORKFLOW_EVENT_INVALID", f"不支持的工作流事件：{event_type}")
             user_workspace_key = active_user_workspace_key()
             workspace_key = active_workspace_key()
-            idempotency_digest = (
-                operation_idempotency_intent_digest({
-                    "schema": "abcd.web-agent.run-idempotency-intent.v1",
-                    "kind": run_kind,
-                    "scope": {
-                        "userWorkspaceKey": user_workspace_key,
-                        "workspaceKey": workspace_key,
-                        "actor": request_actor,
-                        "role": request_role,
-                    },
-                    "request": idempotency_request,
-                })
-                if request_id
-                else ""
+            submission = RunSubmission(
+                payload,
+                user_workspace_key=user_workspace_key,
+                workspace_key=workspace_key,
+                actor=self.request_actor(),
+                role=self.request_role(),
             )
-            if request_id:
+            if submission.request_id:
                 with open_connection() as connection:
-                    replay_run = get_web_agent_request_run(
-                        connection,
-                        request_id,
-                        user_workspace_key=user_workspace_key,
-                        workspace_key=workspace_key,
-                        actor=request_actor,
-                        role=request_role,
-                    )
-                if replay_run:
-                    stored_spec_value = (
-                        replay_run.get("taskSpec")
-                        if isinstance(replay_run.get("taskSpec"), dict)
-                        else {}
-                    )
-                    try:
-                        stored_spec = TaskSpec.from_mapping(stored_spec_value)
-                        requested_spec = TaskSpec.create(
-                            operation_key="run_idempotency_probe",
-                            user_workspace_key=user_workspace_key,
-                            workspace_key=workspace_key,
-                            kind=run_kind,
-                            persistence_policy="durable",
-                            request_id=request_id,
-                            idempotency_digest=idempotency_digest,
-                            actor=request_actor,
-                            role=request_role,
-                        )
-                    except Exception as error:
-                        raise OperationConflict("requestId 的既有幂等意图无效") from error
-                    if not same_task_idempotency_intent(stored_spec, requested_spec):
-                        raise OperationConflict("requestId 已用于不同幂等意图")
-                    stored_request = replay_run.get("request") if isinstance(replay_run.get("request"), dict) else {}
-                    stored_result = replay_run.get("result") if isinstance(replay_run.get("result"), dict) else {}
-                    response_workflow = (
-                        stored_result.get("workflowState")
-                        if isinstance(stored_result.get("workflowState"), dict)
-                        else stored_result.get("workflow")
-                        if isinstance(stored_result.get("workflow"), dict)
-                        else stored_request.get("workflowState")
-                        if isinstance(stored_request.get("workflowState"), dict)
-                        else {}
-                    )
-                    if not response_workflow:
-                        raise OperationConflict("requestId 的既有 WebAgent 工作流回执不完整")
-                    self.send_json({
-                        "agentRun": replay_run,
-                        "workflow": public_workflow(response_workflow),
-                        "session": {
-                            "sessionKey": str(replay_run.get("sessionKey") or session_key),
-                            "keep": bool(stored_request.get("keepSession")),
-                        },
-                        "created": False,
-                    }, status=200)
+                    replay = submission.replay(connection)
+                if replay is not None:
+                    self.send_json(replay, status=200)
                     return
-            selection = normalize_selection(payload.get("selection") if isinstance(payload.get("selection"), dict) else {})
-            previous_run: dict[str, Any] | None = None
-            previous_result: dict[str, Any] = {}
-            previous_agent_ask: dict[str, Any] = {}
-            previous_workflow: dict[str, Any] = {}
-            action: dict[str, Any] = {}
-            action_key = ""
-            execution: dict[str, Any] = {}
 
-            if event_type != "start-request":
-                previous_run_key = str(payload.get("previousRunKey") or "").strip()
-                if not previous_run_key:
-                    raise WebAgentRunError("RUN_PREVIOUS_REQUIRED", "缺少上一阶段任务", status=400)
-                with open_connection() as connection:
-                    previous_run = get_web_agent_run_record(
-                        connection,
-                        previous_run_key,
-                        user_workspace_key=active_user_workspace_key(),
-                        workspace_key=active_workspace_key(),
-                        actor=request_actor,
-                        role=request_role,
-                    )
-                if not previous_run or previous_run.get("sessionKey") != session_key:
-                    raise WebAgentRunError("RUN_NOT_FOUND", "未找到当前会话的上一阶段任务", status=404)
-                previous_task_spec = (
-                    previous_run.get("taskSpec")
-                    if isinstance(previous_run.get("taskSpec"), dict)
-                    else {}
-                )
-                previous_scope = (
-                    previous_task_spec.get("scope")
-                    if isinstance(previous_task_spec.get("scope"), dict)
-                    else {}
-                )
-                if (
-                    str(previous_scope.get("actor") or "").strip() != request_actor
-                    or str(previous_scope.get("role") or "").strip().lower() != request_role
-                ):
-                    raise WebAgentRunError(
-                        "RUN_SUBJECT_CHANGED",
-                        "WebAgent 工作流操作者或角色已变化，请由当前主体重新发起",
-                        status=409,
-                    )
-                previous_result = previous_run.get("result") if isinstance(previous_run.get("result"), dict) else {}
-                previous_agent_ask = previous_result.get("agentAsk") if isinstance(previous_result.get("agentAsk"), dict) else {}
-                previous_workflow = (
-                    previous_result.get("workflowState")
-                    if isinstance(previous_result.get("workflowState"), dict)
-                    else previous_result.get("workflow") if isinstance(previous_result.get("workflow"), dict) else {}
-                )
-                if not previous_agent_ask or not previous_workflow:
-                    raise WebAgentRunError("RUN_RESULT_INCOMPLETE", "上一阶段结果不完整，请重新分析", status=409)
-
-            if event_type == "start-request":
-                prompt = str(payload.get("prompt") or "").strip()
-                if not prompt:
-                    raise WebAgentRunError("AGENT_PROMPT_REQUIRED", "请输入分析需求", status=400)
-                if len(prompt) > 2000:
-                    raise WebAgentRunError("AGENT_PROMPT_TOO_LONG", "分析需求过长，请控制在 2000 字以内", status=400)
-                workflow = new_workflow(prompt=prompt, selection=selection)
-                run_kind = "web-agent.ask"
-                title = "理解分析需求"
-            elif event_type == "update-selection":
-                workflow = update_selection(previous_workflow, selection)
-                prompt = str(previous_agent_ask.get("question") or previous_run.get("request", {}).get("prompt") or "")
-                run_kind = "web-agent.match-update"
-                title = "更新匹配对象"
-            elif event_type == "confirm-match":
-                workflow = update_selection(previous_workflow, selection)
-                expected_digest = str(payload.get("selectionDigest") or "").strip()
-                if not expected_digest:
-                    expected_digest = str(workflow.get("selectionDigest") or "")
-                workflow = confirm_match(workflow, expected_selection_digest=expected_digest)
-                prompt = build_confirmation_prompt(
-                    str(previous_agent_ask.get("question") or previous_run.get("request", {}).get("prompt") or ""),
-                    previous_agent_ask,
-                    selection,
-                )
-                run_kind = "web-agent.plan"
-                title = "生成分析计划"
-            elif event_type == "confirm-action":
-                if request_role not in {"owner", "editor"}:
-                    raise WebAgentRunError(
-                        "WORKSPACE_ROLE_FORBIDDEN",
-                        "查看者不能确认 WebAgent 操作",
-                        status=403,
-                    )
-                action = payload.get("action") if isinstance(payload.get("action"), dict) else {}
-                action_key = str(payload.get("actionKey") or "").strip()
-                workflow = confirm_action(
-                    previous_workflow,
-                    expected_plan_digest=str(payload.get("planDigest") or "").strip(),
-                    action_key=action_key,
-                    action=action,
-                )
-                with open_connection() as connection:
-                    workflow["confirmationHighWater"] = capture_web_agent_confirmation_high_water(
-                        connection,
-                        action,
-                        action_key=action_key,
-                        user_workspace_key=active_user_workspace_key(),
-                        workspace_key=active_workspace_key(),
-                        actor=request_actor,
-                        role=request_role,
-                    )
-                prompt = str(previous_agent_ask.get("question") or previous_run.get("request", {}).get("prompt") or "")
-                run_kind = "web-agent.action-confirmation"
-                title = "确认执行操作"
-            elif event_type == "action-result":
-                action = payload.get("action") if isinstance(payload.get("action"), dict) else {}
-                action_key = str(payload.get("actionKey") or "").strip()
-                execution = payload.get("execution") if isinstance(payload.get("execution"), dict) else {}
-                workflow = begin_verification(
-                    previous_workflow,
-                    action_key=action_key,
-                    action=action,
-                    # This event can only verify a previously audited mutation;
-                    # it does not authorize a new business side effect.
-                    allow_expired=True,
-                )
-                prompt = str(previous_agent_ask.get("question") or previous_run.get("request", {}).get("prompt") or "")
-                run_kind = "web-agent.action-result"
-                title = "验证操作结果"
-            else:
-                raise WebAgentWorkflowError("WORKFLOW_EVENT_INVALID", f"不支持的工作流事件：{event_type}")
-
+            request = submission.prepare(open_connection)
             database_path = active_db_path().resolve()
-            run_request = {
-                "eventType": event_type,
-                "prompt": prompt,
-                "selection": selection,
-                "keepSession": keep_session,
-                "previousRunKey": previous_run.get("runKey") if previous_run else "",
-                "actionKey": action_key,
-                "action": action,
-                "execution": execution,
-                "workflowState": workflow,
-            }
             operation_key = f"run_{uuid.uuid4().hex}"
             settings, context_receipt = load_web_agent_operation_context(
                 ROOT,
@@ -7916,67 +7373,18 @@ class DashboardHandler(LocalRequestHandler):
                 workspace_key,
                 context_receipt=context_receipt,
             )
-            operation, created = scheduler.submit(TaskSpec.create(
-                operation_key=operation_key,
-                user_workspace_key=user_workspace_key,
-                workspace_key=workspace_key,
-                kind=run_kind,
-                payload={
-                    "_agentRun": {
-                        "sessionKey": session_key,
-                        "workflowKey": str(workflow["workflowKey"]),
-                        "title": title,
-                        "stage": str(workflow["stage"]),
-                        "startMessage": "正在启动 AI 分析",
-                    },
-                    "request": run_request,
-                },
-                timeout_seconds=120,
-                backend_policy="thread",
-                persistence_policy="durable",
-                request_id=request_id,
-                idempotency_digest=idempotency_digest,
-                context_digest=build_web_agent_operation_context_digest(
-                    database_path,
-                    settings=settings,
-                    web_agent_context_receipt=context_receipt,
-                ),
-                actor=request_actor,
-                role=request_role,
-            ), dispatch=True)
-            with open_connection() as connection:
-                run = get_web_agent_run_record(
-                    connection,
-                    operation["operationKey"],
-                    user_workspace_key=active_user_workspace_key(),
-                    workspace_key=workspace_key,
-                    actor=request_actor,
-                    role=request_role,
-                )
-            if not run:
-                raise WebAgentRunError("RUN_NOT_FOUND", "任务提交后未找到持久记录", status=500)
-
-            stored_request = run.get("request") if isinstance(run.get("request"), dict) else {}
-            stored_result = run.get("result") if isinstance(run.get("result"), dict) else {}
-            response_workflow = (
-                stored_result.get("workflowState")
-                if isinstance(stored_result.get("workflowState"), dict)
-                else stored_result.get("workflow")
-                if isinstance(stored_result.get("workflow"), dict)
-                else stored_request.get("workflowState")
-                if isinstance(stored_request.get("workflowState"), dict)
-                else workflow
+            digest = build_web_agent_operation_context_digest(
+                database_path, settings=settings, web_agent_context_receipt=context_receipt,
             )
-            response_session_key = str(run.get("sessionKey") or session_key)
-            response_keep_session = bool(stored_request.get("keepSession"))
-            self.send_json({
-                "agentRun": run,
-                "workflow": public_workflow(response_workflow),
-                "session": {"sessionKey": response_session_key, "keep": response_keep_session},
-                "created": created,
-            }, status=202 if created else 200)
+            operation, created = scheduler.submit(submission.task(operation_key, request, digest), dispatch=True)
+            with open_connection() as connection:
+                response = submission.receipt(
+                    connection, operation["operationKey"], created=created, request=request,
+                )
+            self.send_json(response, status=202 if created else 200)
         except Exception as error:
             self.send_web_agent_error(error)
+
 
     def cancel_web_agent_run(self, run_key: str) -> None:
         try:
@@ -10345,7 +9753,7 @@ class DashboardHandler(LocalRequestHandler):
             ensure_dashboard_tables(connection)
             try:
                 rows = save.widget_rows(
-                    lambda raw, key: self.normalize_relationship_payload(connection, raw, key)
+                    lambda raw, key: normalize_relationship_payload(connection, raw, key)
                 )
             except (TypeError, ValueError, json.JSONDecodeError) as error:
                 connection.rollback()
@@ -10519,94 +9927,6 @@ class DashboardHandler(LocalRequestHandler):
         refresh_committed_workspace_payload(response, action_label="看板")
         self.send_json(response)
 
-    def normalize_relationship_payload(self, connection: sqlite3.Connection, payload: dict, relation_key: str = "") -> dict:
-        ensure_relationship_table(connection)
-        requested_key = relation_key or str(payload.get("relationKey", "")).strip()
-        saved_payload: dict[str, Any] = {}
-        if requested_key:
-            saved = read_relationship_mutation_row(connection, requested_key)
-            if saved:
-                saved_payload = project_relationship_mutation_row(saved, preserve_mapping_shape=True)
-                saved_payload.pop("relationKey")
-        effective = {**saved_payload, **payload}
-        left_table_key = str(effective.get("leftTableKey", "")).strip()
-        right_table_key = str(effective.get("rightTableKey", "")).strip()
-        if not left_table_key or not right_table_key:
-            raise ValueError("请选择关系两端的数据源")
-        if left_table_key == right_table_key:
-            raise ValueError("关系两端不能是同一张数据源")
-        allowed_table_keys = relationship_table_keys(connection)
-        if left_table_key not in allowed_table_keys:
-            raise ValueError(f"左侧数据源不存在或不是可关联来源：{left_table_key}")
-        if right_table_key not in allowed_table_keys:
-            raise ValueError(f"右侧数据源不存在或不是可关联来源：{right_table_key}")
-
-        left_columns = set(table_columns(connection, left_table_key))
-        right_columns = set(table_columns(connection, right_table_key))
-        raw_mappings = effective.get("fieldMappings", [])
-        if not isinstance(raw_mappings, list) or not raw_mappings:
-            raise ValueError("至少需要一组关联字段")
-        mappings = []
-        for item in raw_mappings:
-            if not isinstance(item, dict):
-                raise ValueError("字段映射格式错误")
-            left_field = str(item.get("leftField", "")).strip()
-            right_field = str(item.get("rightField", "")).strip()
-            if left_field not in left_columns:
-                raise ValueError(f"左侧关联字段不存在：{left_field}")
-            if right_field not in right_columns:
-                raise ValueError(f"右侧关联字段不存在：{right_field}")
-            mappings.append({"leftField": left_field, "rightField": right_field})
-
-        reference_mapping_error = relationship_reference_contract_error(
-            connection,
-            left_table_key,
-            right_table_key,
-            mappings,
-        )
-        if reference_mapping_error:
-            raise ValueError(reference_mapping_error)
-        talent_sync = normalize_relationship_talent_sync(
-            left_table_key, right_table_key, mappings, effective.get("talentSync"), left_columns, right_columns,
-        )
-
-        join_type = str(effective.get("joinType", "left")).strip() or "left"
-        if join_type not in VALID_RELATION_JOIN_TYPES:
-            raise ValueError(f"不支持的关系类型：{join_type}")
-
-        raw_relation_filters = effective.get("relationFilters", [])
-        if not isinstance(raw_relation_filters, list):
-            raise ValueError("关系限定条件格式错误")
-        relation_filters = normalize_relation_filters(raw_relation_filters, list(left_columns), list(right_columns))
-        if any(item["side"] != "right" for item in relation_filters):
-            raise ValueError("关系级限定条件当前只支持右表")
-        pre_aggregation = normalize_pre_aggregation(effective.get("preAggregation"), mappings, list(right_columns))
-        require_pre_aggregation_field_types(connection, right_table_key, pre_aggregation)
-        validation = effective.get("validation")
-        if validation is not None:
-            if not isinstance(validation, dict) or validation.get("status") not in VALID_RELATION_VALIDATION_STATUSES:
-                raise ValueError("关系验证状态格式错误")
-            if validation.get("status") == "validated" and (
-                not str(validation.get("validatedAt", "")).strip()
-                or not isinstance(validation.get("metrics"), dict)
-            ):
-                raise ValueError("已验证关系必须包含验证时间和预览指标")
-        key = requested_key or f"rel_{uuid.uuid4().hex[:10]}"
-        name = str(effective.get("name", "")).strip() or f"{left_table_key} -> {right_table_key}"
-        return {
-            "relationKey": key,
-            "name": name,
-            "leftTableKey": left_table_key,
-            "rightTableKey": right_table_key,
-            "fieldMappings": mappings,
-            "relationFilters": relation_filters,
-            "preAggregation": pre_aggregation,
-            "validation": validation,
-            "talentSync": talent_sync,
-            "joinType": join_type,
-            "enabled": bool(effective.get("enabled", True)),
-        }
-
     def save_relationship(self) -> None:
         started_at = time.perf_counter()
         if self.request_role() == "viewer":
@@ -10625,68 +9945,12 @@ class DashboardHandler(LocalRequestHandler):
                 relation_digest = scoped_request_digest(request_key)[:12]
                 relationship_payload["relationKey"] = f"rel_{relation_digest}"
             with open_connection() as connection:
-                ensure_relationship_table(connection)
-                relation = self.normalize_relationship_payload(connection, relationship_payload)
-                if (relation.get("validation") or {}).get("status") == "validated":
-                    validation_preview = build_relationship_preview(
-                        connection,
-                        relation["leftTableKey"],
-                        relation["rightTableKey"],
-                        relation["fieldMappings"],
-                        join_type=relation["joinType"],
-                        sample_limit=1,
-                        relation_filters=relation["relationFilters"],
-                        pre_aggregation=relation["preAggregation"],
-                    )
-                    validation_metrics = validation_preview["metrics"]
-                    validation_issues = relationship_validation_issues(validation_metrics)
-                    if validation_issues:
-                        raise ValueError("关系预览未通过复用验证：" + "；".join(validation_issues))
-                    relation["validation"] = {
-                        "status": "validated",
-                        "validatedAt": timestamp,
-                        "metrics": validation_metrics,
-                    }
-                existing = read_relationship_mutation_row(connection, relation["relationKey"], with_save_metadata=True)
-                migration_plan: list[dict[str, Any]] = []
-                migrated_widgets: list[dict[str, Any]] = []
-                check_usage = False
-                if existing:
-                    existing_relation = project_relationship_mutation_row(existing)
-                    if scoped_relationship_signature(existing_relation) != scoped_relationship_signature(relation):
-                        check_usage = True
-                        usage = find_relationship_widget_usage(connection, existing_relation, include_scope=True)
-                        if usage:
-                            migration_plan = build_relationship_widget_migration_plan(connection, existing_relation, relation)
-                            incompatible = [item for item in migration_plan if not item["compatible"]]
-                            if not bool(payload.get("force")) or not bool(payload.get("migrateWidgets")):
-                                self.send_json({
-                                    "error": f"关系正在被 {len(usage)} 个看板组件使用。请选择另存为新关系，或确认迁移全部兼容组件。",
-                                    "affectedWidgets": usage,
-                                    "migrationPlan": migration_plan,
-                                    "alternatives": ["saveAsNew", "migrateCompatibleWidgets"],
-                                    "requiresForce": True,
-                                    "requiresMigration": True,
-                                }, status=409)
-                                return
-                            if incompatible:
-                                self.send_json({
-                                    "error": f"有 {len(incompatible)} 个组件与新关系不兼容，未修改关系或组件。",
-                                    "affectedWidgets": usage,
-                                    "migrationPlan": migration_plan,
-                                    "alternatives": ["saveAsNew"],
-                                    "requiresMigration": True,
-                                }, status=409)
-                                return
-                sort = existing["排序"] if existing else next_sort(connection, RELATION_TABLE)
-                created_at = existing["创建时间"] if existing else timestamp
-                incoming_provenance = payload.get("domainEnhancementSource")
-                provenance = resolve_domain_enhancement_source(
-                    incoming_provenance,
-                    existing[DOMAIN_ENHANCEMENT_SOURCE_COLUMN] if existing else None,
-                    actor=payload.get("createdBy") or payload.get("changeSource") or ("agent" if incoming_provenance else "manual"),
-                    timestamp=timestamp,
-                )
+                try:
+                    save = prepare_relationship_save(connection, relationship_payload, timestamp)
+                except RelationshipConflict as error:
+                    self.send_json({"error": str(error), **error.details}, status=409)
+                    return
+                relation = save.relation
                 payload_digest = sha256_compact_sorted_json(payload)
                 audit_spec = self.audit_event_spec(
                     relationship_payload,
@@ -10697,87 +9961,21 @@ class DashboardHandler(LocalRequestHandler):
                     details={"payloadDigest": payload_digest},
                 )
 
-                def mutation(target: sqlite3.Connection) -> dict[str, Any]:
-                    validate_relationship_edit(
-                        target, payload, relation["relationKey"], find_relationship_widget_usage if check_usage else None,
-                        check_views=check_usage or bool(existing and bool(existing["启用"]) != relation["enabled"]),
-                    )
-                    persist_relationship(
-                        target, relation, sort=sort, created_at=created_at, timestamp=timestamp, provenance=provenance,
-                    )
-                    affected_dashboards = sorted({item["dashboardKey"] for item in migration_plan})
-                    for dashboard_key in affected_dashboards:
-                        record_dashboard_version(
-                            target, dashboard_key, actor=self.request_actor(), action_log_key=audit_spec.request_key,
-                            summary="关联组件迁移前快照",
-                        )
-                    next_migrated_widgets = (
-                        migrate_relationship_widgets(target, migration_plan, relation, timestamp)
-                        if migration_plan else []
-                    )
-                    for dashboard_key in affected_dashboards:
-                        record_dashboard_version(
-                            target, dashboard_key, actor=self.request_actor(), action_log_key=audit_spec.request_key,
-                            summary=f"迁移关联组件 · {relation['name']}",
-                        )
-                    next_validation_receipt = record_relationship_validation(
-                        target,
-                        relation["relationKey"],
-                        relation.get("validation") or {"status": "draft"},
-                        trigger=str(payload.get("validationTrigger") or "manual"),
-                        source_job_key=str(payload.get("sourceJobKey") or ""),
-                        source_audit_event_key=audit_spec.event_key,
-                    )
-                    duration_ms = (time.perf_counter() - started_at) * 1000
-                    record_system_event(
-                        target,
-                        "relationship-validation",
-                        "success" if next_validation_receipt["status"] == "validated" else "draft",
-                        duration_ms=duration_ms,
-                        object_type="relationship",
-                        object_key=relation["relationKey"],
-                        details={
-                            "status": next_validation_receipt["status"],
-                            "trigger": payload.get("validationTrigger") or "manual",
-                            "migratedWidgets": len(next_migrated_widgets),
-                        },
-                    )
-                    return {
-                        "validationReceipt": next_validation_receipt,
-                        "migratedWidgets": next_migrated_widgets,
-                    }
-
                 outcome = self.commit_audited_mutation(
                     connection,
                     audit_spec,
-                    mutation,
+                    lambda target: save.apply(target, audit_spec, started_at),
                     error_prefix="保存关系失败：",
                     mutation_payload=relationship_payload,
                 )
                 if outcome is None:
                     return
-                if outcome.value is None:
-                    validation_receipt = relationship_validation_receipt_for_audit(
-                        connection, relation["relationKey"], outcome.event_key,
-                    )
-                    if validation_receipt is None:
-                        self.send_json({"error": "关系保存幂等重放后无法恢复验证回执"}, status=500)
-                        return
-                    migrated_widgets = []
-                else:
-                    validation_receipt = outcome.value["validationReceipt"]
-                    migrated_widgets = outcome.value["migratedWidgets"]
+                receipt = save.receipt(connection, outcome)
+                if receipt is None:
+                    self.send_json({"error": "关系保存幂等重放后无法恢复验证回执"}, status=500)
+                    return
                 response = build_payload(connection)
-                response["savedRelationship"] = relation["relationKey"]
-                response["relationshipValidationReceipt"] = validation_receipt
-                response["committed"] = True
-                response["audit"] = outcome.receipt()
-                if migrated_widgets:
-                    response["relationshipMigrationReceipt"] = {
-                        "affectedCount": len(migration_plan),
-                        "migratedCount": len(migrated_widgets),
-                        "widgets": migrated_widgets,
-                    }
+                response.update(receipt)
                 json.dumps(response, ensure_ascii=False)
             refresh_committed_workspace_payload(
                 response,
@@ -11089,7 +10287,7 @@ class DashboardHandler(LocalRequestHandler):
                 except RelationshipEditConflict as error:
                     self.send_audited_mutation_error(error, "")
                     return
-                relation = self.normalize_relationship_payload(connection, payload)
+                relation = normalize_relationship_payload(connection, payload)
                 if "additionalMapping" in payload:
                     response = {"comparison": compare_relationship_mapping(connection, relation, payload["additionalMapping"])}
                 elif "effectGroup" in payload:
@@ -11141,7 +10339,7 @@ class DashboardHandler(LocalRequestHandler):
             minimum_group_count = int(payload.get("minimumGroupCount", 0) or 0)
             with QUERY_ADMISSION.slot((active_user_workspace_key(), active_workspace_key()), operation.check_canceled), open_connection() as connection:
                 with operation.database_connection(connection):
-                    relation = self.normalize_relationship_payload(connection, payload)
+                    relation = normalize_relationship_payload(connection, payload)
                     query_shape = build_query_shape(
                         {
                             **payload,
@@ -11207,21 +10405,18 @@ class DashboardHandler(LocalRequestHandler):
         try:
             with open_connection() as connection:
                 ensure_relationship_table(connection)
-                row = read_relationship_mutation_row(connection, relation_key)
-                if row is None:
+                try:
+                    relationship, usage = relationship_delete_impact(
+                        connection, relation_key, include_scope=True, force=bool(payload.get("force")),
+                    )
+                except RelationshipConflict as error:
+                    self.send_json({"error": str(error), **error.details}, status=409)
+                    return
+                if relationship is None:
                     if "expectedRelationshipRevision" in payload:
                         self.send_audited_mutation_error(RelationshipEditConflict(), "")
                         return
                     self.send_json({"error": f"未找到关系：{relation_key}"}, status=404)
-                    return
-                relationship = project_relationship_mutation_row(row)
-                usage = find_relationship_widget_usage(connection, relationship, include_scope=True)
-                if usage and not bool(payload.get("force")):
-                    self.send_json({
-                        "error": f"关系正在被 {len(usage)} 个看板组件使用。确认只删除关系元数据并保留组件独立配置后再继续。",
-                        "affectedWidgets": usage,
-                        "requiresForce": True,
-                    }, status=409)
                     return
                 audit_spec = self.audit_event_spec(
                     payload,
@@ -11232,14 +10427,10 @@ class DashboardHandler(LocalRequestHandler):
                     details={"affectedWidgets": len(usage), "force": bool(payload.get("force"))},
                     source="frontend",
                 )
-                def delete(target):
-                    validate_relationship_edit(target, payload, relation_key, find_relationship_widget_usage, check_views=True)
-                    return delete_relationship(target, relation_key)
-
                 outcome = self.commit_audited_mutation(
                     connection,
                     audit_spec,
-                    delete,
+                    lambda target: delete_reviewed_relationship(target, relation_key, payload),
                     error_prefix="删除关系失败：",
                 )
                 if outcome is None:

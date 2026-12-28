@@ -114,6 +114,7 @@ async function assertDashboardPanelsLoadOnDemand() {
   const panelDependencies = {
     './InterfaceMode': { useStudio: () => false },
     './dashboardMetricValue': { dashboardDataRevision: () => 'revision' },
+    './dashboardSourceVersions': { useDashboardSources: () => ({ blocked: new Set() }) },
     './workspaceNavigation': workspaceNavigation,
     './Button': 'button',
     '@douyinfe/semi-ui/lib/es/select': 'select',
@@ -181,7 +182,7 @@ async function assertDashboardPanelsLoadOnDemand() {
   canvas.onDragLeave();
   canvas.onDrop();
   assert.deepEqual(canvasEvents, ['enter', 'leave', 'drop']);
-  drilldown = {};
+  drilldown = { widget: { id: 'synthetic' } };
   const drilldownPanel = editorFixture.findSuspendedPanel(renderEditor(), drilldownName);
   await editorFixture.assertPanelLoad(drilldownPanel, drilldownModule, drilldownName);
   drilldownPanel.props.onClose();

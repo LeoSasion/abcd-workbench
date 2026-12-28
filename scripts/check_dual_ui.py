@@ -95,6 +95,10 @@ def main() -> None:
                     server.kill()
                     server.wait()
 
+    # Use a different, empty workspace for the cross-day import and follow-up tests.
+    from check_daily_workflow import main as check_daily_workflow
+    check_daily_workflow()
+
 
 if __name__ == "__main__":
     main()

@@ -17,6 +17,7 @@ from typing import Any, BinaryIO, Callable, Literal, Mapping
 
 from bi_metadata import read_registered_table_keys
 from deterministic_json import compact_sorted_json, sha256_compact_sorted_json
+from import_merge_review import shop_conflict_message
 from import_job_schema import (
     IMPORT_ACTIVE_STATUSES,
     IMPORT_EXECUTION_JOB_TABLE,
@@ -41,7 +42,7 @@ from workspace_database import (
 )
 from safe_file_runtime import TrustedDirectory, TrustedPathError, lexical_ancestor_chain, stat_metadata_is_link_like
 from workspace_paths import WORKSPACES_DIRECTORY_NAME, WORKSPACE_KEY_PATTERN
-from workspace_snapshot_lifecycle import workspace_dangerous_operation_lifecycle
+from workspace_snapshot_lifecycle import automatic_snapshot_key, workspace_dangerous_operation_lifecycle
 
 
 IMPORT_FIRST_BATCH_TABLE = "首次批量导入预留"
@@ -432,17 +433,11 @@ def _duckdb_staging_table_digest(
         ):
             raise ImportRuntimeConflict("持久导入暂存表行序不连续")
 
-        packed_fields = ", ".join(
-            f"{quote_identifier(column)} := {quote_identifier(column)}"
-            for column in columns
+        from import_dashboard_data import import_digest_chunks
+
+        chunks = import_digest_chunks(
+            connection, table_name, columns, IMPORT_STAGING_DIGEST_CHUNK_ROWS, staging_rows=row_count,
         )
-        row_digest = f"sha256(to_json(struct_pack({packed_fields})))"
-        chunks = connection.execute(
-            f"SELECT CAST(({row_number} - 1) // {IMPORT_STAGING_DIGEST_CHUNK_ROWS} AS BIGINT) AS __chunk_no, "
-            f"COUNT(*) AS __row_count, "
-            f"sha256(string_agg({row_digest}, '' ORDER BY {row_number})) AS __chunk_digest "
-            f"FROM {table} GROUP BY 1 ORDER BY 1"
-        ).fetchall()
     except ImportRuntimeConflict:
         raise
     except Exception as error:
@@ -484,26 +479,27 @@ def calculate_staging_table_digest(connection: Any, staging_table: str) -> str:
     table_name = str(staging_table or "")
     if not IMPORT_STAGING_TABLE_PATTERN.fullmatch(table_name):
         raise ImportRuntimeConflict("持久导入暂存表名不安全")
-    table_info = connection.execute(
-        f"PRAGMA table_info({quote_identifier(table_name)})"
-    ).fetchall()
-    schema = [
-        {
-            "ordinal": int(row[0]),
-            "name": str(row[1]),
-            "type": str(row[2] or ""),
-            "notNull": bool(row[3]),
-            "default": None if row[4] is None else str(row[4]),
-            "primaryKey": bool(row[5]),
-        }
-        for row in table_info
-    ]
-    columns = [column["name"] for column in schema]
-    if not columns or columns[0] != "__row_no":
-        raise ImportRuntimeConflict("持久导入暂存表缺少稳定行序")
-    if str(schema[0]["type"]).upper() != "BIGINT":
-        raise ImportRuntimeConflict("DuckDB 持久导入暂存表行序类型无效")
-    return _duckdb_staging_table_digest(connection, table_name, columns, schema)
+    with connection.consistent_read():
+        table_info = connection.execute(
+            f"PRAGMA table_info({quote_identifier(table_name)})"
+        ).fetchall()
+        schema = [
+            {
+                "ordinal": int(row[0]),
+                "name": str(row[1]),
+                "type": str(row[2] or ""),
+                "notNull": bool(row[3]),
+                "default": None if row[4] is None else str(row[4]),
+                "primaryKey": bool(row[5]),
+            }
+            for row in table_info
+        ]
+        columns = [column["name"] for column in schema]
+        if not columns or columns[0] != "__row_no":
+            raise ImportRuntimeConflict("持久导入暂存表缺少稳定行序")
+        if str(schema[0]["type"]).upper() != "BIGINT":
+            raise ImportRuntimeConflict("DuckDB 持久导入暂存表行序类型无效")
+        return _duckdb_staging_table_digest(connection, table_name, columns, schema)
 
 
 def staging_receipt_digest_matches(expected: str, actual: str, *, sealed: bool = False) -> bool:
@@ -722,6 +718,7 @@ def ensure_import_runtime_tables(connection: sqlite3.Connection) -> None:
             "目标版本" TEXT NOT NULL DEFAULT '',
             "暂存表名" TEXT NOT NULL,
             "首次批次键" TEXT NOT NULL DEFAULT '',
+            "更新批次JSON" TEXT NOT NULL DEFAULT '',
             "状态" TEXT NOT NULL,
             "阶段" TEXT NOT NULL,
             "进度" INTEGER NOT NULL DEFAULT 0,
@@ -749,6 +746,7 @@ def ensure_import_runtime_tables(connection: sqlite3.Connection) -> None:
         ("取消请求", "INTEGER NOT NULL DEFAULT 0"),
         (IMPORT_PREVIEW_CLEANUP_PENDING_COLUMN, "INTEGER NOT NULL DEFAULT 0"),
         ("首次批次键", "TEXT NOT NULL DEFAULT ''"),
+        ("更新批次JSON", "TEXT NOT NULL DEFAULT ''"),
     ):
         if job_columns and column not in job_columns:
             add_database_column(connection, IMPORT_EXECUTION_JOB_TABLE, column, definition)
@@ -2425,6 +2423,8 @@ def job_intent_digest(payload: Mapping[str, Any]) -> str:
     batch_key = str(payload.get("batchKey") or "")
     if batch_key:
         intent["batchKey"] = batch_key
+    if payload.get("updateBatch"):
+        intent["updateBatch"] = payload["updateBatch"]
     return sha256_compact_sorted_json(intent)
 
 
@@ -2440,6 +2440,7 @@ def create_import_job(
     unique_fields: list[str] | None = None,
     conflict_rule: str = "",
     batch_key: str = "",
+    update_batch: dict[str, Any] | None = None,
     request_key: str = "",
     operation_key: str = "",
     project_root: Path | None = None,
@@ -2464,6 +2465,7 @@ def create_import_job(
     intent = {
         "uploadToken": normalized_upload_token,
         "batchKey": normalized_batch_key,
+        "updateBatch": update_batch,
         "execution": normalized_execution,
         "action": normalized_action,
         "tableKey": str(table_key or "").strip(),
@@ -2483,6 +2485,7 @@ def create_import_job(
         expected_intent = {
             "uploadToken": normalized_upload_token,
             "batchKey": normalized_batch_key,
+            "updateBatch": update_batch,
             "execution": normalized_execution,
             "action": normalized_action,
             "tableKey": intent["tableKey"],
@@ -2492,6 +2495,7 @@ def create_import_job(
         actual_intent = {
             "uploadToken": existing["uploadToken"],
             "batchKey": existing["batchKey"],
+            "updateBatch": existing.get("updateBatch"),
             "execution": existing["execution"],
             "action": existing["action"],
             "tableKey": existing["tableKey"],
@@ -2543,10 +2547,10 @@ def create_import_job(
         INSERT INTO {quote_identifier(IMPORT_EXECUTION_JOB_TABLE)}
         ("任务键", "上传令牌", "用户工作区键", "沙盒工作区键", "请求幂等键", "操作键",
          "执行方式", "导入动作", "目标表键", "唯一键JSON", "冲突规则", "意图摘要",
-         "计划摘要", "目标版本", "暂存表名", "首次批次键", "状态", "阶段", "进度", "消息",
+         "计划摘要", "目标版本", "暂存表名", "首次批次键", "更新批次JSON", "状态", "阶段", "进度", "消息",
          "预演JSON", "结果JSON", "错误JSON", "运行实例键", "操作者", "角色", "来源",
          "创建时间", "更新时间", "过期时间")
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, 'staging', 'staging', 0,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, 'staging', 'staging', 0,
                 '等待解析上传文件', '{{}}', '{{}}', '{{}}', ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT ("用户工作区键", "沙盒工作区键", "请求幂等键") DO NOTHING
         RETURNING "任务键"
@@ -2566,6 +2570,7 @@ def create_import_job(
             intent_digest,
             stage_table,
             normalized_batch_key,
+            compact_sorted_json(update_batch) if update_batch else "",
             PROCESS_INSTANCE_KEY,
             str(actor or "local-owner"),
             str(role or "owner"),
@@ -2686,6 +2691,8 @@ def _job_from_row(row: sqlite3.Row) -> dict[str, Any]:
         "targetRevision": str(row["目标版本"] or ""),
         "stagingTable": str(row["暂存表名"]),
         "batchKey": str(row["首次批次键"] or ""),
+        **({"updateBatch": json.loads(row["更新批次JSON"])}
+           if "更新批次JSON" in row.keys() and row["更新批次JSON"] else {}),
         "status": str(row["状态"]),
         "stage": str(row["阶段"]),
         "progress": int(row["进度"] or 0),
@@ -2773,7 +2780,7 @@ def read_cli_import_progress(
     if status in IMPORT_ACTIVE_STATUSES:
         next_step = "wait"
     elif status == "preview-ready":
-        next_step = "preview-again" if import_job_preview_is_expired(job) else "review-preview"
+        next_step = "preview-again" if import_job_preview_is_expired(job) or blocked_shop_check(job["preview"]) else "review-preview"
     elif status == "succeeded" and result.get("committed") is True:
         next_step = "inspect-result"
     else:
@@ -3662,6 +3669,58 @@ def build_import_job_preview(
     )
 
 
+def blocked_shop_check(preview: Mapping[str, Any]) -> dict | None:
+    plan = (preview.get("customRulePreview") or {}).get("mergePlan") or {}
+    check = (plan.get("review") or {}).get("shopCheck")
+    # A still-live preview sealed before this guard may have only an advisory.
+    if check and plan.get("conflictRule") in {"overwrite", "fillEmpty"} and (
+        check.get("blocked") or check.get("collisionRows") or check.get("fileCollisionGroups")
+    ):
+        return check
+    return None
+
+
+def assert_import_merge_allowed(job: Mapping[str, Any]) -> None:
+    if job.get("action") != "merge":
+        return
+    check = blocked_shop_check(job.get("preview") or {})
+    if check:
+        raise ImportRuntimeConflict(
+            shop_conflict_message(check),
+            {"code": "IMPORT_MERGE_SHOP_CONFLICT", "committed": False, "jobKey": job["jobKey"],
+             "planDigest": job["planDigest"], "tableKey": job["tableKey"], "uniqueFields": job["uniqueFields"],
+             "conflictRule": job["conflictRule"], "shopCheck": check},
+        )
+
+
+def import_needs_recovery(job: Mapping[str, Any]) -> bool:
+    if job["action"] != "merge":
+        return job["action"] == "replace"
+    preview = job.get("preview") or {}
+    plan = (preview.get("customRulePreview") or {}).get("mergePlan") or {}
+    # Older seals did not distinguish unchanged overwrites. Protect them conservatively.
+    return bool(plan.get("recoveryRequired", plan.get("overwrittenRows") or plan.get("updatedRows")))
+
+
+def merge_recovery_ready(
+    job: Mapping[str, Any], snapshot: Mapping[str, Any] | None, *, request_key: str | None = None,
+) -> bool:
+    """Bind the verified recovery receipt to the exact write, including a separate CLI commit key."""
+    if job["action"] != "merge" or not snapshot:
+        return False
+    scope = snapshot.get("scope") or {}
+    reason = "before-connector-merge" if str(job.get("source")).startswith("connector:") else "before-import-merge"
+    return bool(
+        snapshot.get("status") == "ready" and snapshot.get("manifestSha256")
+        and snapshot.get("snapshotKey") == automatic_snapshot_key(
+            job["userWorkspaceKey"], job["workspaceKey"], request_key or job["requestKey"], reason,
+        )
+        and snapshot.get("reason") == reason
+        and scope.get("userWorkspaceKey", snapshot.get("userWorkspaceKey")) == job["userWorkspaceKey"]
+        and scope.get("workspaceKey", snapshot.get("sourceWorkspaceKey")) == job["workspaceKey"]
+    )
+
+
 def seal_import_job_plan(
     connection: Any,
     job: Mapping[str, Any],
@@ -3671,7 +3730,7 @@ def seal_import_job_plan(
     *,
     committing_message: str,
 ) -> tuple[str, bool]:
-    """Persist one plan. Even a direct replace must pause if the schema changed."""
+    """Seal the plan. A shop collision can be re-planned, never confirmed as-is."""
     plan_digest = calculate_plan_digest(job, preview, target_revision, str(staging.get("stagingDigest") or ""))
     schema_change = preview.get("schemaChange")
     requires_confirmation = bool(
@@ -3679,7 +3738,8 @@ def seal_import_job_plan(
         and schema_change.get("kind") == "replace-schema"
         and schema_change.get("confirmationRequired") is True
     )
-    wait_for_approval = job["execution"] == "preview" or requires_confirmation
+    blocked = blocked_shop_check(preview)
+    wait_for_approval = job["execution"] == "preview" or requires_confirmation or bool(blocked)
     status = "preview-ready" if wait_for_approval else "committing"
     update_import_job(
         connection,
@@ -3690,7 +3750,8 @@ def seal_import_job_plan(
         stage=status,
         progress=100 if wait_for_approval else 55,
         message=(
-            "替换整表字段发生变化，等待显式确认" if requires_confirmation
+            shop_conflict_message(blocked) if blocked
+            else "替换整表字段发生变化，等待显式确认" if requires_confirmation
             else "预演完成，等待确认" if wait_for_approval
             else committing_message
         ),
@@ -3880,6 +3941,8 @@ def prepare_synchronous_import_job(
     preview_only = job["execution"] == "preview"
     if preview_only and job["status"] == "preview-ready":
         return job, upload, upload.get("staging") or {}, created
+    if job["status"] == "preview-ready":
+        assert_import_merge_allowed(job)
     if job["status"] in {"failed", "canceled", "preview-stale", "preview-ready"}:
         raise ImportRuntimeConflict(
             "requestKey 已对应不可直接续传的导入任务，请使用新 requestKey",
@@ -3913,6 +3976,7 @@ def prepare_synchronous_import_job(
     )
     connection.commit()
     if wait_for_approval and not preview_only:
+        assert_import_merge_allowed({**job, "preview": preview, "planDigest": plan_digest})
         raise ImportRuntimeConflict(
             "替换整表检测到字段变化，必须预览差异并显式确认后才能覆盖",
             {
@@ -4028,6 +4092,7 @@ def commit_synchronous_import_job(
                 {"jobKey": job_key},
             )
         return dict(result), True
+    assert_import_merge_allowed(job)
     schema_change = import_job_replace_schema_change(job)
     already_confirmed = import_job_replace_schema_is_confirmed(job)
     if schema_change and not confirm_replace_schema and not already_confirmed:
@@ -4096,6 +4161,7 @@ def commit_synchronous_import_job(
         request_key=request_key,
         include_recommendations=include_recommendations,
         confirm_replace_schema=bool(schema_change and already_confirmed),
+        merge_recovery_ready=merge_recovery_ready(job, recovery_snapshot, request_key=request_key),
     )
     record_import_job_success(
         connection,

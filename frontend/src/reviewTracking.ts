@@ -1,5 +1,5 @@
 import type { ReviewReport, ReviewRules } from './apparelApi';
-import { display } from './apparelResults';
+import { display, reviewGap } from './apparelResults';
 
 type Key = keyof ReviewRules;
 export type RuleInputs = Partial<Record<Key, string>>;
@@ -43,7 +43,8 @@ export function trackingFigures({ tracking, review, definition }: ReviewReport) 
     const sales = row.metric === 'netSalesAmount';
     const label = sales ? '净销售额' : '净销量', units = sales ? currency : unit;
     const gap = row.difference;
-    const status = gap == null ? '缺数，暂不判断' : gap === 0 ? '达标' : (row.met ? '超出 ' : '还差 ') + display(Math.abs(gap));
+    const status = gap == null ? (reviewGap(review, row.metric) || '缺数') + '，暂不判断'
+      : gap === 0 ? '达标' : (row.met ? '超出 ' : '还差 ') + display(Math.abs(gap));
     const progress = row.met === false && pct(row.attainment) === '100%' ? '<100%' : pct(row.attainment);
     lines.push(label + '目标 ' + display(row.goal) + ' ' + units + '，实际 ' + display(row.actual)
       + (row.met == null ? '' : '，达成 ' + progress) + '，' + status);
@@ -57,7 +58,7 @@ export function trackingFigures({ tracking, review, definition }: ReviewReport) 
   if (sale) {
     const { triggered, threshold, dropPct, actual, previous } = sale;
     const state = triggered == null ? '不可比' : triggered ? '预警' : '未触发预警';
-    const reason = dropPct == null ? (actual == null || previous == null ? '缺少交易记录' : '前期净销售额不为正')
+    const reason = dropPct == null ? reviewGap(review) || (actual == null || previous == null ? '缺少交易记录' : '前期净销售额不为正')
       : dropPct === 0 ? '持平' : (dropPct > 0 ? '下降 ' : '增长 ') + pct(Math.abs(dropPct));
     const text = '净销售额' + state + ' · ' + reason + '，降幅阈值 ' + pct(threshold);
     alerts.push({ text, hit: !!triggered }); lines.push(text);

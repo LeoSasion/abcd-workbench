@@ -744,15 +744,22 @@ def verify_workspace_snapshot(
     user_workspace_key: str,
     workspace_key: str,
     snapshot_key: str,
+    *,
+    review_counts: bool = False,
 ) -> dict[str, Any]:
     find_user_workspace(project_root, default_db_path, user_workspace_key)
-    manifest, _, manifest_digest = load_trusted_workspace_snapshot(
+    manifest, database, manifest_digest = load_trusted_workspace_snapshot(
         project_root,
         user_workspace_key,
         workspace_key,
         snapshot_key,
     )
-    return snapshot_artifacts.public_snapshot_manifest(manifest, manifest_digest)
+    result = snapshot_artifacts.public_snapshot_manifest(manifest, manifest_digest)
+    if review_counts and snapshot_artifacts.snapshot_engine_and_name(manifest)[0] == "duckdb":
+        from review_history import snapshot_inventory
+
+        result["reviewCounts"] = snapshot_inventory(project_root, database, user_workspace_key, workspace_key)
+    return result
 
 
 def list_workspace_mutation_audit_events(
@@ -2386,7 +2393,11 @@ def _create_workspace_once(
                     project_root=project_root,
                 ).create_consistent_copy(source_database, target_database)
                 from trade_history_store import bind_workspace_copy
+                from import_update_coverage import bind_copy
+                from workspace_snapshot_sanitizer import sanitize_snapshot_database
 
+                sanitize_snapshot_database(project_root, target_engine, target_database)
+                bind_copy(project_root, target_database, parent_key, source_workspace["key"], key)
                 bind_workspace_copy(project_root, target_database, parent_key, source_workspace["key"], key)
             elif mode == "blank":
                 from storage_engine import create_blank_duckdb_database

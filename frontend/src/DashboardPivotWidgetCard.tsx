@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import Empty from '@douyinfe/semi-ui/lib/es/empty';
 import { QueryOperationFeedback } from './OperationFeedback';
 import { PivotTable } from './PivotTable';
@@ -14,27 +14,21 @@ import {
   getWidgetCardClassName,
   WidgetCardHead,
 } from './DashboardWidgetCardChrome';
-import { getWidgetCardInteractionProps, type WidgetSelectionHandler } from './dashboardWidgetPresentation';
+import { getWidgetCardInteractionProps } from './dashboardWidgetPresentation';
 import { getDashboardApplicableFilters, getWidgetView, mergeFiltersForColumns, normalizeWidgetFilters } from './dashboardWidgetModel';
 import { getViewFilters, getViewSearch, getViewSearchScope } from './viewModel';
 import { dashboardDataRevision } from './dashboardMetricValue';
 import { usePivotTableData } from './usePivotTableData';
-import type { DashboardDataPayload, DashboardFilterRule, DashboardWidget, TableViewConfig } from './types';
+import type { WidgetCardProps } from './DashboardWidgetCard';
+import { useSourceConflict } from './dashboardSourceVersions';
 
-type DashboardPivotWidgetCardProps = {
-  widget: DashboardWidget;
-  payload: DashboardDataPayload;
-  selected: boolean;
-  editMode: boolean;
-  filters: DashboardFilterRule[];
-  onSelect: WidgetSelectionHandler;
-  onDuplicate: (widget: DashboardWidget) => void;
-  onRemove: (widget: DashboardWidget) => void;
-  onOpenView?: (view: TableViewConfig) => void;
-  onDrillDown: (widget: DashboardWidget, pointFilters?: DashboardFilterRule[]) => void;
-};
+type DashboardPivotWidgetCardProps = Pick<WidgetCardProps,
+  'sourceGuard' | 'widget' | 'payload' | 'selected' | 'editMode' | 'filters' | 'onSelect' |
+  'onDuplicate' | 'onRemove' | 'onOpenView' | 'onPreview' | 'onDrillDown'
+>;
 
 export function DashboardPivotWidgetCard({
+  sourceGuard,
   widget,
   payload,
   selected,
@@ -44,6 +38,7 @@ export function DashboardPivotWidgetCard({
   onDuplicate,
   onRemove,
   onDrillDown,
+  onPreview,
   onOpenView,
 }: DashboardPivotWidgetCardProps) {
   const view = getWidgetView(payload, widget);
@@ -83,6 +78,10 @@ export function DashboardPivotWidgetCard({
     showRowTotals: false,
     showColumnTotals: false,
   }, effectiveFilters, view ? getViewSearch(view) : '', dashboardDataRevision(payload), searchScope);
+  useEffect(() => {
+    onPreview?.(query.loading ? undefined : query.result);
+  }, [onPreview, query.loading, query.result]);
+  const conflict = useSourceConflict(sourceGuard, widget.id, query.result);
   const invalidView = !view || getViewAnalysisType(view) !== 'pivot';
   const missingTable = !tableKey || !payload.tableColumns[tableKey];
   const widgetClassName = getWidgetCardClassName(widget, {
@@ -103,7 +102,7 @@ export function DashboardPivotWidgetCard({
         onDuplicate={onDuplicate}
         onRemove={onRemove}
       />
-      {invalidView || missingTable || !definition || issue ? (
+      {conflict ?? (invalidView || missingTable || !definition || issue ? (
         <div className="missing-source-state">
           <strong>{issue ? '透视字段待修复' : !view ? '保存视图已删除' : getViewAnalysisType(view) !== 'pivot' ? '当前视图不是透视视图' : '数据源已删除'}</strong>
           <span>{issue ? issue.message + ' 请打开来源视图修复。' : '透视组件只读取已保存的透视视图，请重新创建组件或恢复对应视图。'}</span>
@@ -126,12 +125,13 @@ export function DashboardPivotWidgetCard({
               compact
               dimensionLabels={fieldLabels}
               onCellClick={widget.drillDown === false ? undefined : (row, column) => {
-                onDrillDown(widget, buildPivotCellFilters(definition, row.rawValues, column.rawValue));
+                if (query.result?.sourceVersion) onDrillDown(widget,
+                  buildPivotCellFilters(definition, row.rawValues, column.rawValue), query.result.sourceVersion);
               }}
             />
           )}
         </>
-      )}
+      ))}
     </article>
   );
 }

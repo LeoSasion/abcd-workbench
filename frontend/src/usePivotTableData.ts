@@ -1,8 +1,13 @@
-import { useCallback, useMemo } from 'react';
-import { buildPivotMatrix, buildPivotQueryBundle } from './pivotModel';
+import { useEffect, useMemo, useState } from 'react';
+import { buildPivotMatrix, buildPivotQueryBundle, type PivotQueryBundle } from './pivotModel';
+import { queryPivot } from './pivotQueryApi';
+import { isStoppedQuery } from './operationStatus';
+import { useOperationRequest } from './useOperationRequest';
+import { getPayloadRequestScope, getPayloadRequestScopeKey, isCurrentWorkspaceRequestScope } from './workspaceClient';
 import type { SearchScope } from './viewModel';
-import { useTableQueryResult } from './useTableQueryResult';
-import type { DashboardDataPayload, DashboardFilterRule, PivotViewDefinition } from './types';
+import type { DashboardDataPayload, DashboardFilterRule, PivotViewDefinition, TableQueryResult } from './types';
+
+type Results = Partial<Record<keyof PivotQueryBundle, TableQueryResult>>;
 
 export function usePivotTableData(
   payload: DashboardDataPayload,
@@ -17,52 +22,61 @@ export function usePivotTableData(
     () => buildPivotQueryBundle(tableKey, definition, filters, search, scope),
     [definition, filters, search, scope, tableKey],
   );
-  const mainQuery = useTableQueryResult(payload, requests.main, revision);
-  const rowTotalsQuery = useTableQueryResult(payload, requests.rowTotals, revision);
-  const columnTotalsQuery = useTableQueryResult(payload, requests.columnTotals, revision);
-  const grandTotalQuery = useTableQueryResult(payload, requests.grandTotal, revision);
-  // A new main query must never be paired with totals left over from the
-  // previous filters. Treat the active requests as one visible result.
-  const group = [mainQuery, rowTotalsQuery, columnTotalsQuery, grandTotalQuery]
-    .filter((_, index) => [requests.main, requests.rowTotals, requests.columnTotals, requests.grandTotal][index]);
-  const failed = group.find(q => ['failed', 'timed-out', 'canceled'].includes(q.status));
-  const pending = group.find(q => !q.result || q.loading || q.hasPreviousResult || q.status !== 'succeeded');
-  const countsDiffer = !pending && group.some(q => q.result?.filteredRows !== mainQuery.result?.filteredRows
-    || q.result?.totalRows !== mainQuery.result?.totalRows);
-  const confirmed = !!requests.main && !pending && !countsDiffer;
-  const leader = failed ?? pending ?? mainQuery;
-  const matrix = useMemo(() => buildPivotMatrix(
-    definition, confirmed ? mainQuery.result : null,
-    confirmed ? rowTotalsQuery.result : null,
-    confirmed ? columnTotalsQuery.result : null,
-    confirmed ? grandTotalQuery.result : null,
-  ), [confirmed, columnTotalsQuery.result, definition, grandTotalQuery.result, mainQuery.result, rowTotalsQuery.result]);
-  const mismatch = countsDiffer || matrix.missingTotals;
-  const cancel = useCallback(async () => {
-    await Promise.all([
-      mainQuery.cancel(),
-      rowTotalsQuery.cancel(),
-      columnTotalsQuery.cancel(),
-      grandTotalQuery.cancel(),
-    ]);
-  }, [columnTotalsQuery.cancel, grandTotalQuery.cancel, mainQuery.cancel, rowTotalsQuery.cancel]);
-  const retry = useCallback(() => {
-    mainQuery.retry();
-    rowTotalsQuery.retry();
-    columnTotalsQuery.retry();
-    grandTotalQuery.retry();
-  }, [columnTotalsQuery.retry, grandTotalQuery.retry, mainQuery.retry, rowTotalsQuery.retry]);
+  const tasks = {
+    main: useOperationRequest('table-query'), rowTotals: useOperationRequest('table-query'),
+    columnTotals: useOperationRequest('table-query'), grandTotal: useOperationRequest('table-query'),
+  };
+  const [accepted, setAccepted] = useState<{ key: string; results: Results } | null>(null);
+  const [attempt, retry] = useState(0);
+  const key = JSON.stringify([getPayloadRequestScopeKey(payload), requests, revision, attempt]);
+  const active = (Object.keys(requests) as (keyof PivotQueryBundle)[]).filter(name => requests[name]);
+  useEffect(() => {
+    setAccepted(null);
+    const requestScope = getPayloadRequestScope(payload);
+    if (!active.length || !requestScope || !isCurrentWorkspaceRequestScope(requestScope)) return;
+    const controller = new AbortController();
+    const jobs = active.map(name => ({ name, task: tasks[name], lease: tasks[name].begin(requestScope) }));
+    const queries = jobs.map(({ name, lease }) => ({ ...requests[name]!, operationKey: lease.operationKey! }));
+    queryPivot(queries, { signal: controller.signal, requestScope }).then(entries => {
+      const results: Results = {};
+      for (const [i, { name, task, lease }] of jobs.entries()) {
+        if (!task.canPublish(lease)) continue;
+        const item = entries[i];
+        if (item instanceof Error) task.fail(lease, item, '透视查询失败');
+        else if (task.complete(lease, item.operation)) results[name] = item.tableQuery;
+      }
+      if (Object.keys(results).length === jobs.length) setAccepted({ key, results });
+    }).catch(error => {
+      for (const { task, lease } of jobs) if (task.canPublish(lease)) task.fail(lease, error, '透视查询失败');
+    });
+    return () => {
+      controller.abort();
+      for (const { task } of jobs) task.abandon();
+    };
+  }, [key]);
+  const results = accepted?.key === key ? accepted.results : null;
+  const group = active.map(name => tasks[name]);
+  const failed = group.find(task => isStoppedQuery(task.status));
+  const leader = failed ?? group.find(task => task.status !== 'succeeded') ?? tasks.main;
+  const main = results?.main;
+  const mismatch = !!main && active.some(name => {
+    const result = results?.[name];
+    return result?.sourceVersion !== main.sourceVersion || result?.aggregateVersion !== main.aggregateVersion || result?.rangeVersion !== main.rangeVersion
+      || result?.filteredRows !== main.filteredRows || result.totalRows !== main.totalRows;
+  });
+  const ready = failed || mismatch ? null : results;
+  const matrix = useMemo(() => buildPivotMatrix(definition, ready?.main ?? null, ready?.rowTotals ?? null,
+    ready?.columnTotals ?? null, ready?.grandTotal ?? null), [definition, ready]);
+  const error = matrix.missingTotals ? '部分分组缺少合计，请缩小筛选范围。'
+    : mismatch ? '透视数据或口径版本不一致，请重新查询。' : '';
+  const loading = Boolean(active.length && !failed && !results);
   return {
-    matrix,
-    loading: Boolean(!failed && pending),
-    error: matrix.missingTotals ? '部分分组缺少合计，请缩小筛选范围。'
-      : countsDiffer ? '合计和明细记录数不一致，请重新查询。' : failed?.error ?? '',
-    hasPreviousResult: false,
-    result: confirmed && !mismatch ? mainQuery.result : null,
-    operation: mismatch ? null : leader.operation,
-    status: mismatch ? 'failed' as const : !failed && pending && leader.status === 'succeeded' ? 'running' as const : leader.status,
+    matrix, mainRequest: requests.main, loading, error: error || failed?.error || '', hasPreviousResult: false,
+    result: error ? null : ready?.main ?? null,
+    operation: error ? null : leader.receipt,
+    status: error ? 'failed' as const : loading && leader.status === 'succeeded' ? 'running' as const : leader.status,
     elapsedMs: leader.elapsedMs,
-    cancel,
-    retry,
+    cancel: async () => { await Promise.all(group.map(task => task.cancel())); },
+    retry: () => retry(i => i + 1),
   };
 }

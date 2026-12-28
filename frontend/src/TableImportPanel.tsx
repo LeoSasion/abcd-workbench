@@ -9,6 +9,7 @@ import { IconLink, IconUpload } from '@douyinfe/semi-icons';
 
 import type { ConnectorConfigActions } from './ConnectorConfigSection';
 import type { BatchFolderSelection } from './BatchImportFlow';
+import type { ResumeUpdate } from './MultiUpdatePanel';
 import type { ImportNavigation } from './ImportAnalysis';
 import { ImportUpdateChoices } from './ImportUpdateChoices';
 import ImportReservation from './ImportReservation';
@@ -33,6 +34,8 @@ const LazyImportMergePreview = lazy(() => import('./ImportMergePreview'));
 const LazyImportSchemaChangeReport = lazy(() => import('./ImportTaskReceipt').then((module) => ({ default: module.ImportSchemaChangeReport })));
 const LazyImportTaskReceipt = lazy(() => import('./ImportTaskReceipt').then((module) => ({ default: module.ImportTaskReceipt })));
 const LazyBatchImportFlow = lazy(() => import('./BatchImportFlow').then((module) => ({ default: module.BatchImportFlow })));
+const LazyMultiUpdatePanel = lazy(() => import('./MultiUpdatePanel'));
+const LazyImportUpdateBatches = lazy(() => import('./ImportUpdateBatches'));
 
 const LazyConnectorConfigSection = lazy(async () => {
   const module = await import('./ConnectorConfigSection');
@@ -64,7 +67,7 @@ export function TableImportPanel({
   onClose,
   navigation,
   onExitBlockedChange,
-  importPreset,
+  importPreset: preset,
 }: {
   payload: DashboardDataPayload;
   activeTableKey?: string;
@@ -83,7 +86,11 @@ export function TableImportPanel({
   const [batchFlowOpen, setBatchFlowOpen] = useState(false);
   const [batchExitBlocked, setBatchExitBlocked] = useState(false);
   const [batchFolderSelection, setBatchFolderSelection] = useState<BatchFolderSelection | null>(null);
+  const [updates, setUpdates] = useState<{ files: File[]; scope: WorkspaceRequestScope; resume?: ResumeUpdate } | null>(null);
+  const [restored, setRestored] = useState<ImportRetryPreset | null>(null);
+  const importPreset = preset ?? restored;
   const [fileDraft, setImportFile] = useState<{ file: File; scope?: WorkspaceRequestScope } | null>(null);
+  const [reviewRevision, setReviewRevision] = useState(0);
   const importFile = fileDraft?.file ?? null;
   const displayedScope = getPayloadRequestScope(payload);
   const [importMode, setImportMode] = useState<Exclude<ImportMode, 'created'>>('create');
@@ -120,7 +127,7 @@ export function TableImportPanel({
     if (!tables.length) return null;
     return <Suspense fallback={null}>
       <LazyImportAnalysis payload={payload} tables={tables} navigation={navigation} onClose={onClose}
-        result={batchFlowOpen ? undefined : importTask.envelope?.importResult} readOnly={memberRole === 'viewer'} />
+        result={batchFlowOpen || updates ? undefined : importTask.envelope?.importResult} readOnly={memberRole === 'viewer'} />
     </Suspense>;
   }
   const defaultImportTableKey = activeTableKey || contextTableKey || tableModules[0]?.tableKey || '';
@@ -136,6 +143,7 @@ export function TableImportPanel({
       setUniqueFields(presetUniqueFields);
       setConflictRule(presetConflictRule);
       setImportFile(null);
+      setReviewRevision(0);
       resetImportTaskForFile(null);
       if (importPreset.resumeSealedPreview && importPreset.jobKey && importPreset.planDigest) {
         const signature = importSpecSignature(importPreset.mode, tableKey, presetUniqueFields, presetConflictRule);
@@ -175,6 +183,7 @@ export function TableImportPanel({
   function resetFileSelection() {
     if (unresolvedTask) return;
     setImportFile(null);
+    setReviewRevision(0);
     setImportMode('create');
     setUniqueFields([]);
     resetImportTaskForFile(null);
@@ -187,6 +196,7 @@ export function TableImportPanel({
       return;
     }
     setImportFile({ file, scope: importPreset?.requestScope ?? displayedScope });
+    setReviewRevision(0);
     resetImportTaskForFile(file);
     if (!importPreset) {
       setImportMode('create');
@@ -235,9 +245,20 @@ export function TableImportPanel({
     uniqueFields: importMode === 'merge' ? uniqueFields : [],
     conflictRule: importMode === 'merge' ? conflictRule : undefined,
   };
-  const currentSpecSignature = importSpecSignature(importMode, targetTableKey, uniqueFields, conflictRule);
+  const currentSpecSignature = importSpecSignature(importMode, targetTableKey, uniqueFields, conflictRule)
+    + (reviewRevision ? `#${reviewRevision}` : '');
   const previewMatchesCurrentSpec = importTask.phase === 'preview-ready'
-    && importTask.previewSpecSignature === currentSpecSignature;
+    && importTask.previewSpecSignature === currentSpecSignature
+    && envelope?.job.status === 'preview-ready' && Boolean(envelope.job.planDigest)
+    && envelope.job.action === importMode && (importMode === 'create' || envelope.job.tableKey === targetTableKey);
+  const mergeJob = previewMatchesCurrentSpec || (importTask.phase === 'failed' && envelope?.job.status === 'failed')
+    ? envelope?.job : undefined;
+  const importPreview = envelope?.preview ?? envelope?.job.preview ?? null;
+  const replanJob = !importFile && importPreset?.resumeSealedPreview
+    ? outcomeUnknown && importTask.intent === 'preview' ? envelope?.job
+      : importPreview?.customRulePreview?.mergePlan?.review?.shopCheck?.blocked ? envelope?.job : undefined
+    : undefined;
+  const canAdoptKeys = !!(importFile || replanJob) && !!mergeJob && !unresolvedTask && memberRole !== 'viewer';
   const matchesUnknownSpec = outcomeUnknown && importTask.uncertainSpecSignature === currentSpecSignature;
   const preparedImport = Boolean(envelope?.job.planDigest) && (
     previewMatchesCurrentSpec || matchesUnknownSpec
@@ -256,17 +277,19 @@ export function TableImportPanel({
     return false;
   }
   async function previewCurrentImportRule() {
-    if (!importFile) {
+    if (!importFile && !replanJob) {
       Toast.warning('请先选择导入文件');
-      return false;
+      return;
     }
     if (!validateImportRules('请先选择唯一键')) return;
-    const scope = fileDraft?.scope;
+    const scope = fileDraft?.scope ?? replanJob;
     if (!outcomeUnknown && !validateImportScope(scope)) return;
     const envelope = await importTask.preview(importFile, importSpec, currentSpecSignature, scope);
     if (envelope?.job.status === 'preview-ready') {
-      const schemaChange = envelope.preview?.schemaChange ?? envelope.job.preview?.schemaChange;
-      if (schemaChange?.confirmationRequired) {
+      const preview = envelope.preview ?? envelope.job.preview;
+      if (preview?.customRulePreview?.mergePlan?.review?.shopCheck?.blocked) {
+        Toast.warning(envelope.job.message);
+      } else if (preview?.schemaChange?.confirmationRequired) {
         Toast.warning('字段结构有变化；尚未覆盖，请核对报告。');
       } else {
         Toast.success('已按当前规则重新预估');
@@ -274,6 +297,7 @@ export function TableImportPanel({
     }
   }
   async function submitImport() {
+    if (!canDirect) return;
     if (!importFile && !preparedImport) {
       Toast.warning('请先选择导入文件');
       return;
@@ -283,9 +307,8 @@ export function TableImportPanel({
     if (!outcomeUnknown && !validateImportScope(scope)) return;
     const response = await importTask.direct(importFile, importSpec, currentSpecSignature, scope);
     if (!response || !isCurrentWorkspaceRequestScope(response.job)) return;
-    const schemaChange = response.preview?.schemaChange ?? response.job.preview?.schemaChange;
-    if (response.job.status === 'preview-ready' && schemaChange?.confirmationRequired) {
-      Toast.warning('字段变化，已暂停；请核对报告');
+    if (response.job.status === 'preview-ready') {
+      Toast.warning(response.job.message || '已暂停，请核对预演报告');
       return;
     }
     if (response.job.status !== 'succeeded' || !response.importResult) return;
@@ -308,7 +331,6 @@ export function TableImportPanel({
       );
     }
   }
-    const importPreview = envelope?.preview ?? envelope?.job.preview ?? null;
     const previewMatches = Array.isArray(importPreview?.matches) ? importPreview.matches : [];
     const targetColumns = targetTableKey ? payload.tableColumns[targetTableKey] ?? [] : [];
     const selectedMatch = previewMatches.find((match) => match.tableKey === targetTableKey);
@@ -327,16 +349,21 @@ export function TableImportPanel({
       || tableModules.find((module) => module.tableKey === targetTableKey)?.name
       || targetTableKey;
     const canSubmit = Boolean(
-      (importFile || preparedImport)
+      (importFile || preparedImport || replanJob)
+      && memberRole !== 'viewer'
       && !importTask.active
       && !missingTarget
       && !missingUniqueFields,
     );
     const uncertaintyMatchesCurrentSpec = !outcomeUnknown || matchesUnknownSpec;
-    const canPreview = Boolean(importFile) && canSubmit && !pendingSchemaChange && uncertaintyMatchesCurrentSpec
+    const canPreview = Boolean(importFile || replanJob) && canSubmit && !pendingSchemaChange && uncertaintyMatchesCurrentSpec
       && (!outcomeUnknown || importTask.intent === 'preview');
+    const needsPreview = !outcomeUnknown && !previewMatchesCurrentSpec
+      && (reviewRevision > 0 || importTask.intent === 'preview' || !!importTask.previewSpecSignature
+        || importTask.phase === 'preview-stale' || envelope?.job.status === 'preview-ready');
     const canDirect = canSubmit && uncertaintyMatchesCurrentSpec
-      && (!outcomeUnknown || importTask.intent !== 'preview');
+      && (!outcomeUnknown || importTask.intent !== 'preview') && !needsPreview
+      && !(previewMatchesCurrentSpec && importMode === 'merge' && importPreview?.customRulePreview?.mergePlan?.willAbort);
     const taskOperationStatus: OperationStatus = importTask.active
       ? 'running'
       : importTask.phase === 'failed' || importTask.phase === 'preview-stale'
@@ -355,6 +382,13 @@ export function TableImportPanel({
         message: envelope.job.message || operation.message,
       }
       : null;
+    if (updates) return (
+      <Suspense fallback={<div className="import-connector-loading">正在加载多文件更新预演</div>}>
+        <LazyMultiUpdatePanel {...updates} payload={payload} tables={tableModules} memberRole={memberRole} renderAnalysis={renderAnalysis}
+          onActivityChange={setBatchExitBlocked} onExit={() => setUpdates(null)}
+          onRefreshDashboardData={onRefreshDashboardData} />
+      </Suspense>
+    );
     return (
       <div className="sheet-stack import-flow">
         <div className="import-entry-tabs" role="tablist" aria-label="数据源导入方式" onKeyDown={handleTabListKeyDown}>
@@ -389,6 +423,13 @@ export function TableImportPanel({
         <div className="sheet-banner">选择文件只保留在本地，不会自动上传或扫描。可直接导入，也可主动预演检测且不写入数据。</div>
         {!batchFlowOpen && !importExitBlocked && !importPreset && !importFile && memberRole !== 'viewer'
           && <ImportReservation key={memberRole} />}
+        {!batchFlowOpen && !importExitBlocked && !importPreset && !importFile && memberRole !== 'viewer'
+          && displayedScope && <Suspense fallback={null}>
+            <LazyImportUpdateBatches key={getPayloadRequestScopeKey(payload) + memberRole} isOwner={memberRole === 'owner'}
+              payload={payload} scope={displayedScope} tables={tableModules} onResume={setRestored}
+              onReplace={(file, resume) => setUpdates({ files: [file], scope: displayedScope, resume })}
+              onRefresh={onRefreshDashboardData} />
+          </Suspense>}
         {importPreset && (
           <div className="import-retry-banner">
             <strong>{importPreset.resumeSealedPreview ? '继续确认封存的导入计划' : '按历史任务重新导入'}</strong>
@@ -398,6 +439,12 @@ export function TableImportPanel({
                 ? ` 正在复用已解析文件${importPreset.filename ? `：${importPreset.filename}` : ''}，无需重选。`
                 : ` 请选择本地文件${importPreset.filename ? `：${importPreset.filename}` : ''}。`}
             </span>
+            {envelope?.job.updateBatch && <span>属于 {envelope.job.updateBatch.tableKeys.length} 表更新批次 · {envelope.job.updateBatch.batchKey}。本次只确认当前表。</span>}
+            {restored && !preset && <Button disabled={unresolvedTask} onClick={() => {
+              if (unresolvedTask) return;
+              resetFileSelection();
+              setRestored(null);
+            }}>返回多表更新</Button>}
           </div>
         )}
         <div className="import-upload-methods" role="group" aria-label="选择文件上传方式">
@@ -409,7 +456,7 @@ export function TableImportPanel({
             <small>{importFile
               ? `${formatCompactNumber(importFile.size)} 字节 · ${importTask.upload ? '已上传' : '尚未上传'}`
               : preparedFromServer
-                ? '文件已上传并解析；确认时只提交同一封存计划'
+                ? replanJob ? '文件已暂存，可采用组合键重新预演' : '文件已暂存，确认时只提交同一封存计划'
                 : '普通导入：新建、追加、合并或替换一个数据源'}</small>
             <input
               className="upload-file-input"
@@ -424,6 +471,30 @@ export function TableImportPanel({
               }}
             />
           </label>
+          {tableModules.length && !importPreset && memberRole !== 'viewer' ? (
+            <label className={fileSelectionLocked || batchFlowOpen ? 'upload-box disabled' : 'upload-box'}>
+              <IconUpload aria-hidden="true" />
+              <span>多文件更新预演</span>
+              <small>为每份文件选择已有表和更新方式，统一预演后逐份确认</small>
+              <input className="upload-file-input" type="file" multiple accept=".csv,.xls,.xlsx,.xlsm,.xlsb"
+                aria-label="选择多个 CSV 或 Excel 文件更新已有表" disabled={fileSelectionLocked || batchFlowOpen}
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? []);
+                  event.currentTarget.value = '';
+                  if (!files.length || fileSelectionLocked || batchFlowOpen || !validateImportScope(displayedScope) || !displayedScope) return;
+                  if (files.length > 200) {
+                    Toast.warning('一次最多预演 200 份文件，请分次选择。');
+                    return;
+                  }
+                  if (files.some(file => !/\.(csv|xls|xlsx|xlsm|xlsb)$/i.test(file.name))) {
+                    Toast.warning('请只选择 CSV 或 Excel 工作簿。');
+                    return;
+                  }
+                  resetFileSelection();
+                  setUpdates({ files, scope: displayedScope });
+                }} />
+            </label>
+          ) : (
           <button
             type="button"
             className={`upload-box batch-upload-option${batchFlowOpen ? ' active' : ''}`}
@@ -437,6 +508,7 @@ export function TableImportPanel({
             <span>选择多个 CSV / Excel 工作簿</span>
             <small>首次批量导入：同表头连续追加，不同表头分别新建</small>
           </button>
+          )}
           <label className={fileSelectionLocked || batchFlowOpen || importPreset ? 'upload-box folder-upload-option disabled' : 'upload-box folder-upload-option'}>
             <IconUpload aria-hidden="true" />
             <span>选择文件夹</span>
@@ -486,7 +558,7 @@ export function TableImportPanel({
           >
             {refreshedJob === envelope.job.jobKey && renderAnalysis([envelope.importResult.tableKey])}
           </LazyImportTaskReceipt>
-        ) : importFile || preparedImport ? (
+        ) : importFile || preparedImport || replanJob ? (
           <>
             {importPreview ? <>
               <div className="import-summary">
@@ -506,7 +578,10 @@ export function TableImportPanel({
                   <div className="import-match-list">
                     {previewMatches.map((match) => (
                       <button key={match.tableKey} type="button" disabled={fileSelectionLocked}
-                        className={match.tableKey === targetTableKey ? 'active' : ''} onClick={() => applyTargetPolicy(match.tableKey)}>
+                        className={importMode !== 'create' && match.tableKey === targetTableKey ? 'active' : ''} onClick={() => {
+                          applyTargetPolicy(match.tableKey);
+                          if (importMode === 'create') Toast.info('当前仍将新建表。要更新此表，请在下方选择合并、追加或替换。');
+                        }}>
                         <strong>{match.tableName}</strong>
                         <span>{match.matchType === 'exactOrder' ? '字段和顺序完全一致' : '字段完全一致，顺序不同'} · {match.fieldCount} 字段</span>
                       </button>
@@ -523,7 +598,11 @@ export function TableImportPanel({
             {importFile && !importPreset && !importPreview && !fileSelectionLocked && !importTask.upload
               && importMode === 'create' && memberRole !== 'viewer' && (
               <ImportUpdateChoices payload={payload} tables={tableModules} filename={importFile.name}
-                onChoose={(key, mode) => { applyTargetPolicy(key); setImportMode(mode); }} />
+                onChoose={(key, mode, history) => {
+                  applyTargetPolicy(key);
+                  setImportMode(mode);
+                  if (history) setReviewRevision(current => current + 1);
+                }} />
             )}
             <div className="import-section">
               <div className="import-section-title">
@@ -563,7 +642,8 @@ export function TableImportPanel({
                   disabled={fileSelectionLocked}
                   className="ui-control-full-width"
                   optionList={targetOptions}
-                  onChange={(value) => applyTargetPolicy(String(value))}
+                  // Semi 的单选 onChange 等关闭动画结束才触发，下一次预演或导入可能已发出。
+                  onSelect={(value) => { if (value !== targetTableKey) applyTargetPolicy(String(value)); }}
                 />
               </div>
             )}
@@ -595,7 +675,14 @@ export function TableImportPanel({
                 </div>}
                 {uniqueFields.length > 0 && (
                   <Suspense fallback={null}>
-                    <LazyImportMergePreview selectedMatch={selectedMatch} currentRulePreview={importPreview?.customRulePreview}
+                    <LazyImportMergePreview selectedMatch={needsPreview ? undefined : selectedMatch}
+                      currentRulePreview={previewMatchesCurrentSpec ? importPreview?.customRulePreview : undefined}
+                      job={mergeJob} disabled={!canAdoptKeys}
+                      onSelectKeys={fields => {
+                        if (!canAdoptKeys) return;
+                        setUniqueFields(fields);
+                        setReviewRevision(current => current + 1);
+                      }}
                       uniqueFields={uniqueFields} conflictRule={conflictRule} targetTableKey={targetTableKey} />
                   </Suspense>
                 )}
@@ -645,6 +732,7 @@ export function TableImportPanel({
               }}
               onRetry={canPreview ? previewCurrentImportRule : undefined}
             />
+            {needsPreview && !importTask.active && <div className="import-warning" role="status">请按当前规则重新预演，核对结果后再导入。</div>}
             <div className="import-actions">
               <Button onClick={resetFileSelection} disabled={unresolvedTask}>重新选择</Button>
               <Button
@@ -665,6 +753,9 @@ export function TableImportPanel({
                 {outcomeUnknown && canDirect
                   ? importTask.intent === 'commit' ? '核对原任务' : '核对或重试原导入'
                   : pendingSchemaChange ? '确认覆盖整表' : previewMatchesCurrentSpec ? '按预演结果导入' : '直接导入'}
+                {!outcomeUnknown && (importMode === 'create'
+                  ? ` · 用「${importFile?.name || importPreset?.filename || '已封存文件'}」新建表`
+                  : ` · ${pendingSchemaChange ? '' : jobActionLabel(importMode)}「${targetTableName || '待选择目标'}」`)}
               </Button>
             </div>
           </>

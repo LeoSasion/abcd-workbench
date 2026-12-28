@@ -163,7 +163,7 @@ def load_app_config(
     if table_exists(connection, SEMANTIC_FIELD_TABLE):
         config["fieldSemantics"] = list_semantics(connection)
     if table_exists(connection, METRIC_TABLE):
-        config["metricDefinitions"] = list_metrics(connection)
+        config["metricDefinitions"] = list_metrics(connection, for_dashboard_payload=True)
     config["calculatedFields"] = list_calculated_fields(connection, enabled_only=False)
     config["llmStatus"] = load_llm_status(connection)
     config["indexRecommendations"] = recommend_indexes(connection, table_facts=table_facts)[:40]

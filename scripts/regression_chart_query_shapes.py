@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 from contextlib import ExitStack
@@ -626,5 +627,287 @@ for name, kind, formula, lower, upper, expected, minimum in [
         assert summary["rows"] == [{"记录数": count}], (name, operator, summary)
         assert summary["filteredRows"] == details["filteredRows"] == len(details["rows"]) == count
 
+def check_query_snapshots():
+    """Interleave real DuckDB commits with the request handler, without starting a server."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    import dashboard_server as server
+    import query_snapshot
+    from operation_runtime import OperationRegistry
+    from query_cache import TableQueryCache
+    from relationship_tools import RELATION_TABLE, ensure_relationship_table
+    from workspace_database import connect_workspace_database
+
+    workspace = WorkspaceStorageDescriptor("duckdb", temporary / "versions.duckdb", "synthetic", "alpha")
+    load_duckdb(ROOT).connect(str(workspace.database_path)).close()
+    subject = ["analyst", "viewer"]
+    scope = [workspace.user_workspace_key, workspace.workspace_key]
+    registry = OperationRegistry()
+    serial = 0
+
+    class Request:
+        headers = {}
+        begin_request_operation = server.DashboardHandler.begin_request_operation
+        def request_actor(self): return subject[0]
+        def request_role(self): return subject[1]
+        def resolve_query_table_key(self, db, key): return key
+        def read_json_body(self): return self.payload
+        def send_json(self, data, status=200): self.response, self.status = data, status
+
+    def post(body, expected=200):
+        nonlocal serial
+        serial += 1
+        req = Request()
+        req.payload = body if "queries" in body else {**body, "operationKey": f"check-{serial}"}
+        server.DashboardHandler.query_table(req)
+        assert req.status == expected, (req.status, req.response.get("error"))
+        if expected == 409:
+            assert req.response["code"] == "QUERY_VERSION_CHANGED"
+            assert "tableQuery" not in req.response and req.response["operation"]["status"] == "failed"
+        if "queries" in body:
+            return req.response["queries"]
+        return req.response.get("tableQuery", req.response)
+
+    def capture(req, body, status=200):
+        req.response, req.status = json.loads(body), status
+
+    with ExitStack() as stack:
+        for name, value in {
+            "OPERATION_REGISTRY": registry, "TABLE_QUERY_CACHE": TableQueryCache(),
+            "_send_encoded_json": capture, "write_system_event_safely": lambda *a, **kw: None,
+            "active_user_workspace_key": lambda: scope[0], "active_workspace_key": lambda: scope[1],
+            "database_cache_fingerprint": lambda: ((1, 1), (1, 1)),  # Even a stale file stamp must not allow reuse.
+            "open_connection": lambda **kw: connect_workspace_database(workspace, project_root=ROOT, **kw),
+        }.items():
+            stack.enter_context(patch.object(server, name, value))
+        db = stack.enter_context(workspace_database(workspace, project_root=ROOT))
+
+        def change(sql):
+            db.execute(sql)
+            db.commit()
+
+        change("""CREATE TABLE sales AS SELECT 1 AS id, 'A' AS shop, 'x' AS item, 10 AS amount
+            UNION ALL SELECT 2, 'B', 'y', 20""")
+        aggregate = dict(mode="aggregate", tableKey="sales", versioned=True, measures=[
+            {"field": "amount", "aggregation": "sum", "alias": "total"},
+            {"field": "amount", "aggregation": "avg", "alias": "mean"},
+            {"field": "shop", "aggregation": "count-distinct", "alias": "shops"},
+        ])
+        def batch(name):
+            return {"queries": [dict(aggregate, groupFields=fields, operationKey=f"{name}-{i}")
+                                for i, fields in enumerate((["shop", "item"], ["shop"], ["item"], []))]}
+
+        accepted = {}
+
+        def check_group(name, expected, hit):
+            entries = post(batch(name))
+            assert [entry["status"] for entry in entries] == [200] * 4, entries
+            assert [item["body"]["operation"]["operationKey"] for item in entries] == [f"{name}-{i}" for i in range(4)]
+            matrices = [entry["body"]["tableQuery"] for entry in entries]
+            for result in matrices:
+                assert sum(row["total"] for row in result["rows"]) == expected, matrices
+                assert result["cache"]["hit"] is hit
+            assert matrices[-1]["rows"] == [{"total": expected, "mean": expected / 2, "shops": 2}]
+            assert len({item["sourceVersion"] for item in matrices}) == 1
+            assert len({item["aggregateVersion"] for item in matrices}) == 1
+            assert len({item["rangeVersion"] for item in matrices}) == 1
+            assert len({item["queryVersion"] for item in matrices}) == 4
+            accepted[name] = matrices[0]
+            return matrices[0]["sourceVersion"]
+
+        original = server.build_table_query
+        def interleave(*args):
+            result = original(*args)
+            if len(args[-1]["groupFields"]) == 2:
+                change("UPDATE sales SET amount = amount * 10")
+            return result
+
+        with patch.object(server, "build_table_query", side_effect=interleave), patch.object(
+                query_snapshot, "_table_stamp", wraps=query_snapshot._table_stamp) as stamp:
+            first = check_group("before", 30, False)
+            assert stamp.call_count == 1, "one source fingerprint per successful batch"
+        current = check_group("after", 300, False)
+        assert first != current and current == check_group("repeat", 300, True)
+        check = {"versioned": True, "tableKey": "sales", "mode": "detail", "columns": ["shop", "amount"]}
+        post(dict(check, expectedSourceVersion=first), 409)
+        detail = post(dict(check, expectedSourceVersion=current))
+        assert detail["sourceVersion"] == current
+        main = dict(aggregate, groupFields=["shop", "item"])
+        post(dict(main, expectedQueryVersion=accepted["before"]["queryVersion"]), 409)
+        checked = post(dict(main, expectedQueryVersion=accepted["after"]["queryVersion"], expectedSourceVersion=current))
+        assert checked["rangeVersion"] == detail["rangeVersion"] != accepted["before"]["rangeVersion"]
+        assert checked["queryVersion"] != detail["queryVersion"]
+        assert sum(row["amount"] for row in detail["rows"]) == sum(row["total"] for row in checked["rows"]) == 300
+        rule = {"field": "shop", "operator": "equals", "value": "A"}
+        filtered = post(dict(main, filters=[dict(rule, id="matrix")]))
+        assert filtered["rangeVersion"] == post(dict(check, filters=[dict(rule, id="detail"), dict(rule, enabled=False)]))["rangeVersion"]
+        assert filtered["rangeVersion"] != post(dict(check, filters=[dict(rule, value="B")]))["rangeVersion"]
+        assert post(dict(main, search="A"))["rangeVersion"] == post(dict(check, searchTerms=["A"]))["rangeVersion"]
+        assert post(dict(main, search="A", searchColumns=["shop"]))["rangeVersion"] != post(dict(check, search="A"))["rangeVersion"]
+        assert post(dict(check, search=None))["rangeVersion"] == detail["rangeVersion"]
+        assert post(dict(check, search="None"))["rangeVersion"] != detail["rangeVersion"]
+        change("CREATE TABLE sparse AS SELECT * FROM (VALUES (1, 8, NULL), (2, NULL, 8)) t(id, x, y)")
+        sparse = dict(tableKey="sparse", versioned=True)
+        x, y = [post(dict(sparse, mode="aggregate", histogram={"field": field})) for field in ("x", "y")]
+        assert x["filteredRows"] == y["filteredRows"] == 1 and x["rangeVersion"] != y["rangeVersion"]
+        nonblank = post(dict(sparse, mode="detail", filters=[{"field": "x", "operator": "notEmpty"}]))
+        assert x["rangeVersion"] == nonblank["rangeVersion"]
+        mixed = batch("partial")
+        mixed["queries"][0]["groupFields"] = ["gone"]
+        assert [entry["status"] for entry in post(mixed)] == [400, 200, 200, 200]
+        # Populate *newer* subtotal cache entries while the first matrix is open.
+        # The file fingerprint stays frozen even as the second connection commits.
+        def warm_newer(*args):
+            result = original(*args)
+            if len(args[-1]["groupFields"]) == 2:
+                change("UPDATE sales SET amount = amount * 2")
+                newer = post(dict(aggregate, groupFields=["shop"]))
+                assert sum(row["total"] for row in newer["rows"]) == 600
+            return result
+
+        concurrent = batch("concurrent")
+        concurrent["queries"][0]["limit"] = 91
+        with patch.object(server, "build_table_query", side_effect=warm_newer):
+            old = post(concurrent)
+        assert [item["status"] for item in old] == [200] * 4, old
+        assert [sum(row["total"] for row in item["body"]["tableQuery"]["rows"]) for item in old] == [300] * 4
+        assert all(item["body"]["tableQuery"]["sourceVersion"] == current for item in old)
+        assert post(dict(aggregate, groupFields=["shop"]))["cache"]["hit"]
+
+        # Abort real DuckDB work inside the transaction. One pending item also
+        # receives its own cancellation; the next item must remain runnable.
+        started = threading.Event()
+
+        def cancel(index):
+            registry.cancel(*scope, f"interrupt-{index}", actor=subject[0], role=subject[1])
+
+        def interrupt(*args):
+            if len(args[-1]["groupFields"]) == 2:
+                cancel(1)
+                started.set()
+                args[0].execute("SELECT SUM(SIN(i)) FROM range(100000000) t(i)").fetchone()
+                raise AssertionError("slow query did not receive cancellation")
+            return original(*args)
+
+        def cancel_running():
+            assert started.wait(5)
+            time.sleep(0.02)
+            cancel(0)
+
+        with patch.object(server, "build_table_query", side_effect=interrupt), ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(cancel_running)
+            interrupted = post(batch("interrupt"))
+            worker.result(timeout=5)
+        assert [item["body"].get("code") for item in interrupted] == ["OPERATION_CANCELED"] * 2 + [None, None]
+        assert [item["body"]["operation"]["status"] for item in interrupted] == ["canceled"] * 2 + ["succeeded"] * 2
+        # Move D001 beyond the page break. Mixing versions used to lose D051.
+        change("""CREATE TABLE invoices AS SELECT i AS id, 'D' || lpad(i::VARCHAR,3,'0') AS shop, i AS amount
+                  FROM range(1,101) rows(i)""")
+        invoices = dict(check, tableKey="invoices", limit=50, sort=[{"field":"amount", "direction":"asc"}])
+        page = post(invoices)
+        next_page = dict(invoices, expectedQueryVersion=page["queryVersion"], offset=50)
+        second = post(next_page)
+        assert second["rows"][0]["shop"] == "D051"
+        assert len({row["shop"] for row in page["rows"] + second["rows"]}) == 100
+        change("UPDATE invoices SET amount=101 WHERE id=1")
+        post(next_page, 409)
+        latest = post(invoices)
+        refreshed = post(dict(next_page, expectedQueryVersion=latest["queryVersion"]))
+        assert refreshed["rows"][0]["shop"] == "D052" and refreshed["rows"][-1]["shop"] == "D001"
+        assert len({row["shop"] for row in latest["rows"] + refreshed["rows"]}) == 100
+        change("INSERT INTO invoices VALUES (101,'D101',102)")
+        post(dict(next_page, expectedQueryVersion=latest["queryVersion"]), 409)
+        for size in (9999, 10000, 10001):
+            change(f"""CREATE OR REPLACE TABLE sales AS SELECT i AS id, 'shop' AS shop, i::INTEGER AS amount
+                FROM range(1, {size + 1}) rows(i)""")
+            preview = post(dict(check, limit=50, previewColumns=["amount"]))
+            assert preview["columns"] == ["amount"] and len(preview["rows"]) == 50
+            request = dict(check, expectedQueryVersion=preview["queryVersion"], limit=10000, offset=0)
+            exported = post(request)
+            assert len(exported["rows"]) == min(size, 10000) and exported["filteredRows"] == size
+            assert exported["rows"][50] == {"shop": "shop", "amount": 51}
+            assert post(dict(request, offset=50, limit=1))["rows"][0]["amount"] == 51
+            for field, value in (("sort", [{"field": "amount", "direction": "asc"}]),
+                                 ("filters", [{"field": "shop", "operator": "equals", "value": "shop"}]),
+                                 ("columns", ["amount", "shop"]), ("searchColumns", ["shop"])):
+                post({**request, field: value}, 409)
+            for index in (1, 51, size):
+                change(f"UPDATE sales SET amount = amount + 1 WHERE id = {index}")
+                post(request, 409)
+                change(f"UPDATE sales SET amount = amount - 1 WHERE id = {index}")
+            change("UPDATE sales SET amount = 103 - amount WHERE id IN (51,52)")
+            post(request, 409)  # Swapping two values leaves both total and row count unchanged.
+
+        for target in (subject, scope):
+            for index in range(2):
+                old = target[index]
+                verified = post(check)
+                target[index] = "editor" if target is subject and index else "other"
+                post(dict(check, expectedQueryVersion=verified["queryVersion"]), 409)
+                target[index] = old
+        for factor in (1, 2):
+            upsert_expression_calculated_field(db, "sales", field_key="gross-field", name="gross", formula_text=f"[amount]*{factor}")
+            db.commit()
+            if factor == 1:
+                calculated = post(dict(check, columns=["gross"]))
+        post(dict(check, columns=["gross"], expectedQueryVersion=calculated["queryVersion"]), 409)
+
+        change("CREATE TABLE refunds AS SELECT 1 AS id, 'shop' AS shop, 7 AS paid")
+        ensure_relationship_table(db)
+        mappings = [{"leftField": "shop", "rightField": "shop"}]
+        projection = {"enabled": True, "side": "right", "groupFields": ["shop"], "fillUnmatchedWith": 0,
+                      "measures": [{"field": "paid", "outputField": "refund", "aggregation": "sum"}]}
+        db.execute(f'''INSERT INTO "{RELATION_TABLE}"
+            ("关系键", "关系名称", "左数据表键", "右数据表键", "字段映射JSON", "关系作用域JSON", "连接类型", "启用", "排序", "创建时间", "更新时间")
+            VALUES ('refund', '退款', 'sales', 'refunds', ?, ?, 'left', 1, 10, '2026-01-01', '2026-01-01')''',
+            (json.dumps(mappings), json.dumps({"preAggregation": projection})))
+        db.commit()
+        ordinary = post(check)
+        joined = dict(check, columns=["shop", "refund"])
+        narrow = post(dict(joined, previewColumns=["shop"], limit=1))
+        def relationship(serial):
+            request = Request()
+            request.payload = dict(relationKey="refund", versioned=True, operationKey=f"relationship-{serial}")
+            with patch("relationship_tools.relationship_table_keys", return_value={"sales", "refunds"}):
+                server.DashboardHandler.query_relationship(request)
+            assert request.status == 200, request.response
+            return request.response["relationshipQuery"]["sourceVersions"]
+
+        def refund_version():
+            return post(dict(check, tableKey="refunds", columns=["paid"]))["sourceVersion"]
+        assert relationship("first") == narrow["sourceVersions"] == {
+            "sales": ordinary["sourceVersion"], "refunds": refund_version(),
+        }
+        export = dict(joined, expectedQueryVersion=narrow["queryVersion"])
+        assert post(export)["rows"][0]["refund"] == 7
+        change("UPDATE refunds SET paid = 9")
+        changed = relationship("changed")
+        assert changed == post(joined)["sourceVersions"]
+        assert changed["refunds"] == refund_version() != narrow["sourceVersions"]["refunds"]
+        assert changed["sales"] == narrow["sourceVersions"]["sales"]
+        post(export, 409)
+        post(dict(export, offset=50, limit=50), 409)
+        assert post(joined)["rangeVersion"] != narrow["rangeVersion"]
+        assert post(joined)["rows"][0]["refund"] == 9
+        assert post(check)["queryVersion"] == ordinary["queryVersion"], "unused relationships must not affect the preview"
+        projection["measures"][0]["aggregation"] = "avg"
+        last = post(joined)["queryVersion"]
+        db.execute(f'UPDATE "{RELATION_TABLE}" SET "关系作用域JSON" = ?', (json.dumps({"preAggregation": projection}),))
+        db.commit()
+        post(dict(joined, expectedQueryVersion=last), 409)
+
+        # Without a physical id the digest is independent of row insertion
+        # order. Tied sorts must therefore yield the same ordered export.
+        bare = dict(check, tableKey="bare", sort=[{"field": "shop", "direction": "asc"}])
+        change("CREATE TABLE bare AS SELECT * FROM (VALUES ('a', 2), ('a', 1)) t(shop, amount)")
+        prior = post(dict(bare, limit=1))
+        assert prior["rows"] == [{"shop": "a", "amount": 1}]
+        change("CREATE OR REPLACE TABLE bare AS SELECT * FROM (VALUES ('a', 1), ('a', 2)) t(shop, amount)")
+        after = post(dict(bare, versioned=False, expectedQueryVersion=prior["queryVersion"], limit=10000))
+        assert [row["amount"] for row in after["rows"]] == [1, 2]
+
+
+check_query_snapshots()
 resources.close()
 print("chart query shapes regression: ok")

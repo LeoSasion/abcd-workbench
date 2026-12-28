@@ -1,9 +1,12 @@
 import { parseJsonResponse, postJson, request } from './apiClient';
+import type { OperationScope } from './operationApi';
+import { downloadBlob } from './fileDownload';
 
 export type ListKind = 'gaps' | 'batches' | 'aliases' | 'records';
 export type Filters = { page?: number; search?: string; month?: string; priority?: string };
-export type TradeScope = { selection: Record<string,string>; headers: Record<string,string> };
-type Options = { operationKey: string; headers: Record<string,string>; signal?: AbortSignal };
+type Review = { selection: Record<string,string>; reportVersion: string };
+export type TradeScope = { scope: OperationScope; review: Review; headers: Record<string,string> };
+export type Options = { operationKey: string; headers: Record<string,string>; signal?: AbortSignal };
 type Gap = { shop: string; parent: string; rows: number; fen: number; invalid: number; dates: string[];
   outside: number; early: number; noLine: number };
 type Batch = { batch: string; filename: string; added: number; active: boolean; created: string; rows: number; fen: number };
@@ -25,32 +28,27 @@ export type Impact = { canApply:boolean } & (
   });
 export type Decision = { intent:Intent; token:string; requestKey:string; impact:Impact };
 
-export async function listTradeEvidence(selection:TradeScope['selection'], kind:ListKind, filters:Filters, options:Options) {
-  const data = await postJson<Evidence>('/api/trade-evidence',{selection,kind,filters},options);
+export async function listTradeEvidence(review:Review, kind:ListKind, filters:Filters, options:Options) {
+  const data = await postJson<Evidence>('/api/trade-evidence',{...review,kind,filters},options);
   return {...data,kind} as Evidence;
 }
 
-export async function previewTradeAdjustment(selection:TradeScope['selection'], intent:Intent, options:Options) {
-  return postJson<{token:string; impact:Impact}>('/api/trade-adjustment/preview',{selection,intent},options);
+export async function previewTradeAdjustment(review:Review, intent:Intent, options:Options) {
+  return postJson<{token:string; impact:Impact}>('/api/trade-adjustment/preview',{...review,intent},options);
 }
 
-export async function applyTradeAdjustment(selection:TradeScope['selection'], decision:Decision, options:Options) {
+export async function applyTradeAdjustment(review:Review, decision:Decision, options:Options) {
   const {intent,token,requestKey}=decision;
   return postJson<{committed:boolean; replayed:boolean}>('/api/trade-adjustment/apply',
-    {selection,intent,token,requestKey,confirm:true}, {...options,signal:options.signal,headers:{...options.headers,'X-BI-Request-Key':requestKey}});
+    {...review,intent,token,requestKey,confirm:true}, {...options,signal:options.signal,headers:{...options.headers,'X-BI-Request-Key':requestKey}});
 }
 
-export async function exportGaps(selection:TradeScope['selection'], filters:Filters, options:Options) {
+export async function exportGaps(review:Review, filters:Filters, options:Options) {
   const response=await request('/api/trade-evidence/export',{
-    method:'POST', signal:options.signal, body:JSON.stringify({selection,kind:'gaps',filters}),
+    method:'POST', signal:options.signal, body:JSON.stringify({...review,kind:'gaps',filters}),
     headers:{...options.headers,'Content-Type':'application/json','X-BI-Operation-Key':options.operationKey},
   },'导出失败');
   if (!response.ok) await parseJsonResponse(response,'导出失败');
   if (!response.headers.get('Content-Type')?.includes('spreadsheetml.sheet')) throw new Error('未收到有效的 Excel 清单');
-  const url=URL.createObjectURL(await response.blob());
-  const link=document.createElement('a');
-  link.href=url;
-  link.download='待补主单与退款明细.xlsx';
-  link.click();
-  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  downloadBlob(await response.blob(),'待补主单与退款明细','xlsx');
 }

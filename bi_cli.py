@@ -87,6 +87,7 @@ from import_job_runtime import (
     complete_synchronous_import_postprocess,
     fail_synchronous_import_job,
     get_import_job as get_persistent_import_job,
+    import_needs_recovery,
     prepare_synchronous_import_job,
     read_cli_import_progress,
 )
@@ -709,6 +710,8 @@ def cli_recovery_snapshot_receipt(snapshot: dict[str, Any]) -> dict[str, Any]:
         "reason": str(snapshot.get("reason") or ""),
         "status": str(snapshot.get("status") or "invalid"),
         "sourceWorkspaceKey": str(scope.get("workspaceKey") or ""),
+        **({"userWorkspaceKey": str(scope.get("userWorkspaceKey") or "")}
+           if snapshot.get("reason") in {"before-import-merge", "before-connector-merge"} else {}),
         "sourceWorkspaceName": str(scope.get("workspaceName") or ""),
         "createdAt": str(snapshot.get("createdAt") or ""),
         "sizeBytes": int(snapshot.get("sizeBytes") or database.get("sizeBytes") or 0),
@@ -3123,12 +3126,13 @@ def command_sync_connector(args: argparse.Namespace) -> None:
             )
             import_mode = str(prepared_import["action"])
         recovery_snapshot = None
-        if import_mode == "replace":
+        if prepared_import["recoveryRequired"]:
+            label = "连接器合并修改前" if import_mode == "merge" else "连接器替换整表前"
             recovery_snapshot = cli_recovery_snapshot(
                 args,
                 request_key=request_key,
-                reason="before-connector-replace",
-                label=f"连接器替换整表前 · {connector['name']}",
+                reason="before-connector-" + import_mode,
+                label=f"{label} · {connector['name']}",
             )
         with closing(open_connection(args.db)) as connection:
             outcome = cli_audited_mutation(
@@ -3148,6 +3152,7 @@ def command_sync_connector(args: argparse.Namespace) -> None:
                     workspace_key=workspace_key,
                     project_root=ROOT,
                     prepared=prepared_import,
+                    recovery_snapshot=cli_recovery_snapshot_receipt(recovery_snapshot) if recovery_snapshot else None,
                 ),
             )
             result = outcome.value or connector_sync_result_for_request(
@@ -3165,7 +3170,7 @@ def command_sync_connector(args: argparse.Namespace) -> None:
                 workspace_key=workspace_key,
             )
         result["importResult"] = enriched_result
-    except ImportValidationError as error:
+    except (ImportValidationError, ImportRuntimeError) as error:
         payload = {"error": str(error), **error.details}
         print_payload(payload, args.json)
         raise SystemExit(1)
@@ -6043,6 +6048,16 @@ def command_import_file(args: argparse.Namespace) -> None:
                 job = confirm_cli_import_preview(
                     connection, job, confirm_replace_schema=bool(args.confirm_replace_schema),
                 )
+                if import_action == "merge" and job["status"] == "succeeded":
+                    # This sealed plan already owns a single durable audit and snapshot.
+                    previous_key = ((job.get("result") or {}).get("audit") or {}).get("requestKey")
+                    if not previous_key or (args.request_key and previous_key != request_key):
+                        print_payload({
+                            "code": "IMPORT_ALREADY_COMMITTED", "committed": True, "jobKey": job["jobKey"],
+                            "error": "合并已提交，请按原 requestKey 或任务键核对回执。",
+                        }, args.json)
+                        raise SystemExit(1)
+                    request_key = previous_key
             else:
                 source_path = args.file.expanduser().resolve()
                 if import_action != "create":
@@ -6066,7 +6081,7 @@ def command_import_file(args: argparse.Namespace) -> None:
             persistent_job_key = str(job["jobKey"])
             content_digest = str(upload["sha256"])
             plan_digest = str(job.get("planDigest") or "")
-            if import_action == "replace" and job["status"] == "succeeded":
+            if import_needs_recovery(job) and job["status"] == "succeeded":
                 stored_result = job.get("result") if isinstance(job.get("result"), dict) else {}
                 stored_snapshot = (
                     stored_result.get("recoverySnapshot")
@@ -6076,12 +6091,13 @@ def command_import_file(args: argparse.Namespace) -> None:
                 if stored_snapshot:
                     recovery_snapshot_receipt = dict(stored_snapshot)
 
-        if import_action == "replace" and job["status"] != "succeeded":
+        if import_needs_recovery(job) and job["status"] != "succeeded":
+            label = "合并修改前" if import_action == "merge" else "替换整表前"
             recovery_snapshot = cli_recovery_snapshot(
                 args,
                 request_key=request_key,
-                reason="before-import-replace",
-                label=f"替换整表前 · {filename}",
+                reason="before-import-" + import_action,
+                label=f"{label} · {filename}",
             )
             recovery_snapshot_receipt = cli_recovery_snapshot_receipt(recovery_snapshot)
 
@@ -6107,6 +6123,7 @@ def command_import_file(args: argparse.Namespace) -> None:
                     request_key=request_key,
                     source="cli",
                     recovery_snapshot=recovery_snapshot_receipt,
+                    validate_target_revision=bool(args.preview_job and import_action == "merge"),
                     audit=public_audit_receipt(
                         event_key=audit_event_key,
                         request_key=request_key,
@@ -6160,6 +6177,7 @@ def command_import_file(args: argparse.Namespace) -> None:
             )
         if failure_job_key and error_details.get("code") not in {
             "IMPORT_PREVIEW_STALE",
+            "IMPORT_MERGE_SHOP_CONFLICT",
             "IMPORT_REPLACE_SCHEMA_CONFIRMATION_REQUIRED",
         }:
             try:

@@ -78,6 +78,7 @@ export async function previewRelationship(payload: {
 }
 
 export async function queryRelationship(payload: {
+  versioned?: boolean;
   relationKey?: string;
   name?: string;
   leftTableKey: string;
@@ -96,5 +97,17 @@ export async function queryRelationship(payload: {
   filters?: DashboardFilterRule[];
   limit?: number;
 }, options: ScopedRequestOptions = {}): Promise<{ relationshipQuery: DataRelationshipQueryResult; operation: OperationReceipt }> {
-  return postJson('/api/relationship-query', payload, options);
+  const response = await postJson<{ relationshipQuery: DataRelationshipQueryResult; operation: OperationReceipt }>(
+    '/api/relationship-query', payload, options,
+  );
+  const { relationshipQuery: result, operation } = response;
+  const scope = options.requestScope;
+  if (payload.versioned && (operation?.kind !== 'relationship-query' || operation.status !== 'succeeded'
+    || !operation.operationKey || operation.operationKey !== result?.queryReceipt?.requestId
+    || (options.operationKey && operation.operationKey !== options.operationKey)
+    || (scope && (scope.workspaceKey !== operation.workspaceKey || scope.userWorkspaceKey !== operation.userWorkspaceKey))
+    || result.leftTableKey !== payload.leftTableKey || result.rightTableKey !== payload.rightTableKey
+    || ![payload.leftTableKey, payload.rightTableKey].every(key => /^[a-f0-9]{64}$/.test(result.sourceVersions?.[key] ?? ''))
+  )) throw new Error('跨表来源版本或回执不匹配，请重新查询。');
+  return response;
 }

@@ -3,7 +3,7 @@ import type { PivotViewDefinition } from './types';
 
 // Use the independently queried totals. Adding displayed cells would be
 // incorrect for averages, distinct counts and partially displayed matrices.
-export function pivotExport(definition: PivotViewDefinition, matrix: PivotMatrix, labels: Record<string, string>) {
+export function pivotExport(definition: PivotViewDefinition, matrix: PivotMatrix, labels: Record<string, string>, exact = false) {
   const { values } = definition;
   const rowHeaders = definition.rows.map(group => labels[group.field] ?? group.field);
   const valueHeaders = matrix.columns.flatMap(column => values.map(value => (
@@ -20,7 +20,7 @@ export function pivotExport(definition: PivotViewDefinition, matrix: PivotMatrix
   });
   const formatters = values.map(createPivotValueFormatter);
   function formatted(cells?: Array<number | null>) {
-    return formatters.map((format, i) => format(cells?.[i] ?? null));
+    return formatters.map((format, i) => exact ? String(cells?.[i] ?? '') : format(cells?.[i] ?? null));
   }
   function record(cells: string[]) {
     return Object.fromEntries(headers.map((header, i) => [header, cells[i] ?? '']));

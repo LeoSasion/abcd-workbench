@@ -327,6 +327,7 @@ function loadDashboardRecommendationRuntime(stubs = {}) {
     './dashboardRollingDates': path.join(projectRoot, 'frontend/src/dashboardRollingDates.ts'),
     './dashboardLayout': dashboardLayoutPath,
     './DashboardWidgetCard': dashboardWidgetCardPath,
+    './dashboardSourceVersions': path.join(projectRoot, 'frontend/src/dashboardSourceVersions.tsx'),
     './DashboardWidgetMiniTable': path.join(projectRoot, 'frontend/src/DashboardWidgetMiniTable.tsx'),
     './dashboardMetricValue': path.join(projectRoot, 'frontend/src/dashboardMetricValue.ts'),
     './dashboardModel': dashboardModelPath,
@@ -512,7 +513,7 @@ function checkScatterCoordinates() {
   ] };
   let points;
   const { loadModule } = loadDashboardRecommendationRuntime({
-    react: { useMemo: f => f(), useCallback: f => f },
+    react: { useMemo: f => f(), useCallback: f => f, useEffect: () => {} },
     'react/jsx-runtime': { jsx, jsxs: jsx },
     '@douyinfe/semi-ui/lib/es/empty': {}, './OperationFeedback': {}, './DashboardRelationshipWidgetCard': {},
     './DashboardPivotWidgetCard': {}, './DashboardSlicerControls': {},
@@ -532,6 +533,26 @@ function checkScatterCoordinates() {
     [['zero', 0, 0, 0], ['valid', -1.5, 4.25, 4.25]]);
 }
 checkScatterCoordinates();
+
+function checkDashboardSourceVersions() {
+  const { loadModule } = loadDashboardRecommendationRuntime({ react: {}, 'react/jsx-runtime': {} });
+  const { conflictingCards } = loadModule('./dashboardSourceVersions');
+  const cards = new Map([
+    ['metric', { sales: 'one' }], ['pivot', { sales: 'one' }],
+    ['joined', { sales: 'one', refunds: 'old' }], ['independent', { stock: 'one' }],
+  ]);
+  const mixed = () => [...conflictingCards(cards)].sort();
+  assert.deepEqual(mixed(), []);
+  cards.set('refund', { refunds: 'new' });
+  assert.deepEqual(mixed(), ['joined', 'refund']);
+  cards.set('metric', { sales: 'two' });
+  assert.deepEqual(mixed(), ['joined', 'metric', 'pivot', 'refund']);
+  cards.delete('joined');
+  assert.deepEqual(mixed(), ['metric', 'pivot']);
+  cards.set('pivot', { sales: 'two' });
+  assert.deepEqual(mixed(), []);
+}
+checkDashboardSourceVersions();
 
 // Run the real template model, dialog event handlers and atomic save flow without a browser or network.
 async function checkBusinessTemplateFlow() {

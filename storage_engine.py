@@ -7,12 +7,14 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 from abc import ABC, abstractmethod
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
+from weakref import WeakValueDictionary
 
 from runtime_dependencies import load_duckdb
 from workspace_paths import path_is_symlink_or_junction
@@ -1144,6 +1146,10 @@ class DuckDBSnapshotAdapter(SnapshotAdapter):
         return self.validate_database(target_path)
 
 
+_DUCKDB_HANDLE_GUARD = threading.Lock()
+_DUCKDB_HANDLE_LOCKS: WeakValueDictionary[Path, threading.RLock] = WeakValueDictionary()
+
+
 class DuckDBWorkspaceStore(WorkspaceStore):
     engine = "duckdb"
 
@@ -1157,11 +1163,17 @@ class DuckDBWorkspaceStore(WorkspaceStore):
         # configuration, then enforce logical read-only access with a narrow
         # SQL/API proxy. SnapshotAdapter uses the same physical configuration
         # and limits itself to its fixed validation/checkpoint statements.
-        # On Windows, opening a connection can race the final close in another
-        # thread. DuckDB may report a file lock or a same-file attach conflict.
-        # Incompatible physical configurations still fail immediately.
+        # On Windows a native open can race the last close on the same file.
+        # Keep the per-file lock out of queries, transactions and retry sleeps.
+        with _DUCKDB_HANDLE_GUARD:
+            handle_lock = _DUCKDB_HANDLE_LOCKS.setdefault(path, threading.RLock())
+
+        def open_handle():
+            with handle_lock:
+                return duckdb.connect(str(path), read_only=False, config=config)
+
         connection = _open_duckdb_after_reader_handoff(
-            path, lambda: duckdb.connect(str(path), read_only=False, config=config), timeout_seconds=0.5, delay_seconds=0.01,
+            path, open_handle, timeout_seconds=0.5, delay_seconds=0.01,
         )
         try:
             limits = duckdb_runtime_limits()
@@ -1172,7 +1184,8 @@ class DuckDBWorkspaceStore(WorkspaceStore):
             else:
                 yield connection
         finally:
-            connection.close()
+            with handle_lock:
+                connection.close()
 
     def query_engine(self) -> QueryEngine:
         return DuckDBQueryEngine()

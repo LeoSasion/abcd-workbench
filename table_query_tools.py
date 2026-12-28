@@ -440,6 +440,13 @@ def build_where_sql(
     return (f" WHERE {' AND '.join(clauses)}" if clauses else "", params)
 
 
+def search_keywords(search: Any, search_terms: Any) -> list[str]:
+    if search_terms is not None and (not isinstance(search_terms, list)
+                                     or any(not isinstance(t, str) for t in search_terms)):
+        raise ValueError("叠加搜索条件必须是文字列表")
+    return list(dict.fromkeys(t.strip() for t in [*(search_terms or []), str(search or "")] if t.strip()))
+
+
 def build_search_sql(
     columns: list[str],
     search: Any,
@@ -449,10 +456,7 @@ def build_search_sql(
     search_terms: Any = None,
 ) -> tuple[str, list[Any]]:
     # Each keyword must match at least one column. Keep phrases containing spaces intact.
-    if search_terms is not None and (not isinstance(search_terms, list)
-                                     or any(not isinstance(t, str) for t in search_terms)):
-        raise ValueError("叠加搜索条件必须是文字列表")
-    keywords = list(dict.fromkeys(t.strip() for t in [*(search_terms or []), str(search or "")] if t.strip()))
+    keywords = search_keywords(search, search_terms)
     if not keywords:
         return "", []
     usable_columns = [column for column in columns if column != "id"]
@@ -817,9 +821,20 @@ def build_detail_query(connection: sqlite3.Connection, table_key: str, columns: 
                    else is_numeric_analysis_field(connection, table_key, field))
         sort_expression = (numeric_field_expression if numeric else field_expression)(connection, table_key, field)
         order_parts.append(f"{sort_expression} {item['direction'].upper()}")
-    if order_parts and "id" in columns:
+    if "id" in columns and (order_parts or payload.get("versioned") is True):
         order_parts.append(f"{qualified(table_key, 'id')} ASC")
+    elif "id" not in columns and payload.get("versioned") is True:
+        # Imported tables have a stable id. For an id-less relation, make
+        # ties deterministic across pages even if the physical order changes.
+        order_parts.extend(f"{qualified(table_key, field)} ASC" for field in columns)
     order_sql = f" ORDER BY {', '.join(order_parts)}" if order_parts else ""
+    # The count and relationship checks above use the export projection.
+    # A compact preview may return only its visible subset to the browser.
+    if "previewColumns" in payload:
+        preview = payload["previewColumns"]
+        if not isinstance(preview, list) or not preview or any(field not in selected_columns for field in preview):
+            raise ValueError("预览字段必须包含在查询字段中")
+        selected_columns = normalize_columns(selected_columns, preview)
     select_sql = ", ".join(
         f"{field_expression(connection, table_key, column)} AS {quote_identifier(column)}"
         for column in selected_columns

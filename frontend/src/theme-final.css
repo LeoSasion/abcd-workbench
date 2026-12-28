@@ -616,6 +616,10 @@ background: var(--bi-accent-soft) !important;
 color: var(--bi-text) !important;
 -webkit-text-fill-color: var(--bi-text) !important;
 }
+/* 主操作启用或禁用时，文字填充色与底色必须同帧切换。 */
+html[data-bi-theme-mode] body .bi-shell .table-action-button.primary {
+transition-property: border-color, box-shadow, transform;
+}
 html[data-bi-theme-mode] body .bi-shell .table-action-button.primary:not(:disabled),
 html[data-bi-theme-mode] body .bi-shell .table-action-button.primary:not(:disabled):is(:hover, :focus-visible) {
 border-color: var(--bi-accent-deep) !important;

@@ -1,4 +1,4 @@
-import type { Report } from './apparelApi';
+import type { Report, ReviewReport } from './apparelApi';
 
 export type ReportSource = [role: string, table: string, rows: number | null];
 type Amount = number | null;
@@ -12,6 +12,19 @@ const rate = '比例（1=100%）';
 const fmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 });
 export const display = (n: Amount, unit?: string) => n == null ? '—'
   : unit === rate ? fmt.format(100 * n) + '%' : fmt.format(n);
+export const reviewGap = (r: ReviewReport['review'], metric = 'netSalesAmount') =>
+  (metric === 'shop' ? r.shopPause : r.pauses?.[metric])
+  || (r.shopCoverageChanged ? '两期店铺范围不同' : r.partial ? '交易日期覆盖不足' : '');
+
+export function scopeSummary(card: import('./DecisionBrief').DecisionCard) {
+  const s = card.shopScope;
+  if (!s?.excluded) return '';
+  const matched = s.count ? '可比 ' + s.count + ' 家，前期 ' + display(s.previous) + '，本期 ' + display(s.current)
+    + '，可比变化 ' + display(s.change) + (s.rate == null ? '（前期非正）' : '（' + display(s.rate, rate) + '）')
+    : '无可比店铺';
+  return card.label + '（' + (card.unit || '原表单位') + '）实录差额 ' + display(s.observed) + '。'
+    + matched + '。待核 ' + s.excluded + ' 家，待核差额 ' + display(s.gap) + '。';
+}
 
 export function visibleRows(rows: BreakdownRow[], query: string, sort?: Sort) {
   const term = query.trim().toLowerCase();

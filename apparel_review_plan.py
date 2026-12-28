@@ -2,16 +2,14 @@
 import hashlib
 import json
 
-from apparel_metrics import REQUIRED_COLUMNS, ROLE_LABELS, _binding_fields
-from apparel_tracking import validate_rules
+from apparel_metrics import ROLE_LABELS, _binding_fields
 import decision_review
+import review_history
+from review_history import PLAN as TABLE, scope as _scope
 from product_hardening import AUDIT_EVENT_TABLE, run_audited_mutation
 from deterministic_json import compact_sorted_json
 from sqlite_helpers import table_exists
 from workspace_schema import NAV_TABLE
-
-
-TABLE = "服装经营复盘方案"
 
 
 class PlanConflict(ValueError):
@@ -19,51 +17,28 @@ class PlanConflict(ValueError):
         super().__init__("复盘方案或绑定的数据源已变化，请重新读取后再操作")
 
 
-def _scope(connection):
-    descriptor = connection.descriptor
-    scope = (descriptor.user_workspace_key, descriptor.workspace_key)
-    if descriptor.engine != "duckdb" or not all(scope):
-        raise ValueError("日常复盘需要明确的用户工作区和沙盒")
-    return scope
-
-
 def _digest(value):
     return hashlib.sha256(compact_sorted_json(value).encode("utf-8")).hexdigest()
 
 
 def ensure_table(connection):
+    review_history.ensure_table(connection)
     connection.execute(f'''CREATE TABLE IF NOT EXISTS "{TABLE}" (
         owner_key TEXT NOT NULL, workspace_key TEXT NOT NULL, revision TEXT NOT NULL,
         body TEXT, sources TEXT NOT NULL, PRIMARY KEY (owner_key, workspace_key))''')
 
 
-def _validate_plan(plan):
-    if not isinstance(plan, dict) or set(plan) - {"rules"} != {"bindings", "review"}:
-        raise ValueError("请指定业务表和复盘期间")
-    validate_rules(plan.get("rules", {}))
-    if plan["review"] not in ("latest", "yesterday", "last7"):
-        raise ValueError("请选择最近快照日、昨天或近七天")
-    bindings = plan["bindings"]
-    if decision_review.platform(bindings):
-        if plan.get("rules"):
-            raise ValueError("平台订单方案不适用出库目标和预警")
-    elif not isinstance(bindings, dict) or bindings.keys() != REQUIRED_COLUMNS.keys():
-        raise ValueError("请完整选择出库七表或平台三表")
-    if any(
-        not isinstance(key, str) or not key.strip() for key in bindings.values()
-    ):
-        raise ValueError("请完整选择业务表")
-
-
 def validate_request(payload, user_workspace_key, workspace_key):
-    if not isinstance(payload, dict) or set(payload) != {"plan", "revision", "userWorkspaceKey", "workspaceKey"}:
+    if not isinstance(payload, dict) or set(payload) - {"impactKey"} != {"plan", "revision", "userWorkspaceKey", "workspaceKey"}:
         raise ValueError("请提供当前工作区、沙盒、复盘方案和版本")
+    if "impactKey" in payload and (not isinstance(payload["impactKey"], str) or len(payload["impactKey"]) != 64):
+        raise ValueError("请重新核对方案影响")
     if (payload["userWorkspaceKey"], payload["workspaceKey"]) != (user_workspace_key, workspace_key):
         raise ValueError("复盘方案与当前工作区不一致")
     if not isinstance(payload["revision"], str) or not payload["revision"].strip():
         raise ValueError("请先读取当前复盘方案的版本")
     if payload["plan"] is not None:
-        _validate_plan(payload["plan"])
+        decision_review.validate_plan(payload["plan"])
 
 
 def _sources(connection, bindings):
@@ -108,7 +83,7 @@ def read(connection):
         current = None
         try:
             plan = json.loads(body)
-            _validate_plan(plan)
+            decision_review.validate_plan(plan)
             result["plan"] = plan
             current = _sources(connection, plan["bindings"])
             previous = json.loads(sources)
@@ -150,7 +125,12 @@ def save(connection, payload, spec):
         # An older client cannot confirm removal of thresholds it never displayed.
         if plan and "rules" not in plan and (state["plan"] or {}).get("rules"):
             raise ValueError("方案已有目标与预警。请刷新页面后确认保留或清除规则")
+        previous = review_history.impact(target, state["revision"])
+        if (previous["pending"] or previous["closed"] or "impactKey" in payload) and (
+                previous["impactKey"] != payload.get("impactKey")):
+            raise PlanConflict()
         sources = _sources(target, plan["bindings"]) if plan else {}
+        review_history.retain(target, "save" if plan else "clear")
         ensure_table(target)
         # Clearing retains a fresh revision so a pre-save tab cannot overwrite it.
         revision = _digest([*scope, spec.event_key])

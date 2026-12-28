@@ -1633,6 +1633,15 @@ def duplicate_key_group_count(
     return len(rows)
 
 
+def _numbered_source(source_sql: str, columns: list[str]) -> tuple[str, str]:
+    """Give each input row a distinct identity before joining, even for identical records."""
+    ordinal = "__source_row"
+    existing = {duckdb_identifier_key(name) for name in columns}
+    while ordinal in existing:
+        ordinal += "_"
+    return f"(SELECT *, ROW_NUMBER() OVER () AS {ordinal} FROM {source_sql})", ordinal
+
+
 def _right_attribution_stats(
     connection: sqlite3.Connection,
     cte_sql: str,
@@ -1653,11 +1662,7 @@ def _right_attribution_stats(
     else:
         # Two raw payments on one order are distinct even if their amounts are equal.
         # Only reusing the same payment across target rows is double attribution.
-        ordinal = "__source_row"
-        existing = {duckdb_identifier_key(name) for name in raw_right_columns}
-        while ordinal in existing:
-            ordinal += "_"
-        right_source = f"(SELECT *, ROW_NUMBER() OVER () AS {ordinal} FROM right_relation)"
+        right_source, ordinal = _numbered_source(right_source, raw_right_columns)
         keys = [ordinal]
     group_sql = ", ".join(qualified("r", key) for key in keys)
     values, aggregates = [], []
@@ -2010,16 +2015,13 @@ def build_relationship_query(
     where_sql, filter_params, applied_filters = build_relationship_filter_sql(
         filters, left_columns, query_right_columns, normalized_pre_aggregation,
     )
+    join_scope = f"{sql_join_type} right_relation AS r ON {condition_sql}{where_sql}"
     input_rows = table_count(connection, left_table_key)
 
     normalized_measure = None
     if aggregation == "match-rate":
         if join_type != "left":
             raise ValueError("匹配率只能使用左连接，以当前筛选范围的左表记录为分母")
-        if not normalized_pre_aggregation and matched_right_duplicate_key_group_count(
-            connection, left_table_key, mappings, cte_sql, cte_params,
-        ):
-            raise ValueError("匹配率的右表存在重复匹配，请补充关联键或先按完整键预聚合")
         match_field = mappings[0]["rightField"]
         match_expression = qualified("r", match_field)
         metric_sql = f"CAST(COUNT({match_expression}) AS DOUBLE) / NULLIF(COUNT(*), 0)"
@@ -2075,13 +2077,28 @@ def build_relationship_query(
                 "请补充关联键、调整筛选或先汇总左表"
             )
     else:
-        filtered_count_sql = (
-            f"{cte_sql}SELECT COUNT(*) "
-            f"FROM {quote_identifier(left_table_key)} AS l "
-            f"{sql_join_type} right_relation AS r "
-            f"ON {condition_sql}{where_sql}"
+        check_left_rows = aggregation in {"count", "match-rate"} or (
+            aggregation in {"sum", "avg"} and normalized_measure is not None and normalized_measure["side"] == "left"
         )
-        filtered_rows = int(connection.execute(filtered_count_sql, (*cte_params, *filter_params)).fetchone()[0])
+        # An unfiltered left join retains every input row. Inner joins and post-join
+        # filters can hide extra matches by dropping other rows, so count survivors.
+        left_source = quote_identifier(left_table_key)
+        distinct_sql = ""
+        if check_left_rows and (join_type == "inner" or where_sql):
+            left_source, ordinal = _numbered_source(left_source, left_columns)
+            distinct_sql = f", COUNT(DISTINCT {qualified('l', ordinal)})"
+        counts = connection.execute(
+            f"{cte_sql}SELECT COUNT(*){distinct_sql} FROM {left_source} AS l {join_scope}",
+            (*cte_params, *filter_params),
+        ).fetchone()
+        filtered_rows = int(counts[0])
+        left_rows = int(counts[1]) if distinct_sql else input_rows
+        if check_left_rows and filtered_rows > left_rows:
+            label = f"左表指标“{normalized_measure['field']}”" if normalized_measure else metric_name
+            raise ValueError(
+                f"当前筛选下，右表重复匹配导致左表多计 {filtered_rows - left_rows} 行，无法计算{label}。"
+                "请补齐关联键、调整筛选或按完整关联键预聚合右表。"
+            )
     select_parts.append(f"{metric_sql} AS {quote_identifier(metric_name)}")
     if aggregation == "match-rate":
         select_parts.extend([f'COUNT({match_expression}) AS "匹配行数"', 'COUNT(*) AS "分母行数"'])
@@ -2090,9 +2107,7 @@ def build_relationship_query(
     sql = (
         f"{cte_sql}SELECT {', '.join(select_parts)} "
         f"FROM {quote_identifier(left_table_key)} AS l "
-        f"{sql_join_type} right_relation AS r "
-        f"ON {condition_sql}"
-        f"{where_sql}{group_sql}{having_sql}{order_sql} LIMIT ?"
+        f"{join_scope}{group_sql}{having_sql}{order_sql} LIMIT ?"
     )
     having_params = (safe_minimum_group_count,) if safe_minimum_group_count else ()
     rows = connection.execute(sql, (*cte_params, *filter_params, *having_params, safe_limit)).fetchall()

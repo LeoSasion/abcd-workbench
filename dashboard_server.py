@@ -20,6 +20,7 @@ from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from functools import partial
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Mapping
@@ -120,6 +121,7 @@ from product_hardening import (
 )
 from bi_metadata import (
     DEFAULT_THEME_PALETTE,
+    MetricEditConflict,
     delete_local_secret_row,
     delete_table_view_row,
     ensure_ai_metadata_tables,
@@ -127,6 +129,7 @@ from bi_metadata import (
     ensure_local_secret_table,
     ensure_user_preferences_table,
     insert_table_view,
+    metric_formula_edit_target,
     read_metric,
     list_theme_palettes,
     next_table_view_sort,
@@ -179,7 +182,9 @@ from import_dashboard_data import (
     execute_staged_import,
     list_import_jobs,
 )
-from import_job_plan import import_plan_audit_details, mark_import_job_preview_stale, prepare_worker_import_plan
+import import_update_batch
+import import_update_coverage
+from import_job_plan import import_plan_audit_details, mark_import_job_preview_stale, prepare_worker_import_plan, read_merge_review
 from import_job_schema import IMPORT_ACTIVE_STATUSES, IMPORT_TERMINAL_STATUSES, IMPORT_WORKER_STOP_STATUSES
 from import_job_runtime import (
     PROCESS_INSTANCE_KEY,
@@ -189,6 +194,7 @@ from import_job_runtime import (
     ImportRuntimeNotFound,
     assert_first_import_batch_job_allowed,
     assert_import_job_replace_schema_confirmed,
+    assert_import_merge_allowed,
     cancel_first_import_batch,
     cancel_import_folder_copy,
     cleanup_expired_import_runtime,
@@ -208,10 +214,12 @@ from import_job_runtime import (
     import_job_preview_is_expired,
     import_job_replace_schema_change,
     import_job_replace_schema_is_confirmed,
+    import_needs_recovery,
     import_result_has_pending_postprocess,
     interrupted_job,
     list_import_job_summaries,
     list_import_runtime_jobs_for_summary,
+    merge_recovery_ready,
     mark_import_job_canceled,
     mark_import_job_preview_expired,
     mark_import_job_replace_schema_confirmed,
@@ -271,7 +279,9 @@ from relationship_tools import (
     group_value_sql,
 )
 import apparel_review_plan
+import review_history
 import decision_review
+import review_evidence
 import apparel_followup
 import apparel_tracking
 from dashboard_templates import (
@@ -290,7 +300,7 @@ from field_equivalence_store import TABLE as EQUIVALENCE_TABLE, digest as equiva
 from field_equivalence_worker import IdleWorker
 from table_query_tools import (
     build_table_duplicate_report, build_table_query, build_where_sql, custom_metric_formula_sql,
-    normalize_filters, reconcile_analysis_widget,
+    normalize_filters, reconcile_analysis_widget, table_query_mode,
 )
 from query_cache import (
     BoundedTtlCache,
@@ -300,6 +310,7 @@ from query_cache import (
     table_query_request_key,
 )
 from query_admission import QueryAdmission
+from query_snapshot import QuerySnapshot, QueryVersionChanged, version_requested
 from query_observability import build_query_receipt, build_query_shape, query_diagnostic_summary
 from safe_file_runtime import TrustedDirectory, TrustedPathError
 from operation_runtime import (
@@ -307,6 +318,7 @@ from operation_runtime import (
     OperationCanceled,
     OperationConflict,
     OperationContext,
+    OperationContextChanged,
     OperationError,
     OperationNotFound,
     OperationValidationError,
@@ -316,6 +328,7 @@ from operation_runtime import (
     TaskSpec,
 )
 from operation_handlers import build_operation_handler_registry
+from read_queue import NoPendingReads, ReadQueue, UserWorkspaceGate, interruptible_lock, valid_query_batch
 from web_agent.operation_handlers import (
     build_web_agent_operation_context_digest,
     load_web_agent_operation_context,
@@ -503,7 +516,8 @@ WEB_AGENT_SCHEDULERS: dict[tuple[str, str, str, str], OperationScheduler] = {}
 WEB_AGENT_SCHEDULER_LOCK = threading.RLock()
 WEB_AGENT_LIFECYCLE_LOCKS: dict[tuple[str, str, str], threading.RLock] = {}
 WEB_AGENT_LIFECYCLE_LOCKS_LOCK = threading.Lock()
-WEB_AGENT_USER_WORKSPACE_LIFECYCLE_LOCKS: dict[str, threading.RLock] = {}
+WEB_AGENT_USER_WORKSPACE_LIFECYCLE_LOCKS: dict[str, UserWorkspaceGate] = {}
+SHARED_SANDBOX_READS = frozenset({"table-query", "apparel-metrics"})
 WEB_AGENT_USER_WORKSPACE_LIFECYCLE_LOCKS_LOCK = threading.Lock()
 IMPORT_JOB_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="abcd-import")
 IMPORT_JOB_SCHEDULE_LOCK = threading.Lock()
@@ -662,16 +676,18 @@ def web_agent_lifecycle_lock(
         return lock
 
 
-def web_agent_user_workspace_lifecycle_lock(user_workspace_key: str) -> threading.RLock:
+def web_agent_user_workspace_lifecycle_lock(
+    user_workspace_key: str, *, shared: bool = False, check_wait: Callable[[], None] | None = None,
+):
     key = str(user_workspace_key or "").strip().lower()
     if not key:
         raise ValueError("用户工作区键不能为空")
     with WEB_AGENT_USER_WORKSPACE_LIFECYCLE_LOCKS_LOCK:
         lock = WEB_AGENT_USER_WORKSPACE_LIFECYCLE_LOCKS.get(key)
         if lock is None:
-            lock = threading.RLock()
+            lock = UserWorkspaceGate()
             WEB_AGENT_USER_WORKSPACE_LIFECYCLE_LOCKS[key] = lock
-        return lock
+        return lock.hold(shared=shared, check_wait=check_wait)
 
 
 def assert_web_agent_scope_active(
@@ -1276,6 +1292,8 @@ def web_agent_lifecycle_stack(
     targets: list[tuple[Path, str, str]],
     *,
     user_workspace_key: str | None = None,
+    check_wait: Callable[[], None] | None = None,
+    shared_read: bool = False,
 ) -> ExitStack:
     stack = ExitStack()
     unique_targets = {
@@ -1288,12 +1306,13 @@ def web_agent_lifecycle_stack(
     }
     try:
         if user_workspace_key is not None:
-            stack.enter_context(web_agent_user_workspace_lifecycle_lock(user_workspace_key))
+            stack.enter_context(web_agent_user_workspace_lifecycle_lock(
+                user_workspace_key, shared=shared_read, check_wait=check_wait,
+            ))
         for scope in sorted(unique_targets):
             database_path, user_workspace_key, workspace_key = unique_targets[scope]
-            stack.enter_context(
-                web_agent_lifecycle_lock(database_path, user_workspace_key, workspace_key)
-            )
+            lock = web_agent_lifecycle_lock(database_path, user_workspace_key, workspace_key)
+            stack.enter_context(interruptible_lock(lock, check_wait) if check_wait else lock)
     except Exception:
         stack.close()
         raise
@@ -1755,10 +1774,12 @@ def active_workspace_info() -> dict[str, Any]:
 WORKSPACE_SNAPSHOT_REASON_LABELS = {
     "manual": "手动恢复点",
     "before-import-replace": "替换整表前",
+    "before-import-merge": "合并修改前",
     "before-source-delete": "删除数据源前",
     "before-talent-source-cleanup": "清理达人来源表前",
     "before-config-apply": "应用配置前",
     "before-connector-replace": "连接器替换整表前",
+    "before-connector-merge": "连接器合并修改前",
     "before-workspace-delete": "永久删除沙盒前",
 }
 
@@ -2928,7 +2949,7 @@ def _run_persistent_import_job_owned(
         )
         worker_guard.enter_context(
             workspace_dangerous_operation_lifecycle(ROOT, user_workspace_key, workspace_key)
-            if will_commit_in_this_run and bootstrap_job.get("action") == "replace"
+            if will_commit_in_this_run and bootstrap_job.get("action") in {"replace", "merge"}
             else workspace_operation_lifecycle(ROOT, user_workspace_key, workspace_key)
         )
 
@@ -2937,7 +2958,7 @@ def _run_persistent_import_job_owned(
         # cross-process writers.  Active GET/cancel are dedicated control-plane
         # routes outside this lock, so a large parse remains observable and
         # interruptible without allowing a terminal GET to race the next writer.
-        # Replace jobs acquire the stronger user -> workspace guard before this
+        # Replace and merge jobs acquire the user -> workspace guard before this
         # block so planning, recovery snapshot and commit keep one lock order.
         with workspace_operation_lifecycle(ROOT, user_workspace_key, workspace_key):
             store = _persistent_import_store(database_path, user_workspace_key, workspace_key)
@@ -2978,16 +2999,18 @@ def _run_persistent_import_job_owned(
                 raise ImportRuntimeConflict("导入任务缺少活动操作上下文")
 
             recovery_snapshot = None
-            if planned_job["action"] == "replace":
-                operation.progress("snapshot", 58, "正在创建替换前恢复点")
+            if import_needs_recovery(planned_job):
+                reason = "before-import-" + planned_job["action"]
+                label = WORKSPACE_SNAPSHOT_REASON_LABELS[reason]
+                operation.progress("snapshot", 58, f"正在创建{label}恢复点")
                 recovery_snapshot = create_workspace_snapshot(
                     ROOT,
                     DB_PATH,
                     user_workspace_key,
                     workspace_key,
-                    label=f"替换整表前 · {planned_upload['filename']}",
-                    reason="before-import-replace",
-                    request_key=derived_snapshot_request_key(str(planned_job["requestKey"]), "before-import-replace"),
+                    label=f"{label} · {planned_upload['filename']}",
+                    reason=reason,
+                    request_key=derived_snapshot_request_key(str(planned_job["requestKey"]), reason),
                     actor=actor,
                     role=role,
                     source=source,
@@ -3014,6 +3037,7 @@ def _run_persistent_import_job_owned(
                 if job["status"] != "committing":
                     raise ImportRuntimeConflict("导入任务状态已变化，未执行写入", {"status": job["status"]})
                 assert_first_import_batch_job_allowed(connection, job)
+                import_update_batch.verify_write(connection, job)
                 assert_import_job_replace_schema_confirmed(job)
                 if str(job["planDigest"]) != str(planned_job["planDigest"]):
                     raise ImportRuntimeConflict("导入计划摘要已变化，请重新预演")
@@ -3085,6 +3109,7 @@ def _run_persistent_import_job_owned(
                             request_key=audit_spec.request_key,
                             include_recommendations=False,
                             confirm_replace_schema=bool(import_job_replace_schema_change(job)),
+                            merge_recovery_ready=merge_recovery_ready(job, recovery_snapshot),
                         )
                     target_table_key = str(result.get("tableKey") or job["tableKey"])
                     record_system_event(
@@ -3105,6 +3130,8 @@ def _run_persistent_import_job_owned(
                     mutation_result = {"importResult": prior_result, "relationshipValidationReceipts": []}
                 else:
                     mutation_result = dict(outcome.value)
+                    if job.get("updateBatch"):
+                        import_update_batch.record_versions(connection, job["tableKey"], mutation_result)
                 result_payload = record_import_job_success(
                     connection,
                     job,
@@ -3538,6 +3565,25 @@ def export_metadata_config(connection: sqlite3.Connection) -> dict:
     }
 
 
+def viewer_can_post(route: str) -> bool:
+    return route in {
+        "/api/web-agent/runs",
+        "/api/web-agent/session",
+        "/api/business-context/preview",
+        "/api/formula-preview",
+        "/api/formula-suggest",
+        "/api/relationship-preview",
+        "/api/relationship-query",
+        "/api/trade-reconciliation",
+        "/api/trade-evidence",
+        "/api/apparel-metrics",
+        "/api/table-duplicates/analyze",
+        "/api/field-profiles/history",
+        "/api/table-query",
+    } or (route.startswith("/api/web-agent/runs/") and route.endswith("/cancel")) \
+        or (route.startswith("/api/operations/") and route.endswith("/cancel"))
+
+
 class DashboardHandler(LocalRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DASHBOARD_DIR), **kwargs)
@@ -3872,6 +3918,46 @@ class DashboardHandler(LocalRequestHandler):
             if not self.activate_workspace_context(user_workspace_key, workspace_key):
                 return
             job_key = unquote(route.removeprefix("/api/import-jobs/"))
+            if job_key.endswith("/receipt"):
+                # Unlike a worker poll this lookup must never schedule, settle,
+                # refresh the dashboard or return upload/confirmation material.
+                try:
+                    with open_import_control_connection(read_only=True, purpose="import-receipt") as connection:
+                        job = get_import_job(connection, job_key.removesuffix("/receipt"),
+                                             user_workspace_key, workspace_key, ensure_tables=False)
+                    if import_job_subject(job) != (self.request_actor(), self.request_role()):
+                        raise ImportRuntimeNotFound("未找到当前主体的导入任务")
+                    receipt = {key: job[key] for key in (
+                        "jobKey", "userWorkspaceKey", "workspaceKey", "tableKey", "action", "status",
+                        "createdAt", "updatedAt", "message",
+                    )}
+                    if not receipt["tableKey"]:
+                        receipt["tableKey"] = (job["result"].get("importResult") or {}).get("tableKey") or ""
+                    if import_job_preview_is_expired(job):
+                        receipt.update(status="preview-stale", message="预演已过期，请核对后重新预演")
+                    self.send_json(receipt)
+                except ImportRuntimeError as error:
+                    self.send_import_runtime_error(error)
+                except Exception:
+                    self.send_json({"error": "未能核对原任务，未执行更新"}, status=500)
+                return
+            if "mergeReview" in query:
+                # Only the explicit sample request locks and rechecks a sealed plan.
+                try:
+                    with workspace_operation_lifecycle(ROOT, user_workspace_key, workspace_key):
+                        if not self.activate_workspace_context(user_workspace_key, workspace_key):
+                            return
+                        with open_import_control_connection(read_only=True, purpose="import-merge-review") as connection:
+                            review = read_merge_review(
+                                connection, job_key, query["mergeReview"][0], (user_workspace_key, workspace_key),
+                                actor=self.request_actor(), role=self.request_role(),
+                            )
+                    self.send_json(review)
+                except ImportRuntimeError as error:
+                    self.send_import_runtime_error(error)
+                except Exception:
+                    self.send_json({"error": "无法读取合并差异，请重新预演"}, status=500)
+                return
             self.send_persistent_import_job(job_key)
             return
         if workspace_get_requires_write_lifecycle(route):
@@ -3899,6 +3985,12 @@ class DashboardHandler(LocalRequestHandler):
                 self._dispatch_workspace_GET(route, query)
 
     def _dispatch_workspace_GET(self, route: str, query: dict[str, list[str]]) -> None:
+        if route == "/api/import-update-batches":
+            self.read_import_update_batches(query)
+            return
+        if route == "/api/import-update-batches/coverage":
+            self.read_import_coverage(query)
+            return
         if route == "/api/import-batches":
             try:
                 batch = None
@@ -3908,12 +4000,16 @@ class DashboardHandler(LocalRequestHandler):
                             connection, active_user_workspace_key(), active_workspace_key(),
                             actor=self.request_actor(), role=self.request_role(), source="frontend",
                         )
-                self.send_json({"batch": batch})
             except Exception as error:
                 self.send_import_runtime_error(error)
+                return
+            self.send_json({"batch": batch})
             return
         if route == "/api/apparel-review-plan":
-            self.apparel_review_plan_request(write=False)
+            self.apparel_review_plan_request(write=False, access=query.get("access") == ["1"])
+            return
+        if route in ("/api/apparel-followup", "/api/apparel-review-history"):
+            self.read_review_history(route, query)
             return
         if route == "/api/workspace-snapshots":
             self.send_workspace_snapshots()
@@ -4225,6 +4321,8 @@ class DashboardHandler(LocalRequestHandler):
             return
         if not self.activate_workspace_context(user_workspace_key, workspace_key):
             return
+        if isinstance(body, dict) and self.dispatch_queued_read(route, body, user_workspace_key, workspace_key):
+            return
         lifecycle = (
             workspace_dangerous_operation_lifecycle(ROOT, user_workspace_key, workspace_key)
             if workspace_post_is_dangerous(route)
@@ -4240,6 +4338,70 @@ class DashboardHandler(LocalRequestHandler):
                     workspace_key,
                 ):
                     self._dispatch_POST(workspace_context_active=True)
+
+    def dispatch_queued_read(self, route: str, body: dict, user_key: str, workspace_key: str) -> bool:
+        # Match the execution handlers' operation key sources. Export and profiling
+        # remain subject to the same role checks as other requests.
+        if self.request_role() == "viewer" and not viewer_can_post(route):
+            return False
+        if route == "/api/apparel-metrics" and set(body) == {"describe"} and body["describe"] is True:
+            return False
+        definition = {
+            "/api/table-query": ("table-query", TABLE_QUERY_TIMEOUT_SECONDS, True),
+            "/api/relationship-query": ("relationship-query", RELATIONSHIP_QUERY_TIMEOUT_SECONDS, True),
+            "/api/apparel-metrics": ("apparel-metrics", RELATIONSHIP_QUERY_TIMEOUT_SECONDS, False),
+            "/api/trade-evidence": ("trade-evidence", RELATIONSHIP_QUERY_TIMEOUT_SECONDS, False),
+            "/api/trade-evidence/export": ("trade-evidence", RELATIONSHIP_QUERY_TIMEOUT_SECONDS, False),
+            "/api/trade-reconciliation": ("trade-reconciliation", RELATIONSHIP_QUERY_TIMEOUT_SECONDS, False),
+            "/api/table-duplicates/analyze": ("table-duplicate-analysis", TABLE_DUPLICATE_ANALYSIS_TIMEOUT_SECONDS, True),
+            "/api/field-checks": ("field-check", FIELD_PROFILE_ANALYSIS_TIMEOUT_SECONDS, True),
+            "/api/field-profiles/analyze": ("field-profile-analysis", FIELD_PROFILE_ANALYSIS_TIMEOUT_SECONDS, True),
+            "/api/relationship-recommendations": ("relationship-recommendation", RELATIONSHIP_RECOMMENDATION_TIMEOUT_SECONDS, True),
+        }.get(route)
+        if not definition:
+            return False
+        kind, timeout, accepts_body_key = definition
+        header = self.headers.get("X-BI-Operation-Key")
+        batch = route == "/api/table-query" and "queries" in body
+        if batch:
+            if not valid_query_batch(body["queries"], header):
+                return False
+            keys = [item["operationKey"].strip() for item in body["queries"]]
+        else:
+            keys = [str(header or (body.get("operationKey") if accepts_body_key else "") or "").strip()]
+        path = active_db_path()
+        actor, role = self.request_actor(), self.request_role()
+        queue = ReadQueue(
+            OPERATION_REGISTRY, kind, keys, timeout, user_workspace_key=user_key,
+            workspace_key=workspace_key, actor=actor, role=role, batch=batch,
+        )
+        rejected = None
+        try:
+            with (
+                workspace_operation_lifecycle(ROOT, user_key, workspace_key, check_wait=queue.check_wait),
+                web_agent_lifecycle_stack([(path, user_key, workspace_key)], user_workspace_key=user_key,
+                                          check_wait=queue.check_wait, shared_read=kind in SHARED_SANDBOX_READS),
+            ):
+                if not self.activate_workspace_context(user_key, workspace_key):
+                    return True
+                if (active_db_path(), self.request_actor(), self.request_role()) != (path, actor, role):
+                    rejected = OperationContextChanged("工作区或权限已变化，请重新核对")
+                    self.send_json({"error": str(rejected), "code": rejected.code}, status=rejected.http_status)
+                    return True
+                queue.check_wait()
+                self._queued_reads = queue
+                self._dispatch_POST(workspace_context_active=True)
+        except NoPendingReads:
+            result, status = queue.stopped_response()
+            self.send_json(result, status=status)
+        except WorkspaceOperationLockTimeout as error:
+            # Keep the HTTP 503 lock contract and settle the registered reads before returning.
+            rejected = OperationTimedOut(str(error))
+            raise
+        finally:
+            self._queued_reads = None
+            queue.close(rejected)
+        return True
 
     def _dispatch_POST(
         self,
@@ -4280,23 +4442,7 @@ class DashboardHandler(LocalRequestHandler):
             and not self.activate_request_workspace()
         ):
             return
-        viewer_allowed_post = route in {
-            "/api/web-agent/runs",
-            "/api/web-agent/session",
-            "/api/business-context/preview",
-            "/api/formula-preview",
-            "/api/formula-suggest",
-            "/api/relationship-preview",
-            "/api/relationship-query",
-            "/api/trade-reconciliation",
-            "/api/trade-evidence",
-            "/api/apparel-metrics",
-            "/api/table-duplicates/analyze",
-            "/api/field-profiles/history",
-            "/api/table-query",
-        } or (route.startswith("/api/web-agent/runs/") and route.endswith("/cancel")) \
-            or (route.startswith("/api/operations/") and route.endswith("/cancel"))
-        if self.request_role() == "viewer" and not viewer_allowed_post:
+        if self.request_role() == "viewer" and not viewer_can_post(route):
             self.close_connection_with_unread_body()
             self.send_json({"error": "查看者没有写入权限", "code": "WORKSPACE_ROLE_FORBIDDEN"}, status=403)
             return
@@ -4421,6 +4567,12 @@ class DashboardHandler(LocalRequestHandler):
             return
         if route in ("/api/grouped-import/preview", "/api/grouped-import/apply"):
             self.grouped_first_import(route.endswith("/preview"))
+            return
+        if route == "/api/import-update-batches/close":
+            self.close_import_update_batch()
+            return
+        if route == "/api/import-update-batches/coverage":
+            self.confirm_import_coverage()
             return
         if route == "/api/import-batches":
             self.reserve_first_import_batch_entry()
@@ -5395,6 +5547,9 @@ class DashboardHandler(LocalRequestHandler):
             payload = self.read_json_body()
             if not isinstance(payload, dict):
                 raise ValueError("恢复点校验请求必须是 JSON 对象")
+            include_counts = payload.get("reviewCounts") is True
+            if include_counts and not self.require_owner_role("只有所有者可以预览恢复内容"):
+                return
             source_workspace_key = str(payload.get("sourceWorkspaceKey") or "").strip().lower()
             if not source_workspace_key:
                 raise ValueError("缺少来源沙盒键")
@@ -5404,8 +5559,12 @@ class DashboardHandler(LocalRequestHandler):
                 active_user_workspace_key(),
                 source_workspace_key,
                 snapshot_key,
+                review_counts=include_counts,
             )
-            self.send_json({"snapshot": public_workspace_snapshot(snapshot)})
+            verified = public_workspace_snapshot(snapshot)
+            if include_counts and "reviewCounts" in snapshot:
+                verified["reviewCounts"] = snapshot["reviewCounts"]
+            self.send_json({"snapshot": verified})
         except json.JSONDecodeError:
             self.send_json({"error": "JSON 格式错误"}, status=400)
         except WorkspaceSnapshotError as error:
@@ -5743,9 +5902,107 @@ class DashboardHandler(LocalRequestHandler):
         except Exception as error:
             self.send_import_runtime_error(error, batch_transition=True)
 
+    def read_import_update_batches(self, query: dict[str, list[str]]) -> None:
+        try:
+            if self.request_role() not in {"owner", "editor"}:
+                raise ImportRuntimeForbidden("当前角色无权核对多表更新批次")
+            keys = query.get("batchKey", [None])
+            if len(keys) != 1:
+                raise ImportRuntimeError("一次只能核对一个批次号")
+            with open_import_control_connection(read_only=True) as db, db.read_snapshot():
+                batches = import_update_batch.member_batches(db, (self.request_actor(), self.request_role()), keys[0])
+            self.send_json(dict(userWorkspaceKey=active_user_workspace_key(), workspaceKey=active_workspace_key(),
+                                batches=batches))
+        except Exception as error:
+            self.send_import_runtime_error(error)
+
+    def read_import_coverage(self, query: dict[str, list[str]]) -> None:
+        try:
+            member = self.request_actor(), self.request_role()
+            if not self.require_owner_role("仅当前所有者可核对更新缺口"):
+                return
+            if any(len(values) != 1 for values in query.values()):
+                raise ImportRuntimeError("一次只能核对一个更新缺口")
+            with open_import_control_connection(read_only=True) as db, db.read_snapshot():
+                if not query:
+                    result = dict(gaps=import_update_coverage.list_gaps(db, member))
+                elif set(query) == {"requestKey"}:
+                    result = dict(receipt=import_update_coverage.receipt(db, member, query["requestKey"][0]))
+                elif set(query) == {"gapKey", "batchKey"}:
+                    result = dict(preview=import_update_coverage.preview(
+                        db, member, query["gapKey"][0], query["batchKey"][0]))
+                else:
+                    raise ImportRuntimeError("请按缺口与新批次预览，或按原请求号核对")
+            self.send_json(dict(userWorkspaceKey=active_user_workspace_key(), workspaceKey=active_workspace_key(),
+                                **result))
+        except Exception as error:
+            self.send_import_runtime_error(error)
+
+    def confirm_import_coverage(self) -> None:
+        try:
+            if not self.require_owner_role("仅当前所有者可核对更新缺口"):
+                return
+            body = self.read_json_body()
+            member = self.request_actor(), self.request_role()
+            user, sandbox = active_user_workspace_key(), active_workspace_key()
+            keys = {"userWorkspaceKey", "workspaceKey", "gapKey", "batchKey", "digest", "requestKey"}
+            if (not isinstance(body, dict) or set(body) != keys | {"confirm"} or body["confirm"] is not True
+                    or any(not isinstance(body[k], str) or not 1 <= len(body[k]) <= 200 for k in keys)
+                    or (body["userWorkspaceKey"], body["workspaceKey"]) != (user, sandbox)):
+                raise ImportRuntimeError("请先在本沙盒预览并明确确认完整覆盖")
+            spec = self.audit_event_spec(body, request_prefix="import-coverage", object_type="import-update-gap",
+                                         object_key=body["gapKey"], action="verify-coverage",
+                                         details={"batchKey": body["batchKey"], "digest": body["digest"]})
+            if spec.request_key != body["requestKey"]:
+                raise ImportRuntimeError("核对请求号不一致")
+            with open_import_control_connection() as db:
+                outcome = run_audited_mutation(db, spec, lambda conn: import_update_coverage.cover(conn, member, body))
+                receipt = import_update_coverage.receipt(db, member, spec.request_key)
+                if any(receipt.get(k) != body[k] for k in ("gapKey", "batchKey", "digest")):
+                    raise ImportRuntimeConflict("核对回执不一致，请用原请求号复查")
+                db.commit()
+            self.send_json(dict(userWorkspaceKey=user, workspaceKey=sandbox, committed=True,
+                                audit=outcome.receipt(), receipt=receipt))
+        except AuditRequestConflict as error:
+            self.send_audited_mutation_error(error, "核对更新缺口失败")
+        except Exception as error:
+            self.send_import_runtime_error(error, batch_transition=True)
+
+    def close_import_update_batch(self) -> None:
+        try:
+            body = self.read_json_body()
+            member = self.request_actor(), self.request_role()
+            if member[1] not in {"owner", "editor"}:
+                raise ImportRuntimeForbidden("当前角色无权结束多表更新批次")
+            if (set(body) != {"batchKey", "requestKey", "digest", "userWorkspaceKey", "workspaceKey", "confirm"}
+                    or body["confirm"] is not True or body["userWorkspaceKey"] != active_user_workspace_key()
+                    or body["workspaceKey"] != active_workspace_key() or not isinstance(body["batchKey"], str)
+                    or not isinstance(body["digest"], str) or not isinstance(body["requestKey"], str)
+                    or not 1 <= len(body["requestKey"]) <= 200):
+                raise ImportRuntimeError("请核对原工作区、批次和剩余表后明确确认结束更新")
+            key, digest = body["batchKey"], body["digest"]
+            spec = self.audit_event_spec(body, request_prefix="import-update", object_type="import-update-batch",
+                                         object_key=key, action="close", details={"digest": digest})
+            if spec.request_key != body["requestKey"]:
+                raise ImportRuntimeError("结束更新的请求号不一致")
+            with open_import_control_connection() as db:
+                outcome = run_audited_mutation(db, spec, lambda conn:
+                    import_update_batch.close(conn, member, key, digest, spec.request_key))
+                batch = import_update_batch.member_batches(db, member, key)[0]
+                if batch.get("requestKey") != spec.request_key or batch["digest"] != digest:
+                    raise ImportRuntimeConflict("结束更新的原回执不一致，请核对批次号")
+                db.commit()
+            self.send_json(dict(userWorkspaceKey=active_user_workspace_key(), workspaceKey=active_workspace_key(),
+                                committed=True, audit=outcome.receipt(), batch=batch))
+        except AuditRequestConflict as error:
+            self.send_audited_mutation_error(error, "结束多表更新失败")
+        except Exception as error:
+            self.send_import_runtime_error(error, batch_transition=True)
+
     def create_persistent_import_job(self) -> None:
         try:
             payload = self.read_json_body()
+            update_batch = import_update_batch.validate_intent(payload["updateBatch"]) if "updateBatch" in payload else None
             request_key = self.audit_request_key(payload, "import-job")
             operation_key = str(
                 self.headers.get("X-BI-Operation-Key")
@@ -5753,6 +6010,8 @@ class DashboardHandler(LocalRequestHandler):
                 or f"importop_{uuid.uuid4().hex}"
             ).strip()
             with open_import_control_connection() as connection:
+                if update_batch:
+                    begin_import_control_transaction(connection)
                 job, created = create_import_job(
                     connection,
                     upload_token=str(payload.get("uploadToken") or ""),
@@ -5770,8 +6029,10 @@ class DashboardHandler(LocalRequestHandler):
                     role=self.request_role(),
                     source="frontend",
                     batch_key=str(payload.get("batchKey") or ""),
+                    update_batch=update_batch,
                 )
                 if created:
+                    import_update_batch.attach(connection, job)
                     operation = _ensure_import_operation(connection, job)
                 else:
                     operation = None
@@ -5808,8 +6069,9 @@ class DashboardHandler(LocalRequestHandler):
             workspace_key = active_workspace_key()
             database_path = active_db_path()
 
-            def read_scoped_job() -> dict[str, Any]:
-                with open_import_control_connection(read_only=True) as connection:
+            def read_scoped_job(active: WorkspaceDatabaseConnection | None = None) -> dict[str, Any]:
+                reader = nullcontext(active) if active is not None else open_import_control_connection(read_only=True)
+                with reader as connection:
                     return get_import_job(
                         connection,
                         job_key,
@@ -5878,17 +6140,20 @@ class DashboardHandler(LocalRequestHandler):
                     user_workspace_key,
                     workspace_key,
                 ):
-                    job = read_scoped_job()
-                    response = build_response(job)
-                    if job["status"] == "succeeded":
-                        try:
-                            with open_connection(purpose="import-terminal-refresh") as connection:
+                    try:
+                        # Revalidate and refresh in one locked connection. A failed
+                        # refresh must never publish a payload from a rolled-back transaction.
+                        with open_connection(purpose="import-terminal-refresh") as connection:
+                            job = read_scoped_job(connection)
+                            response = build_response(job)
+                            if job["status"] == "succeeded":
                                 response["dashboardData"] = build_payload(connection)
-                        except Exception as refresh_error:
-                            # The durable job and business audit are already
-                            # committed.  A derived payload refresh must never
-                            # turn terminal truth into an HTTP failure or invite
-                            # a duplicate import.
+                    except Exception as refresh_error:
+                        # Discard any partial result and re-read the committed receipt
+                        # under the same locks, even if the refresh connection failed to open.
+                        job = read_scoped_job()
+                        response = build_response(job)
+                        if job["status"] == "succeeded":
                             refresh_warning = f"导入已提交，但界面数据刷新失败：{refresh_error}"
                             response["warnings"] = [
                                 *[str(item) for item in response.get("warnings") or []],
@@ -5947,6 +6212,8 @@ class DashboardHandler(LocalRequestHandler):
                 elif job["status"] != "preview-ready":
                     raise ImportRuntimeConflict("当前任务不能确认写入", {"status": job["status"]})
                 else:
+                    assert_import_merge_allowed(job)
+                    import_update_batch.start(connection, job)
                     if schema_change:
                         job = mark_import_job_replace_schema_confirmed(connection, job)
                     operation = _ensure_import_operation(connection, job, force_new=True)
@@ -6222,7 +6489,7 @@ class DashboardHandler(LocalRequestHandler):
         if isinstance(error, equivalence_actions.ReviewChanged):
             self.send_json({"error": str(error), "code": "REVIEW_CHANGED", "committed": False}, status=409)
             return
-        if isinstance(error, (ViewEditConflict, RelationshipEditConflict)):
+        if isinstance(error, (ViewEditConflict, RelationshipEditConflict, MetricEditConflict)):
             self.send_json({"error": str(error), "code": error.code, "committed": False}, status=409)
             return
         if isinstance(error, DashboardEditConflict):
@@ -6305,6 +6572,8 @@ class DashboardHandler(LocalRequestHandler):
             or ((payload or {}).get("operationKey") if isinstance(payload, dict) else "")
             or ""
         ).strip()
+        if queue := getattr(self, "_queued_reads", None):
+            return queue.take(kind, operation_key)
         return OPERATION_REGISTRY.begin(
             operation_key,
             active_user_workspace_key(),
@@ -6326,10 +6595,8 @@ class DashboardHandler(LocalRequestHandler):
             )
             self.send_json({"operation": receipt})
         except OperationNotFound:
-            # Synchronous business requests register only after they acquire
-            # the workspace lifecycle lock.  Their status poll can overtake
-            # that queued request, so an absent receipt is a valid
-            # pre-registration state rather than an HTTP/network failure.
+            # A poll can overtake delivery, authentication or registration.
+            # Absence never confirms a cancellation or a successful execution.
             self.send_json({"operation": None, "pendingRegistration": True})
         except OperationError as error:
             self.send_json({"error": str(error), "code": error.code}, status=error.http_status)
@@ -6497,6 +6764,30 @@ class DashboardHandler(LocalRequestHandler):
             history = list_relationship_validation_history(connection, relation_key, 100)
         self.send_json({"relationKey": relation_key, "history": history, "count": len(history)})
 
+    def read_review_history(self, route: str, query: dict[str, list[str]]) -> None:
+        try:
+            if any(len(values) != 1 for values in query.values()):
+                raise ValueError("请勿重复指定查询条件")
+            params = {key: values[0] for key, values in query.items()}
+            with open_connection(read_only=True, purpose="apparel-review-history") as db, db.read_snapshot():
+                owner, sandbox = review_history.scope(db)
+                if (owner, sandbox) != (active_user_workspace_key(), active_workspace_key()):
+                    raise ValueError("复盘历史与当前工作区不一致")
+                if route == "/api/apparel-followup":
+                    result = review_history.receipt(db, params, self.request_actor(), self.request_role())
+                elif params == {"impact": "1"}:
+                    result = review_history.impact(db, apparel_review_plan.read(db)["revision"])
+                else:
+                    result = review_history.history(db, params)
+                result.update(userWorkspaceKey=owner, workspaceKey=sandbox)
+        except ValueError as error:
+            self.send_json({"error": str(error)}, status=400)
+            return
+        except Exception:
+            self.send_json({"error": "复盘记录暂时无法核对，请稍后重试"}, status=500)
+            return
+        self.send_json(result)
+
     def save_review_followup(self) -> None:
         try:
             body = self.read_json_body()
@@ -6509,6 +6800,8 @@ class DashboardHandler(LocalRequestHandler):
             )
             with open_connection(purpose="apparel-followup") as connection:
                 authorize_web_agent_execution_grant(connection, spec, body)
+                if spec.request_key != body["requestKey"]:
+                    raise ValueError("跟进请求号不一致，请重新核对")
                 result = run_audited_mutation(connection, spec,
                     lambda db: apparel_followup.save(db, ticket, (spec.actor, spec.role)))
                 connection.commit()
@@ -6518,15 +6811,18 @@ class DashboardHandler(LocalRequestHandler):
         except (AuditRequestConflict, WebAgentExecutionGrantError) as error:
             self.send_audited_mutation_error(error, "复盘跟进未保存：")
             return
+        except apparel_followup.EntryError as error:
+            self.send_json({"error": str(error), "code": "APPAREL_FOLLOWUP_ENTRY_INVALID", "committed": False}, status=400)
+            return
         except (TypeError, ValueError, KeyError) as error:
             self.send_json({"error": str(error), "committed": False}, status=400)
             return
         except Exception:
-            self.send_json({"error": "复盘跟进保存失败，请重新计算并核实状态", "committed": False}, status=500)
+            self.send_json({"error": "复盘跟进提交结果未知，请按原请求号核实状态"}, status=500)
             return
         self.send_json({"committed": True, "replayed": result.replayed, "audit": result.receipt()})
 
-    def apparel_review_plan_request(self, *, write: bool) -> None:
+    def apparel_review_plan_request(self, *, write: bool, access: bool = False) -> None:
         try:
             if write:
                 payload = self.read_json_body()
@@ -6534,7 +6830,7 @@ class DashboardHandler(LocalRequestHandler):
                 spec = self.audit_event_spec(
                     payload, request_prefix="apparel-review", object_type="apparel-review-plan",
                     object_key="default", action="clear" if payload["plan"] is None else "save",
-                    details={"revision": payload["revision"], "plan": payload["plan"]},
+                    details={k: payload[k] for k in ("revision", "plan", "impactKey") if k in payload},
                 )
                 with open_connection(purpose="apparel-review-plan-save") as connection:
                     authorize_web_agent_execution_grant(connection, spec, payload)
@@ -6542,6 +6838,10 @@ class DashboardHandler(LocalRequestHandler):
             else:
                 with open_connection(read_only=True, purpose="apparel-review-plan") as connection, connection.read_snapshot():
                     result = apparel_review_plan.read(connection)
+                    if access:
+                        owner, sandbox = review_history.scope(connection)
+                        result.update(userWorkspaceKey=owner, workspaceKey=sandbox,
+                                      memberKey=self.request_actor(), role=self.request_role())
         except apparel_review_plan.PlanConflict as error:
             self.send_json({"error": str(error), "code": "APPAREL_REVIEW_PLAN_CONFLICT"}, status=409)
             return
@@ -7621,7 +7921,8 @@ class DashboardHandler(LocalRequestHandler):
             with QUERY_ADMISSION.slot(scope, op.check_canceled), open_connection(
                 read_only=True, purpose="trade-evidence",
             ) as db, op.database_connection(db), db.read_snapshot():
-                result = trade_actions.list_evidence(db, scope, body, op, export=export)
+                result = trade_actions.list_evidence(db, scope, body, op, export=export,
+                                                     actor=(self.request_actor(), self.request_role()))
             op.succeed({"export": export}, "已核对清单")
             if not export:
                 self.send_json(result)
@@ -7637,6 +7938,8 @@ class DashboardHandler(LocalRequestHandler):
             self.wfile.write(result)
         except OperationError as error:
             self.send_operation_error(error, op, status=error.http_status)
+        except trade_actions.ReviewChanged as error:
+            self.send_operation_error(error, op, status=409)
         except (TypeError, ValueError) as error:
             self.send_operation_error(error, op, status=400)
         except Exception as error:
@@ -7657,9 +7960,14 @@ class DashboardHandler(LocalRequestHandler):
                         response = trade_actions.decide(db, ROOT, scope, actor, body, op)
                         db.rollback()
                     else:
+                        # Older requests can recover existing audit receipts only. A new
+                        # mutation also has to pass the live version check in decide().
+                        evidence = [body["selection"], body["intent"], body["token"]]
+                        if "reportVersion" in body:
+                            evidence.append(body["reportVersion"])
                         spec = self.audit_event_spec(body, request_prefix="trade", object_type="trade-review",
                             object_key=scope[1], action=action,
-                            details={"reviewDigest": equivalence_digest([body["selection"], body["intent"], body["token"]])})
+                            details={"reviewDigest": equivalence_digest(evidence)})
                         if spec.request_key != body["requestKey"]:
                             raise ValueError("操作回执与本次确认不一致")
                         authorize_web_agent_execution_grant(db, spec, body)
@@ -7682,6 +7990,8 @@ class DashboardHandler(LocalRequestHandler):
             if op:
                 op.fail(error)
             self.send_audited_mutation_error(error, "")
+        except trade_actions.ReviewChanged as error:
+            self.send_operation_error(error, op, status=409)
         except (ValueError, TypeError, ImportValidationError) as error:
             self.send_operation_error(error, op, status=400)
         except Exception as error:
@@ -7699,8 +8009,10 @@ class DashboardHandler(LocalRequestHandler):
                 if scope != (db.descriptor.user_workspace_key, db.descriptor.workspace_key):
                     raise ValueError("工作区已变更，请重新选择")
                 report = trade_reconciliation.review(db, selection, op)
+                report["reportVersion"] = trade_actions.report_version(
+                    db, selection, (self.request_actor(), self.request_role()), op)
             op.check_canceled()
-            receipt = op.succeed({"tables": 3}, "经营核对完成")
+            receipt = op.succeed({"tables": 3}, "部分核对因更新未齐暂停" if report["paused"] else "经营核对完成")
             self.send_json({"report": report, "operation": receipt})
         except OperationError as error:
             self.send_operation_error(error, op, status=error.http_status)
@@ -7718,12 +8030,15 @@ class DashboardHandler(LocalRequestHandler):
                 self.send_json({"roles": [
                     {"key": key, "name": ROLE_LABELS[key], "fields": list(columns)}
                     for key, columns in REQUIRED_COLUMNS.items()
-                ], "platformRoles": decision_review.ROLES})
+                ], "platformRoles": decision_review.ROLES, "quickRoles": decision_review.QUICK_ROLES})
                 return
             checking_dates = keys == {"snapshotTable"}
+            checking_evidence = "evidence" in keys
             if "review" in keys:
                 if keys - {"asOf", "reviewRevision", "rules"} != {"bindings", "review"}:
-                    raise ValueError("请仅指定七表绑定、复盘模式和可选的回看日期、目标预警及方案版本")
+                    raise ValueError("请仅指定来源表、复盘模式和可选的回看日期、目标预警及方案版本")
+                if "reviewRevision" in keys and decision_review.quick_review(payload["bindings"]):
+                    raise ValueError("订单或售后临时复盘不能使用共享方案版本")
                 rules = payload.get("rules", {})
                 apparel_tracking.validate_rules(rules)
                 if "asOf" in keys and not isinstance(payload["asOf"], str):
@@ -7732,7 +8047,7 @@ class DashboardHandler(LocalRequestHandler):
                     revision = payload["reviewRevision"]
                     if not isinstance(revision, str) or not revision.strip():
                         raise ValueError("复盘方案版本无效，请重新读取方案")
-            elif not checking_dates and keys != {"bindings", "start", "end"}:
+            elif not checking_dates and not checking_evidence and keys != {"bindings", "start", "end"}:
                 raise ValueError("请指定七表绑定和统计起止日期或复盘模式")
             operation = self.begin_request_operation("apparel-metrics", RELATIONSHIP_QUERY_TIMEOUT_SECONDS)
             scope = (active_user_workspace_key(), active_workspace_key())
@@ -7742,34 +8057,59 @@ class DashboardHandler(LocalRequestHandler):
             ) as connection, operation.database_connection(connection), connection.read_snapshot():
                 if checking_dates:
                     report = read_snapshot_dates(connection, payload["snapshotTable"])
+                elif checking_evidence:
+                    report = review_evidence.query(
+                        connection, payload, (self.request_actor(), self.request_role()), operation.check_canceled,
+                    )
                 elif "review" in keys:
+                    saved_revision = None
                     if "reviewRevision" in keys:
                         saved_plan = apparel_review_plan.validate_review_revision(connection, payload["bindings"], revision)
                         saved_rules = saved_plan.get("rules", {})
                         rules = payload.get("rules", saved_rules)
-                    if decision_review.platform(payload["bindings"]):
+                        if ("asOf" not in keys and rules == saved_rules and saved_plan["review"] == payload["review"]):
+                            saved_revision = revision
+                    tracked = apparel_followup.tracked_keys(connection, saved_revision)
+                    if decision_review.platform(payload["bindings"]) or decision_review.quick_review(payload["bindings"]):
                         if rules or "asOf" in keys:
                             raise ValueError("平台复盘不适用库存快照日或出库目标")
                         report = decision_review.build_platform(
-                            connection, payload["bindings"], payload["review"], operation.check_canceled)
+                            connection, payload["bindings"], payload["review"], operation.check_canceled, tracked=tracked)
                     else:
                         report = build_apparel_review(
                             connection, payload["bindings"], payload["review"],
                             as_of=payload.get("asOf"), check_canceled=operation.check_canceled,
-                            add_decision_brief=decision_review.apparel_brief,
+                            add_decision_brief=partial(decision_review.apparel_brief, tracked=tracked),
                         )
                     if rules:
                         report["tracking"] = apparel_tracking.evaluate(report, rules)
-                    use_saved = ("reviewRevision" in keys and "asOf" not in keys and rules == saved_rules
-                                 and saved_plan["review"] == report["review"]["mode"])
-                    report["followup"] = apparel_followup.describe(
-                        connection, report, (self.request_actor(), self.request_role()), revision if use_saved else None,
+                    report["decision"]["evidence"] = review_evidence.capture(
+                        connection, report, (self.request_actor(), self.request_role()),
+                        payload.get("reviewRevision"), operation.check_canceled,
                     )
+                    report["followup"] = apparel_followup.describe(
+                        connection, report, (self.request_actor(), self.request_role()), saved_revision,
+                    )
+                    if pending := report["decision"].get("pendingUpdates"):
+                        member = self.request_actor(), self.request_role()
+                        visible = import_update_batch.visible_pending_jobs(connection, member, pending)
+                        # All members see the gap. Only the original subject may
+                        # follow a task number. Never change the signed evidence.
+                        report["decision"]["pendingUpdates"] = [
+                            item if item["jobKey"] in visible else {**item, "jobKey": ""} for item in pending
+                        ]
                 else:
                     report = build_apparel_metrics(connection, **payload)
             operation.check_canceled()
             if checking_dates:
                 receipt = operation.succeed({"totalDays": report["totalDays"]}, "已读取库存快照日期")
+                self.send_json({**report, "operation": receipt})
+                return
+            if checking_evidence:
+                receipt = operation.succeed(
+                    {k: report[k] for k in ("action", "metric", "days", "page", "total") if k in report},
+                    "已核对复盘依据",
+                )
                 self.send_json({**report, "operation": receipt})
                 return
             summary = {
@@ -7839,12 +8179,7 @@ class DashboardHandler(LocalRequestHandler):
             _send_encoded_json(self, b"".join(response), status)
             return
         queries = payload["queries"]
-        if (
-            not isinstance(queries, list) or not 1 <= len(queries) <= 4
-            or self.headers.get("X-BI-Operation-Key")
-            or any(not isinstance(query, dict) or query.get("mode") != "aggregate"
-                   or not isinstance(query.get("operationKey"), str) or not query["operationKey"].strip() for query in queries)
-        ):
+        if not valid_query_batch(queries, self.headers.get("X-BI-Operation-Key")):
             self.send_json({"error": "批量查询需要 1 至 4 个聚合查询，且每项须有操作键"}, status=400)
             return
         responses: list[tuple[tuple[bytes, ...], int] | None] = [None] * len(queries)
@@ -7860,8 +8195,25 @@ class DashboardHandler(LocalRequestHandler):
         try:
             if operations:
                 with open_connection(read_only=True, purpose="table-query") as connection:
-                    for index, query, operation in operations:
-                        responses[index] = DashboardHandler.table_query_response(self, query, connection, operation)
+                    if any(version_requested(query) for query in queries):
+                        pending = iter(operations)
+                        while True:
+                            with connection.read_snapshot(preload_columns=True):
+                                snapshot = QuerySnapshot(connection)
+                                for index, query, operation in pending:
+                                    responses[index] = DashboardHandler.table_query_response(
+                                        self, query, connection, operation, snapshot,
+                                    )
+                                    if responses[index][1] != 200:
+                                        # An interrupt can abort the transaction. Preserve
+                                        # independent receipts, never retry the failed item.
+                                        # A partial group cannot be published by the client.
+                                        break
+                                else:
+                                    break
+                    else:
+                        for index, query, operation in operations:
+                            responses[index] = DashboardHandler.table_query_response(self, query, connection, operation)
         except Exception as error:
             for index, _, operation in operations:
                 if responses[index] is None:
@@ -7881,6 +8233,7 @@ class DashboardHandler(LocalRequestHandler):
 
     def table_query_response(
         self, payload: dict[str, Any], shared_connection=None, operation: OperationContext | None = None,
+        snapshot: QuerySnapshot | None = None,
     ) -> tuple[tuple[bytes, ...], int]:
         started_at = time.perf_counter()
         table_key = ""
@@ -7891,6 +8244,10 @@ class DashboardHandler(LocalRequestHandler):
             operation = operation or self.begin_request_operation("table-query", TABLE_QUERY_TIMEOUT_SECONDS, payload)
             payload = dict(payload)
             payload.pop("operationKey", None)
+            versioned = snapshot is not None or version_requested(payload)
+            if versioned:
+                payload["versioned"] = True
+                payload["mode"] = table_query_mode(payload)
             query_shape = build_query_shape(payload)
             operation.progress("resolving", 5, "正在解析查询")
             # Serialize identical aggregate computations until their cache snapshot is
@@ -7903,7 +8260,7 @@ class DashboardHandler(LocalRequestHandler):
             table_ref = str(payload.get("tableKey") or payload.get("moduleKey") or payload.get("sourceKey") or "").strip()
             table_key = table_ref
             cache_key, result = None, None
-            if query_key is not None:
+            if query_key is not None and not versioned:
                 cache_key, result = TABLE_QUERY_CACHE.lookup(
                     scope, table_key, query_key, database_cache_fingerprint(),
                 )
@@ -7911,16 +8268,40 @@ class DashboardHandler(LocalRequestHandler):
             if not cache_hit:
                 with (nullcontext(shared_connection) if shared_connection is not None
                       else open_connection(read_only=True, purpose="table-query")) as connection:
-                    with operation.database_connection(connection):
-                        table_key = self.resolve_query_table_key(connection, table_ref)
+                    with operation.database_connection(connection), (
+                        connection.read_snapshot(preload_columns=True) if versioned and snapshot is None else nullcontext()
+                    ):
+                        if versioned and snapshot is None:
+                            snapshot = QuerySnapshot(connection)
+                        try:
+                            table_key = self.resolve_query_table_key(connection, table_ref)
+                        except ValueError as error:
+                            if "expectedQueryVersion" in payload or "expectedSourceVersion" in payload:
+                                raise QueryVersionChanged() from error
+                            raise
                         operation.progress("querying", 20, "正在查询数据")
+                        versions = {}
                         if query_key is not None:
+                            if snapshot is not None:
+                                versions = snapshot.versions(scope, operation.subject, table_key, payload)
+                                # A newer file fingerprint may already exist while this
+                                # transaction is reading the prior generation.
+                                query_key = bytes.fromhex(versions["queryVersion"])
                             cache_key, result = TABLE_QUERY_CACHE.lookup(
                                 scope, table_key, query_key, database_cache_fingerprint(),
                             )
+                            if result and any(result.get(k) != v for k, v in versions.items()):
+                                result = None
                         cache_hit = result is not None
                         if not cache_hit:
-                            result = build_table_query(connection, table_key, payload)
+                            try:
+                                result = build_table_query(connection, table_key, payload)
+                            except ValueError as error:
+                                if "expectedQueryVersion" in payload:
+                                    raise QueryVersionChanged() from error
+                                raise
+                            if snapshot is not None:
+                                result.update(versions or snapshot.versions(scope, operation.subject, table_key, payload, result))
             if cache_key is not None:
                 result["cache"] = {"hit": cache_hit, "ttlSeconds": TABLE_QUERY_CACHE.ttl_seconds}
             query_receipt = build_query_receipt(
@@ -8106,74 +8487,65 @@ class DashboardHandler(LocalRequestHandler):
 
     def update_metric_formulas(self, table_key: str) -> None:
         payload = self.read_json_body()
-
         action = str(payload.get("action") or "upsert").strip().lower()
+        if action not in {"upsert", "delete"}:
+            self.send_json({"error": "不支持的公式指标操作"}, status=400)
+            return
+        deleting = action == "delete"
+        item = payload if deleting or not isinstance(payload.get("metric"), dict) else payload["metric"]
+        metric_name = str(item.get("name") or "").strip()
+        formula_text = str(item.get("formulaText") or "").strip()
+        metric_key = str(item.get("metricKey") or "").strip()
+        creating = not deleting and not metric_key and "expectedMetricRevision" not in payload
+        if creating:
+            metric_key = normalize_metric_formula_key(metric_name, table_key, formula_text)
+        references = []
         try:
             with open_connection() as connection:
                 if not table_exists(connection, table_key):
+                    if not creating:
+                        raise MetricEditConflict("公式指标的来源表已删除，本次操作未写入。请刷新后核对。")
                     self.send_json({"error": f"未找到数据表：{table_key}"}, status=404)
                     return
-                ensure_ai_metadata_tables(connection)
-                if action == "delete":
-                    metric_key = str(payload.get("metricKey") or "").strip()
-                    existing = read_metric(connection, metric_key, table_key, enabled_only=False)
-                    if not existing:
-                        self.send_json({"error": f"未找到指标：{metric_key}"}, status=404)
-                        return
-                    refs = metric_usage(connection, table_key, metric_key)
-                    if refs:
-                        self.send_json({"error": "指标正在被组件使用，不能删除", "references": refs}, status=400)
-                        return
-                    audit_action = "delete"
-                    unit_validation = None
-                else:
-                    item = payload.get("metric") if isinstance(payload.get("metric"), dict) else payload
-                    metric_name = str(item.get("name") or "").strip()
-                    formula_text = str(item.get("formulaText") or "").strip()
-                    metric_key = str(item.get("metricKey") or "").strip() or normalize_metric_formula_key(
-                        metric_name,
-                        table_key,
-                        formula_text,
-                    )
-                    existing = read_metric(connection, metric_key, table_key, enabled_only=False)
-                    if existing and str(existing.get("metricType") or "basic") != "formula":
-                        self.send_json({"error": "普通指标不能在公式编辑器里改写"}, status=400)
-                        return
-                    enabled = item.get("enabled", True) is not False
-                    if existing and not enabled:
-                        refs = metric_usage(connection, table_key, metric_key)
-                        if refs:
-                            self.send_json({"error": "指标正在被组件使用，不能停用", "references": refs}, status=400)
-                            return
-                    metric_format = item.get("format") if isinstance(item.get("format"), dict) else {}
-                    expected_unit = "ratio" if metric_format.get("type") == "percent" else "currency" if metric_format.get("type") == "currency" else None
-                    unit_validation = require_formula_units(formula_text, expected_unit=expected_unit)
-                    audit_action = "upsert"
-
                 audit_spec = self.audit_event_spec(
                     payload,
-                    request_prefix=f"metric-formula-{audit_action}",
+                    request_prefix=f"metric-formula-{action}",
                     object_type="metric-formula",
                     object_key=f"{table_key}:{metric_key}",
-                    action=audit_action,
-                    details={"tableKey": table_key, "metricKey": metric_key},
+                    action=action,
+                    details={
+                        "tableKey": table_key, "metricKey": metric_key, "payloadDigest": sha256_compact_sorted_json(payload),
+                    },
                     source="frontend",
                 )
 
                 def mutation(target: sqlite3.Connection) -> dict[str, Any]:
-                    if audit_action == "delete":
+                    # Exact request replays have already been resolved by run_audited_mutation.
+                    previous = metric_formula_edit_target(
+                        target, table_key, metric_key, creating=creating, expected_revision=payload.get("expectedMetricRevision"),
+                    ) or {}
+                    enabled = item.get("enabled", previous.get("enabled", True)) is not False
+                    if previous and (deleting or not enabled):
+                        references.extend(metric_usage(target, table_key, metric_key))
+                        if references:
+                            raise ValueError("指标正在被组件使用，不能" + ("删除" if deleting else "停用"))
+                    if deleting:
                         target.execute(
                             f"DELETE FROM {quote_identifier(METRIC_TABLE)} WHERE \"指标键\" = ? AND \"数据表键\" = ?",
                             (metric_key, table_key),
                         )
                         return {"metricKey": metric_key}
-                    previous = existing or {}
                     filters = item.get("filters", previous.get("filters", []))
                     if not isinstance(filters, list):
                         raise ValueError("指标筛选条件必须是数组")
                     normalized = normalize_filters(analysis_field_names(target, table_key), filters)
                     build_where_sql(normalized, target, table_key)
-                    return upsert_metric_formula_definition(
+                    metric_format = item.get("format", previous.get("format", {}))
+                    if not isinstance(metric_format, dict):
+                        raise ValueError("指标格式必须是对象")
+                    expected_unit = {"percent": "ratio", "currency": "currency"}.get(str(metric_format.get("type")))
+                    validation = require_formula_units(formula_text, expected_unit=expected_unit)
+                    upsert_metric_formula_definition(
                         target,
                         metric_key=metric_key,
                         table_key=table_key,
@@ -8182,31 +8554,36 @@ class DashboardHandler(LocalRequestHandler):
                         time_field=str(item.get("timeField", previous.get("timeField")) or "").strip(),
                         filters=filters,
                         fmt=metric_format,
-                        description=str(item.get("description") or "").strip(),
+                        description=str(item.get("description", previous.get("description")) or "").strip(),
                         source=str(item.get("source") or "manual"),
-                        agent_managed=bool(item.get("agentManaged", False)),
+                        agent_managed=bool(item.get("agentManaged", previous.get("agentManaged", False))),
                         enabled=enabled,
                         domain_enhancement_source=item.get("domainEnhancementSource"),
                     )
+                    return validation
 
                 outcome = run_audited_mutation(connection, audit_spec, mutation)
                 response = build_payload(connection)
-                if audit_action == "delete":
+                if deleting:
                     response["deletedMetricFormula"] = metric_key
                 else:
-                    saved = outcome.value or read_metric(connection, metric_key, table_key, enabled_only=False)
-                    if saved is None:
-                        raise RuntimeError("指标公式幂等重放后无法恢复结果")
-                    response["savedMetricFormula"] = saved
-                    response["unitValidation"] = unit_validation
+                    saved = next((metric for metric in response["config"]["metricDefinitions"]
+                                  if metric["metricKey"] == metric_key and metric["tableKey"] == table_key), None)
+                    if saved is None:  # Disabled metrics are not part of the dashboard catalog.
+                        saved = read_metric(connection, metric_key, table_key, enabled_only=False, for_dashboard_payload=True)
+                    if saved is not None:
+                        response["savedMetricFormula"] = saved
+                    elif not outcome.replayed:
+                        raise RuntimeError("无法核对已保存的公式指标")
+                    response["unitValidation"] = outcome.value or require_formula_units(formula_text)
                 response["audit"] = outcome.receipt()
                 json.dumps(response, ensure_ascii=False)
                 connection.commit()
-        except AuditRequestConflict as error:
+        except (MetricEditConflict, AuditRequestConflict) as error:
             self.send_audited_mutation_error(error, "保存指标公式失败：")
             return
         except ValueError as error:
-            self.send_json({"error": str(error)}, status=400)
+            self.send_json({"error": str(error), **({"references": references} if references else {})}, status=400)
             return
         except Exception as error:
             self.send_audited_mutation_error(error, "保存指标公式失败：")
@@ -10337,8 +10714,12 @@ class DashboardHandler(LocalRequestHandler):
             sort_by = str(payload.get("sortBy", "metric")).strip() or "metric"
             sort_direction = str(payload.get("sortDirection", "desc")).strip() or "desc"
             minimum_group_count = int(payload.get("minimumGroupCount", 0) or 0)
-            with QUERY_ADMISSION.slot((active_user_workspace_key(), active_workspace_key()), operation.check_canceled), open_connection() as connection:
-                with operation.database_connection(connection):
+            scope = (active_user_workspace_key(), active_workspace_key())
+            versioned = payload.get("versioned") is True
+            with QUERY_ADMISSION.slot(scope, operation.check_canceled), open_connection(read_only=versioned) as connection:
+                with operation.database_connection(connection), (
+                    connection.read_snapshot(preload_columns=True) if versioned else nullcontext()
+                ):
                     relation = normalize_relationship_payload(connection, payload)
                     query_shape = build_query_shape(
                         {
@@ -10367,6 +10748,10 @@ class DashboardHandler(LocalRequestHandler):
                         pre_aggregation=relation["preAggregation"],
                         minimum_group_count=minimum_group_count,
                     )
+                    if versioned:
+                        result["sourceVersions"] = QuerySnapshot(connection).source_versions(
+                            scope, operation.subject, [relation["leftTableKey"], relation["rightTableKey"]],
+                        )
             query_receipt = build_query_receipt(
                 request_id=operation.operation_key,
                 duration_ms=(time.perf_counter() - started_at) * 1000,
@@ -10710,15 +11095,16 @@ class DashboardHandler(LocalRequestHandler):
                 )
             import_mode = str(prepared_import["action"])
             recovery_snapshot = None
-            if import_mode == "replace":
+            if prepared_import["recoveryRequired"]:
                 # prepare_connector_sync durably commits its upload, staging table
                 # and plan.  Release that DuckDB connection before copying the
                 # checkpointed workspace on Windows, then reopen for the audited
                 # business-data transaction below.
+                reason = "before-connector-" + import_mode
                 recovery_snapshot = self.automatic_workspace_snapshot(
-                    reason="before-connector-replace",
+                    reason=reason,
                     request_key=request_key,
-                    label=f"连接器替换整表前 · {connector['name']}",
+                    label=f"{WORKSPACE_SNAPSHOT_REASON_LABELS[reason]} · {connector['name']}",
                 )
             audit_spec = self.audit_event_spec(
                 {**payload, "requestKey": request_key},
@@ -10741,6 +11127,7 @@ class DashboardHandler(LocalRequestHandler):
                         workspace_key=active_workspace_key(),
                         project_root=ROOT,
                         prepared=prepared_import,
+                        recovery_snapshot=public_workspace_snapshot(recovery_snapshot) if recovery_snapshot else None,
                     ),
                 )
                 result = outcome.value or connector_sync_result_for_request(
@@ -10787,7 +11174,7 @@ class DashboardHandler(LocalRequestHandler):
             self.send_workspace_mutation_error(error)
         except WorkspaceSnapshotError as error:
             self.send_json({
-                "error": f"连接器替换整表前未能创建恢复点，同步未执行：{error}",
+                "error": f"连接器同步前未能创建恢复点，同步未执行：{error}",
                 "code": "WORKSPACE_SNAPSHOT_REQUIRED",
             }, status=409)
         except ConnectorCapabilityError as error:
@@ -10877,8 +11264,14 @@ def _send_encoded_json(handler: BaseHTTPRequestHandler, data: bytes, status: int
     handler.send_header("X-ABCD-Project-Root-Digest", abcd_project_root_digest(ROOT))
     handler.send_header("X-BI-User-Workspace-Key", active_user_workspace_key())
     handler.send_header("X-BI-Workspace-Key", active_workspace_key())
-    handler.end_headers()
-    handler.wfile.write(data)
+    try:
+        handler.end_headers()
+        handler.wfile.write(data)
+    except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+        # A cancelled browser request cannot receive another response. Only
+        # catch socket writes, after the operation has determined its outcome.
+        handler.close_connection = True
+        handler.log_message("Client disconnected during JSON response (status %s)", status)
 
 
 def parse_args():

@@ -27,14 +27,17 @@ def _load(db, root, upload_token, op):
             import_engine=BatchImportEngine(), allowed_root=path.parent)
     fields = set(data["headers"])
     missing = {"店铺标记", "主订单编号", "子订单编号", "商品ID"} - fields
+    if trade.shop_fields(fields)[0]:
+        missing.discard("店铺标记")
     if missing:
         raise ValueError("请使用原始订单文件，缺少 " + "、".join(sorted(missing)))
     if "售后单号" in fields and "退款金额（元）" in fields:
         raise ValueError("退款清单不能代替原始订单，请上传平台导出的订单文件")
-    return u, q(stage), fields
+    return u, stage, fields
 
 
 def _classify(db, stage, fields, selection, tables, current):
+    stage = trade.shop_sources({"history": stage}, {"history": fields})["history"]
     sku = trade._key("商家编码") if "商家编码" in fields else "NULL::VARCHAR"
     date_text = """NULLIF(TRIM("订单提交时间"),'')""" if "订单提交时间" in fields else "NULL::VARCHAR"
     pool, args = store.pool(db, selection["orders"])
@@ -43,14 +46,14 @@ def _classify(db, stage, fields, selection, tables, current):
         WITH raw AS (
             SELECT "__row_no" pos,{trade._order_keys()},{sku} sku,{date_text} day_text FROM {stage}),
         parsed AS (
-            SELECT *,{trade.optional_date("day_text")} placed,
+            SELECT *,{trade.optional_date("day_text")} placed,{trade.event_time("day_text")} submitted_at,
                 regexp_full_match(parent_id,'[0-9]+([.][0-9]+)?[eE][+-]?[0-9]+|[0-9]+[.]0+')
                 OR regexp_full_match(line_id,'[0-9]+([.][0-9]+)?[eE][+-]?[0-9]+|[0-9]+[.]0+')
                 OR regexp_full_match(product,'[0-9]+([.][0-9]+)?[eE][+-]?[0-9]+|[0-9]+[.]0+') lossy
             FROM raw),
         ranked AS (
             SELECT *, ROW_NUMBER() OVER(PARTITION BY shop,line_id ORDER BY pos) rn,
-                COUNT(DISTINCT (parent_id,product,sku,placed)) OVER(PARTITION BY shop,line_id) versions
+                COUNT(DISTINCT (parent_id,product,sku,placed,submitted_at)) OVER(PARTITION BY shop,line_id) versions
             FROM parsed),
         o AS (SELECT {trade._order_keys()} FROM {tables['orders']}),
         native AS (SELECT DISTINCT shop,parent_id FROM o),
@@ -58,10 +61,10 @@ def _classify(db, stage, fields, selection, tables, current):
         active AS ({pool}),
         need AS (
             SELECT shop,parent_id,line_id,product,COUNT(DISTINCT sku) skus,MIN(sku) sku,
-                   MIN(applied) applied,MIN(day_hint) hint
+                   MIN(applied) applied,MIN(applied_at) applied_at,MIN(day_hint) hint
             FROM {current} WHERE batch IS NULL GROUP BY shop,parent_id,line_id,product),
         wanted AS (SELECT DISTINCT shop,line_id FROM need)
-        SELECT i.pos,i.shop,i.parent_id,i.line_id,i.product,i.sku,i.placed,
+        SELECT i.pos,i.shop,i.parent_id,i.line_id,i.product,i.sku,i.placed,i.submitted_at,
             CASE WHEN i.shop IS NULL OR i.parent_id IS NULL OR i.line_id IS NULL OR i.product IS NULL
                     OR i.lossy OR (i.placed IS NULL AND i.day_text IS NOT NULL) THEN 'invalid'
                  WHEN i.versions>1 THEN 'versions'
@@ -70,12 +73,13 @@ def _classify(db, stage, fields, selection, tables, current):
                  WHEN c.line_id IS NOT NULL THEN 'child'
                  WHEN a.line_id IS NOT NULL THEN CASE
                      WHEN i.parent_id=a.parent_id AND i.product=a.product AND {trade._compatible("i","a")}
-                         AND (i.placed IS NULL OR a.placed IS NULL OR i.placed=a.placed) THEN 'existing'
+                         AND (i.placed IS NULL OR a.placed IS NULL OR i.placed=a.placed)
+                         AND (i.submitted_at IS NULL OR a.submitted_at IS NULL OR i.submitted_at=a.submitted_at) THEN 'existing'
                      ELSE 'stored' END
                  WHEN w.line_id IS NULL THEN 'unrelated'
                  WHEN g.line_id IS NULL THEN 'identity'
                  WHEN g.skus>1 OR NOT {trade._compatible("i","g")} THEN 'sku'
-                 WHEN i.placed>g.applied OR i.placed<>g.hint THEN 'date'
+                 WHEN i.placed>g.applied OR i.placed<>g.hint OR i.submitted_at>g.applied_at THEN 'date'
                  ELSE 'add' END reason
         FROM ranked i LEFT JOIN native n USING(shop,parent_id)
         LEFT JOIN children c USING(shop,line_id)
@@ -113,7 +117,8 @@ def records(db, selection, tables, options):
             WHERE contains(shop,?) OR contains(parent_id,?) OR contains(line_id,?) OR starts_with(batch,?)
             ORDER BY shop,parent_id,line_id LIMIT {evidence.PAGE} OFFSET {(page-1)*evidence.PAGE}),
         native AS (SELECT DISTINCT shop,parent_id FROM o SEMI JOIN scoped USING(shop,parent_id))
-        SELECT s.shop,s.parent_id,s.line_id,s.product,s.sku,s.placed,s.batch,s.total,
+        SELECT s.shop,s.parent_id,s.line_id,s.product,s.sku,
+               COALESCE(s.submitted_at::VARCHAR,s.placed::VARCHAR),s.batch,s.total,
                m.n,m.fen,m.invalid,n.parent_id IS NOT NULL
         FROM scoped s LEFT JOIN matches m USING(batch,shop,line_id)
         LEFT JOIN native n USING(shop,parent_id) ORDER BY s.shop,s.parent_id,s.line_id""",
@@ -163,7 +168,12 @@ def _retire(db, selection, current, batch):
 def plan(db, root, selection, tables, intent, op):
     adding = intent["action"] == "supplement"
     if adding:
+        required = trade.history_fields(db, selection)
+        if not required:
+            raise ValueError("订单与售后的平台或店铺识别字段不一致，请先核对原表")
         upload, stage, fields = _load(db, root, intent["uploadToken"], op)
+        if trade.identity_fields(fields) != required:
+            raise ValueError("补录文件与原表的店铺识别方式不同，请按模板提供" + "、".join(required))
     op.check_canceled()
     op.progress("querying", 35, "检查同店主单、子单与历史批次")
     current = q("trade_evidence_" + uuid.uuid4().hex)
@@ -195,7 +205,9 @@ def plan(db, root, selection, tables, intent, op):
         db.execute(f"""INSERT INTO "{store.BATCHES}"
             (user_key,workspace_key,orders_key,batch,filename,file_digest,added) VALUES (?,?,?,?,?,?,?)""",
             (*keys, upload["filename"], upload["sha256"], counts["add"]))
-        db.execute(f"""INSERT INTO "{store.LINES}" SELECT ?,?,?,?,shop,parent_id,line_id,product,sku,placed
+        db.execute(f"""INSERT INTO "{store.LINES}" (user_key,workspace_key,orders_key,batch,shop,parent_id,
+            line_id,product,sku,placed,submitted_at)
+            SELECT ?,?,?,?,shop,parent_id,line_id,product,sku,placed,submitted_at
             FROM {decisions} WHERE reason='add'""", keys)
         mark_upload_consumed(db, upload["uploadToken"], *scope)
 

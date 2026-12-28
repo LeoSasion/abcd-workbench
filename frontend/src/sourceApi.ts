@@ -5,9 +5,16 @@ import type {
   TableQueryRequest, TableQueryResult, TableViewConfig,
 } from './types';
 import type { WorkspaceSnapshotInfo } from './workspaceSnapshotApi';
-const isTableQueryEnvelope = (value: unknown) => {
+
+export const isTableQueryEnvelope = (value: unknown) => {
   const query = isObject(value) && value.tableQuery;
+  if (isObject(query) && (query.sourceVersions || (Array.isArray(query.externalFields) && query.externalFields.length))) {
+    const versions = query.sourceVersions;
+    if (!isObject(versions) || versions[String(query.tableKey)] !== query.sourceVersion
+      || Object.keys(versions).length < 2 || Object.values(versions).some(v => typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v))) return false;
+  }
   return isObject(query) && [query.rows, query.filters, query.sort].every(Array.isArray)
+    && [query.sourceVersion, query.queryVersion, query.rangeVersion].every(v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v))
     && hasNumbers(query, ['totalRows', 'filteredRows', 'limit']);
 };
 
@@ -20,10 +27,25 @@ export async function queryTable(
   const response = await request('/api/table-query', {
     method: 'POST',
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, versioned: true }),
     signal: options.signal,
   }, undefined, { scope: options.requestScope });
-  return parseJsonResponse(response, '数据查询失败', isTableQueryEnvelope);
+  const body = await parseJsonResponse<{ tableQuery: TableQueryResult; operation: OperationReceipt }>(
+    response, '数据查询失败', isTableQueryEnvelope,
+  );
+  const { operation, tableQuery } = body;
+  if (operation?.kind !== 'table-query' || operation.status !== 'succeeded' || !operation.operationKey
+    || (options.operationKey && operation.operationKey !== options.operationKey)
+    || (options.requestScope && (operation.userWorkspaceKey !== options.requestScope.userWorkspaceKey
+      || operation.workspaceKey !== options.requestScope.workspaceKey))
+    || operation.operationKey !== tableQuery.queryReceipt?.requestId || tableQuery.tableKey !== payload.tableKey
+    || (payload.mode && tableQuery.mode !== payload.mode)
+    || (payload.expectedQueryVersion && payload.expectedQueryVersion !== tableQuery.queryVersion)
+    || (payload.expectedSourceVersion && payload.expectedSourceVersion !== tableQuery.sourceVersion)
+    || (tableQuery.mode === 'detail' && (tableQuery.offset ?? 0) !== (payload.offset ?? 0))) {
+    throw new Error('查询回执不匹配，请重新查询');
+  }
+  return body;
 }
 
 export async function analyzeFieldProfiles(

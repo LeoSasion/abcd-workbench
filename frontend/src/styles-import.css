@@ -16,6 +16,12 @@
 .import-local-file-note strong { color: var(--bi-text); font-size: 13px; }
 .import-local-file-note span { color: var(--bi-muted); font-size: 12px; line-height: 1.55; }
 
+.import-warning.import-shop-check, .import-merge-samples { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.import-merge-samples { font-size: 12px; line-height: 1.6; color: var(--bi-muted); }
+.import-merge-samples > div { display: grid; gap: 4px; padding: 8px 0; border-top: 1px solid var(--bi-border-soft); }
+.import-merge-samples strong, .import-merge-change b { color: var(--bi-text); }
+.import-merge-change { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; white-space: pre-wrap; }
+
 .upload-box { position: relative; }
 .upload-box.disabled { cursor: not-allowed; opacity: 0.68; }
 .upload-file-input {
@@ -374,6 +380,15 @@
 }
 
 .import-result-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+.import-flow .import-actions { flex-wrap: wrap; }
+.import-flow .import-actions .semi-button:last-child,
+.multi-update-row > .semi-button {
+  max-width: 100%;
+  height: auto !important;
+  white-space: normal;
+}
+.import-flow .semi-button .semi-button-content { line-height: 1.5; overflow-wrap: anywhere; white-space: normal; }
 
 @media (max-width: 640px) {
   .import-schema-change-metrics { grid-template-columns: 1fr; }

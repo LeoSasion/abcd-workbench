@@ -43,16 +43,17 @@ from relationship_tools import (
     require_pre_aggregation_field_types,
     scoped_relationship_signature,
 )
-from sqlite_helpers import next_sort, table_columns
+from sqlite_helpers import next_sort, table_columns, table_exists
 from workspace_database import WorkspaceDatabaseConnection
 from workspace_schema import RELATION_TABLE
 
 
 def normalize_relationship_payload(connection: WorkspaceDatabaseConnection, payload: dict, relation_key: str = "") -> dict:
-    ensure_relationship_table(connection)
+    if not connection.read_only:
+        ensure_relationship_table(connection)
     requested_key = relation_key or str(payload.get("relationKey", "")).strip()
     saved_payload: dict[str, Any] = {}
-    if requested_key:
+    if requested_key and table_exists(connection, RELATION_TABLE):
         saved = read_relationship_mutation_row(connection, requested_key)
         if saved:
             saved_payload = project_relationship_mutation_row(saved, preserve_mapping_shape=True)

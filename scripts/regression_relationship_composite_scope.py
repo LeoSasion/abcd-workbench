@@ -946,6 +946,56 @@ def run_batched_reconciliation_case() -> dict:
     return {'case': 'batched-reconciliation', 'totalsQueries': 5, 'measures': 4}
 
 
+def run_left_measure_fanout_case() -> dict:
+    with temporary_duckdb_connection() as connection:
+        connection.execute("CREATE TABLE sales (order_no TEXT, sku TEXT, paid INT, __SOURCE_ROW INT)")
+        connection.execute("INSERT INTO sales VALUES ('A', 'x', 100, 1)")
+        connection.execute("CREATE TABLE refunds (order_no TEXT, product TEXT, refund INT, state TEXT)")
+        connection.execute("""INSERT INTO refunds VALUES
+            ('A','x',10,'ok'), ('A','x',5,'void'), ('A','y',7,'ok'), ('A','z',8,'ok'), ('A','z',8,'ok')""")
+        mappings = [{"leftField": "order_no", "rightField": "order_no"}, {"leftField": "sku", "rightField": "product"}]
+        scope = [{"side": "right", "field": "state", "operator": "equals", "value": "ok"}]
+        args = (connection, "sales", "refunds", mappings)
+
+        def query(aggregation="sum", **options):
+            measure = {"side": "left", "field": "paid"} if aggregation in {"sum", "avg"} else None
+            return build_relationship_query(*args, measure=measure, aggregation=aggregation, relation_filters=scope, **options)
+
+        def reject(aggregation="sum", **options):
+            try:
+                query(aggregation, **options)
+            except ValueError as error:
+                assert "重复匹配" in str(error) and "预聚合" in str(error), error
+            else:
+                raise AssertionError(f"左表记录不能重复参与 {aggregation} 计算")
+
+        initial = query()
+        assert initial["rows"] == [{initial["metricName"]: 100}]
+        connection.execute("INSERT INTO refunds VALUES ('A','x',20,'ok')")
+        for aggregation in ("sum", "avg", "count", "match-rate"):
+            reject(aggregation)
+        reject(group_fields=[{"side": "right", "field": "refund"}], minimum_group_count=2, limit=1)
+        right = build_relationship_query(*args, aggregation="sum", measure={"side": "right", "field": "refund"},
+                                         relation_filters=scope)
+        assert right["rows"] == [{right["metricName"]: 30}]
+
+        # Two identical sales are independent. The unmatched B offsets A's extra match in an inner join.
+        connection.execute("INSERT INTO sales VALUES ('A','y',50,1), ('A','y',50,1), ('B','x',25,1)")
+        reject(join_type="inner")
+        reject(filters=[{"side": "left", "field": "sku", "operator": "equals", "value": "x"}])
+        same = query(filters=[{"side": "left", "field": "sku", "operator": "equals", "value": "y"}])
+        assert same["filteredRows"] == 2 and same["rows"] == [{same["metricName"]: 100}]
+        rules = [{"side": "right", "field": "refund", "operator": "lte", "value": 10}]
+        filtered = query(filters=rules)
+        assert filtered["filteredRows"] == 3 and filtered["rows"] == [{filtered["metricName"]: 200}]
+        assert query("match-rate", filters=rules)["rows"] == [{"匹配率": 1., "匹配行数": 3, "分母行数": 3}]
+        grouped = query(pre_aggregation=pre_aggregation(["order_no", "product"], [
+            {"field": "refund", "aggregation": "sum", "outputField": "total"},
+        ]))
+        assert grouped["filteredRows"] == 4 and grouped["rows"] == [{grouped["metricName"]: 225}]
+    return {"case": "left-measure-fanout", "filteredPaid": 200, "preAggregatedPaid": 225}
+
+
 def run_duplicate_attribution_case() -> dict:
     connection = temporary_duckdb_connection()
     try:
@@ -3295,6 +3345,7 @@ def main() -> None:
         run_relationship_effect_case(),
         run_batched_field_capability_case(),
         run_batched_reconciliation_case(),
+        run_left_measure_fanout_case(),
         run_duplicate_attribution_case(),
         run_passthrough_unique_match_case(),
         run_widget_migration_case(),

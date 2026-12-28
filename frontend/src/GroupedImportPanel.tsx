@@ -24,7 +24,7 @@ export default function GroupedImportPanel({ task: { items, groupUpload, request
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [progress, setProgress] = useState(0);
-  const current = useRef('');
+  const opKey = useRef('');
   const uploads = useRef<AbortController | null>(null);
   const locked = busy || uncertain;
   useEffect(() => { block(locked); return () => block(false); }, [block, locked]);
@@ -36,10 +36,10 @@ export default function GroupedImportPanel({ task: { items, groupUpload, request
     const key = createOperationKey('grouped-import');
     let polling = false;
     const watch = window.setInterval(() => {
-      if (polling || current.current !== key) return;
+      if (polling || opKey.current !== key) return;
       polling = true;
       void fetchOperationReceipt(key, scope).then(r => {
-        if (current.current === key && canPublish()) { setMessage(r.message); setProgress(r.progress ?? 0); }
+        if (opKey.current === key && canPublish()) { setMessage(r.message); setProgress(r.progress ?? 0); }
       }).catch(() => undefined).finally(() => { polling = false; });
     }, 900);
     try {
@@ -57,19 +57,19 @@ export default function GroupedImportPanel({ task: { items, groupUpload, request
           intent.files.push({ uploadToken: upload.uploadToken, folder: path.length > 1 ? path[path.length - 2] : '' });
         }
         uploads.current = null;
-        current.current = key;
+        opKey.current = key;
         setMessage('正在核对文件和表头'); setProgress(0);
         const seal = await runGroupPreview(intent, key, scope);
         if (!canPublish()) return;
         setReview({ intent, seal });
         setMessage('将新建 ' + seal.plan.length + ' 张表，按列名对齐并保留重复行。');
       } else {
-        current.current = key;
+        opKey.current = key;
         setMessage(uncertain ? '正在核对回执' : '正在写入，全部成功后一起提交');
         const result = await submitFileGroups(review.intent, review.seal, key, scope, uncertain);
         if (!canPublish()) return;
         if (!result.committed || result.files.length !== items.length) throw new Error('请重新核对批次回执');
-        current.current = '';
+        opKey.current = '';
         setReceipt(result); setUncertain(false);
         setMessage('全部导入完成，共 ' + result.files.reduce((n, f) => n + f.result.importedRows, 0).toLocaleString() + ' 行');
         try { await refresh(scope); } catch { if (canPublish()) setError('已保存，请刷新查看数据源。'); }
@@ -82,17 +82,15 @@ export default function GroupedImportPanel({ task: { items, groupUpload, request
       setError(e instanceof Error ? e.message : '请核对任务状态');
     } finally {
       window.clearInterval(watch);
-      current.current = ''; uploads.current = null; setBusy(false);
+      opKey.current = ''; uploads.current = null; setBusy(false);
     }
   }
   function stop() {
+    const key = opKey.current;
     if (uploads.current) uploads.current.abort();
-    else if (current.current && scope) {
-      const key = current.current;
-      void requestOperationCancel(key, scope).catch(() => {
-        if (current.current === key) setError('停止请求未确认，请等待结果。');
-      });
-    }
+    else if (key && scope) void requestOperationCancel(key, scope).catch(() => {
+      if (opKey.current === key) setError('停止请求未确认，请等待结果。');
+    });
   }
   return <section className="batch-import-flow gi-panel" aria-label="整批首次导入">
     <header className="batch-import-head">
@@ -104,15 +102,16 @@ export default function GroupedImportPanel({ task: { items, groupUpload, request
     </header>
     <div className="gi-status" role="status">
       <strong>{message}</strong>
-      {busy ? <progress max={100} value={progress}/> : !receipt && <span>写入失败或提交前停止，整批回滚。</span>}
+      {receipt && busy && <span>正在刷新数据源</span>}
+      {!receipt && (busy ? <progress max={100} value={progress}/> : <span>写入失败或提交前停止，整批回滚。</span>)}
       {error && <div role="alert">{error} {uncertain && '结果未确认，请用原批次核对。'}</div>}
     </div>
-    <div className="batch-import-actions">
-      {busy ? <Button type="danger" onClick={stop}>停止整批导入</Button> : !receipt && <>
+    {!receipt && <div className="batch-import-actions">
+      {busy ? <Button type="danger" onClick={stop}>停止整批导入</Button> : <>
         {review && !uncertain && <Button onClick={() => void run(true)}>重新预演</Button>}
         <Button theme="solid" onClick={() => void run()}>{uncertain ? '核对原批次' : review ? '确认导入全部文件' : '上传并核对分组'}</Button>
       </>}
-    </div>
+    </div>}
     {review ? <div className="gi-groups">{review.seal.plan.map(g =>
       <details key={g.name} open={review.seal.plan.length <= 4}>
         <summary>{g.name} · {g.headers.length} 列 · {g.indexes.length} 个文件

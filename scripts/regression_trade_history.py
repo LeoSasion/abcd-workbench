@@ -54,7 +54,11 @@ class Review:
 
     def listing(self, kind="gaps", export=False, **options):
         return actions.list_evidence(self.db, SCOPE,
-            dict(selection=self.tables, kind=kind, filters=options), self.op, export=export)
+            dict(selection=self.tables, kind=kind, filters=options, reportVersion=self.version()),
+            self.op, actor=ACTOR, export=export)
+
+    def version(self, actor=ACTOR):
+        return actions.report_version(self.db, self.tables, actor, self.op)
 
     def upload(self, text, header=HEADER):
         data = (header + text).encode()
@@ -64,7 +68,7 @@ class Review:
         return dict(action="supplement", uploadToken=receipt["uploadToken"])
 
     def preview(self, intent, actor=ACTOR):
-        body = dict(selection=self.tables, intent=intent)
+        body = dict(selection=self.tables, intent=intent, reportVersion=self.version(actor))
         self.db.execute("BEGIN TRANSACTION")
         try:
             result = actions.decide(self.db, self.root, SCOPE, actor, body, self.op)
@@ -102,7 +106,7 @@ def check_evidence(r):
     rejects(lambda: r.listing(month="bad"))
     rejects(lambda: r.listing("aliases",export=True))
     for scope in (("other",SCOPE[1]),(SCOPE[0],"other")):
-        rejects(lambda: actions.list_evidence(r.db, scope, {}, r.op))
+        rejects(lambda: actions.list_evidence(r.db, scope, {}, r.op, actor=ACTOR))
     with ZipFile(io.BytesIO(r.listing(export=True))) as book:
         for index, n in ((1,4),(2,6)):
             doc = ET.fromstring(book.read(f"xl/worksheets/sheet{index}.xml"))
@@ -110,8 +114,23 @@ def check_evidence(r):
             assert LONG in values and "=1+1" in values and not doc.findall(".//{*}f")
             assert len(doc.findall(".//{*}row")) == n+1
     assert not table_exists(r.db,store.BATCHES)
-    # A mixed-status duplicate must never be offered for historical recovery.
+    original = dict(selection=r.tables, kind="gaps", filters={})
+    read = lambda: actions.list_evidence(r.db, SCOPE, original, r.op, actor=ACTOR, export=True)
+    rejects(read)
+    original["reportVersion"] = r.version(("another", "owner"))
+    rejects(read)
+    original["reportVersion"] = r.version()
+    assert read()
+    # Same row count and total. The list and the exported workbook would still disagree.
     sales = q(r.tables["sales"])
+    r.db.execute(f"""UPDATE {sales} SET "退商品金额（元）"=CASE id WHEN 4 THEN '10.01' ELSE '10' END
+                     WHERE id IN (4,9)""")
+    rejects(read)
+    original["filters"] = {"page": 2}
+    rejects(lambda: actions.list_evidence(r.db, SCOPE, original, r.op, actor=ACTOR))
+    assert r.listing()["fen"] == gaps["fen"]
+    r.db.rollback()
+    # A mixed-status duplicate must never be offered for historical recovery.
     r.db.execute(f"""UPDATE {sales} SET "店铺标记"='B',"售后单号"='S4' WHERE id=8""")
     assert r.listing(search="002")["rows"] == 2
     assert r.listing(month="2026-01",search="002")["fen"] == 719
@@ -141,6 +160,7 @@ def check_history(r):
     rejects(lambda:r.commit({**body,"token":"1."+body["token"].split(".")[-1]}))
     rejects(lambda:r.commit(body, ("other","owner")))
     rejects(lambda:r.commit({**body,"intent":{**intent,"extra":1}}))
+    rejects(lambda:r.commit({k:v for k,v in body.items() if k!="reportVersion"}))
     db.execute(f"""UPDATE {sales} SET "退商品金额（元）"='9.91' WHERE id=9""")
     db.commit()
     rejects(lambda:r.commit(body))
@@ -218,6 +238,69 @@ def check_aliases(r):
     print("Name conflict approval, shop and ID isolation, revised evidence, override and revoke OK")
 
 
+def check_numbered_history(r):
+    db = r.db
+    orders, sales, funds = (q(r.tables[k]) for k in ("orders", "sales", "funds"))
+    for table in (orders, sales, funds):
+        db.execute(f"ALTER TABLE {table} ADD COLUMN 平台编号 VARCHAR DEFAULT '010'")
+        db.execute(f"ALTER TABLE {table} ADD COLUMN 店铺编号 VARCHAR DEFAULT '002'")
+    db.execute(f'ALTER TABLE "{store.LINES}" DROP COLUMN submitted_at')
+    db.commit()
+    for table, keep in ((orders, 1), (sales, 4), (funds, 1)):
+        db.execute(f"DELETE FROM {table} WHERE id<>?", (keep,))
+    db.execute(f"UPDATE {sales} SET 售后申请时间='2026-01-01 10:00'")
+    db.commit()
+
+    # A legacy database can be read and previewed without any schema write.
+    fields = r.report()["shopFields"]
+    assert fields == ["平台编号", "店铺编号"]
+    with ZipFile(io.BytesIO(r.listing(export=True))) as book:
+        for index in (1, 2):
+            doc = ET.fromstring(book.read(f"xl/worksheets/sheet{index}.xml"))
+            header, values = doc.findall(".//{*}row")
+            assert [c.text for c in header.findall(".//{*}t")][:2] == fields
+            assert [c.text for c in values.findall(".//{*}t")][:3] == ["010", "002", "002"]
+    rejects(lambda: r.preview(r.upload("002,002,13,P,G,2026-01-01")))
+    header = ",".join([*fields, "主订单编号", "子订单编号", "商品ID", "商家编码", "订单提交时间"]) + "\n"
+    def plan(at, platform="010"):
+        return r.preview(r.upload(f"{platform},002,002,13,P,G,{at}", header))
+
+    assert not plan("2026-01-01T02:01:00Z")[0]["canApply"]
+    assert not plan("2026-01-01", "020")[0]["canApply"]
+    impact, body = plan("2026-01-01T01:30:00Z")
+    assert impact["canApply"] and impact["fen"] == 1000
+    assert "submitted_at" not in trade.table_columns(db, store.LINES)
+    pending = dict(tableKey=r.tables["sales"], status="previewed", jobKey="not-visible")
+    with patch("import_update_batch.update_batches", return_value=[dict(started=True, items=[pending])]):
+        result = r.report()
+        assert set(result["paused"]) == {"settlements", "refunds", "history"}
+        assert result["hosts"] and "refunds" not in result and "not-visible" not in str(result)
+        rejects(lambda: r.listing(export=True))
+        rejects(lambda: r.commit(body))
+        pending["tableKey"] = r.tables["orders"]
+        assert r.report()["settlements"] and not r.report().get("hosts")
+        rejects(lambda: r.listing("aliases"))
+        pending["tableKey"] = "unrelated"
+        assert r.report()["paused"] == {}
+
+    # Store the original time on confirmation only. Later same-day corrections
+    # can invalidate a match without destroying the historical fact.
+    r.commit(plan("2026-01-01T01:30:00Z")[1])
+    assert r.report()["refunds"]["historical"] == 1000
+    assert r.listing("records")["items"][0]["date"] == "2026-01-01 09:30:00"
+    db.execute(f"UPDATE {sales} SET 售后申请时间='2026-01-01 09:29'")
+    assert r.report()["refunds"]["historical"] == 0 and r.listing()["fen"] == 1000
+    db.execute(f"UPDATE {sales} SET 售后申请时间='2026-01-01'")
+    assert r.report()["refunds"]["historical"] == 1000
+    db.execute(f"ALTER TABLE {orders} DROP COLUMN 平台编号")
+    mismatch = r.report()
+    assert not mismatch["shopFields"] and not mismatch["refunds"]["assigned"]
+    assert mismatch["refunds"]["groups"][0]["reason"] == "scope"
+    rejects(lambda: r.listing())
+    db.rollback()
+    print("Scoped workbook, incompatible sources, pending actions, legacy history and same-day correction OK")
+
+
 def check_copies(root):
     from runtime_dependencies import load_duckdb
     from workspace_bootstrap import initialize_workspace_root
@@ -239,7 +322,7 @@ def check_copies(root):
             store.advance(db, tables["orders"])
             args = (*store.scope(db),tables["orders"])
             db.execute(f"""INSERT INTO "{store.BATCHES}" VALUES (?,?,?,'b','synthetic','digest',1,now(),TRUE)""",args)
-            db.execute(f"""INSERT INTO "{store.LINES}" VALUES (?,?,?,'b','B','002','13','P','G',NULL)""",args)
+            db.execute(f"""INSERT INTO "{store.LINES}" VALUES (?,?,?,'b','B','002','13','P','G',NULL,NULL)""",args)
             db.execute(f"""INSERT INTO "{store.ALIASES}" VALUES (?,?,?,?,'A','8','己','synthetic')""",
                        (*args,tables["funds"]))
             db.commit()
@@ -280,4 +363,5 @@ if __name__ == "__main__":
             check_evidence(review)
             check_history(review)
             check_aliases(review)
+            check_numbered_history(review)
         check_copies(Path(folder)/"copies")

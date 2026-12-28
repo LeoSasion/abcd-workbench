@@ -22,29 +22,19 @@ import {
   WidgetConfigurationIssueNotice,
 } from './DashboardWidgetCardChrome';
 import { WidgetMiniTable } from './DashboardWidgetMiniTable';
-import { getWidgetCardInteractionProps, type WidgetSelectionHandler } from './dashboardWidgetPresentation';
+import { getWidgetCardInteractionProps } from './dashboardWidgetPresentation';
 import { OperationFeedback } from './OperationFeedback';
-import type {
-  DashboardDataPayload,
-  DashboardFilterRule,
-  DashboardWidget,
-} from './types';
+import type { WidgetCardProps } from './DashboardWidgetCard';
 import { useWorkspaceQueryResult } from './useTableQueryResult';
+import { useSourceConflict } from './dashboardSourceVersions';
 
-export type DashboardRelationshipWidgetCardProps = {
-  widget: DashboardWidget;
-  payload: DashboardDataPayload;
-  themeRevision: number;
-  selected: boolean;
-  editMode: boolean;
-  filters: DashboardFilterRule[];
-  onSelect: WidgetSelectionHandler;
-  onDuplicate: (widget: DashboardWidget) => void;
-  onRemove: (widget: DashboardWidget) => void;
-  onCrossFilter: (widget: DashboardWidget, field: string, value: string) => void;
-};
+export type DashboardRelationshipWidgetCardProps = Pick<WidgetCardProps,
+  'sourceGuard' | 'widget' | 'payload' | 'themeRevision' | 'selected' | 'editMode' | 'filters' |
+  'onSelect' | 'onDuplicate' | 'onRemove' | 'onCrossFilter'
+>;
 
 export function DashboardRelationshipWidgetCard({
+  sourceGuard,
   widget,
   payload,
   themeRevision,
@@ -73,6 +63,7 @@ export function DashboardRelationshipWidgetCard({
   const effectiveSortBy = getEffectiveWidgetSortBy(widget);
   const effectiveSortDirection = getEffectiveWidgetSortDirection(widget);
   const relationshipQuery = useWorkspaceQueryResult(payload, relationshipQueryBlocked || !relationship ? null : {
+      versioned: true,
       relationKey: relationship.relationKey,
       name: widget.title,
       leftTableKey: relationship.leftTableKey,
@@ -164,11 +155,12 @@ export function DashboardRelationshipWidgetCard({
     />
   );
 
-  if (configurationIssue) {
+  const conflict = useSourceConflict(sourceGuard, widget.id, result);
+  if (configurationIssue || conflict) {
     return (
       <article className={widgetClassName} aria-invalid="true" {...widgetInteractionProps}>
         {cardHead}
-        <WidgetConfigurationIssueNotice issue={configurationIssue} />
+        {configurationIssue ? <WidgetConfigurationIssueNotice issue={configurationIssue} /> : conflict}
       </article>
     );
   }

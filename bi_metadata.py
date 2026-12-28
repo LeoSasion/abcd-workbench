@@ -23,6 +23,7 @@ from asset_provenance import (
     ensure_domain_enhancement_source_column,
     resolve_domain_enhancement_source,
 )
+from deterministic_json import sha256_compact_sorted_json
 from field_profiles import invalidate_field_profile_keys, invalidate_profiles_for_field_config_changes
 from formula_engine import (
     FormulaError,
@@ -1545,8 +1546,19 @@ def upsert_metric_formula_definition(
     }
 
 
+def _metric_revision(connection, row) -> str:
+    # Use the same row as the editor. Its identity distinguishes a delete/recreate
+    # even when every editable field and the second-resolution timestamp match.
+    scope = connection.descriptor
+    if not scope.user_workspace_key or not scope.workspace_key:
+        return ""
+    definition = {key: row[key] for key in row.keys() if key != "数据表名称"}
+    return sha256_compact_sorted_json([scope.user_workspace_key, scope.workspace_key, "metric-formula", definition])
+
+
 def list_metrics(
     connection: sqlite3.Connection, table_key: str = "", enabled_only: bool = True, *, metric_key: str | None = None,
+    for_dashboard_payload: bool = False,
 ) -> list[dict[str, Any]]:
     if not table_exists(connection, METRIC_TABLE):
         return []
@@ -1570,7 +1582,7 @@ def list_metrics(
     )
     table_name_sql = 'COALESCE(n."模块名称", m."数据表键")' if navigation_join else 'm."数据表键"'
     select_sql = f"""
-        SELECT m."指标键", m."指标名称", m."数据表键", {table_name_sql} AS "数据表名称",
+        SELECT m."id", m."指标键", m."指标名称", m."数据表键", {table_name_sql} AS "数据表名称",
                {selected_column("指标类型", "'basic'")}, m."指标字段", m."聚合方式", m."时间字段",
                {selected_column("公式文本", "''")}, {selected_column("公式ASTJSON", "'{}'")},
                {selected_column("依赖JSON", "'{}'")}, m."筛选JSON", m."格式JSON",
@@ -1596,6 +1608,8 @@ def list_metrics(
     return [
         {
             "metricKey": row["指标键"],
+            **({"metricRevision": _metric_revision(connection, row)}
+               if for_dashboard_payload and row["指标类型"] == "formula" else {}),
             "name": row["指标名称"],
             "tableKey": row["数据表键"],
             "tableName": row["数据表名称"],
@@ -1623,9 +1637,33 @@ def list_metrics(
 
 def read_metric(
     connection: sqlite3.Connection, metric_key: str, table_key: str = "", *, enabled_only: bool = True,
+    for_dashboard_payload: bool = False,
 ) -> dict[str, Any] | None:
     """Read the first exact-key metric using the catalog's existing order and projection."""
-    return next(iter(list_metrics(connection, table_key, enabled_only, metric_key=metric_key)), None)
+    return next(iter(list_metrics(
+        connection, table_key, enabled_only, metric_key=metric_key, for_dashboard_payload=for_dashboard_payload,
+    )), None)
+
+
+class MetricEditConflict(ValueError):
+    code = "METRIC_EDIT_CONFLICT"
+
+
+def metric_formula_edit_target(
+    connection, table_key: str, metric_key: str, *, creating: bool, expected_revision: object,
+) -> dict[str, Any] | None:
+    # The unique key applies to the entire catalog, including disabled entries.
+    current = read_metric(connection, metric_key, enabled_only=False, for_dashboard_payload=True)
+    if creating:
+        if current:
+            raise MetricEditConflict("该公式指标已存在，未覆盖原指标。请更改名称后再预览并保存。")
+        return None
+    if not isinstance(expected_revision, str) or not expected_revision.strip():
+        raise MetricEditConflict("缺少公式指标版本，本次操作未写入。请核对最新版本。")
+    if (not current or current["tableKey"] != table_key
+            or current.get("metricRevision") != expected_revision):
+        raise MetricEditConflict("公式指标已在其他页面修改或删除，本次操作未写入。请核对最新版本。")
+    return current
 
 
 def infer_metric_definitions(

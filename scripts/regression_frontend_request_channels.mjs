@@ -293,7 +293,7 @@ requirePattern(
 );
 requirePattern(
   tableImportPanel,
-  /const matchesUnknownSpec = outcomeUnknown && importTask\.uncertainSpecSignature === currentSpecSignature[\s\S]*?const uncertaintyMatchesCurrentSpec = !outcomeUnknown \|\| matchesUnknownSpec[\s\S]*?const canPreview = Boolean\(importFile\) && canSubmit && !pendingSchemaChange && uncertaintyMatchesCurrentSpec\s*&& \(!outcomeUnknown \|\| importTask\.intent === 'preview'\)[\s\S]*?const canDirect = canSubmit && uncertaintyMatchesCurrentSpec\s*&& \(!outcomeUnknown \|\| importTask\.intent !== 'preview'\)/,
+  /const matchesUnknownSpec = outcomeUnknown && importTask\.uncertainSpecSignature === currentSpecSignature[\s\S]*?const uncertaintyMatchesCurrentSpec = !outcomeUnknown \|\| matchesUnknownSpec[\s\S]*?const canPreview = Boolean\(importFile \|\| replanJob\) && canSubmit && !pendingSchemaChange && uncertaintyMatchesCurrentSpec\s*&& \(!outcomeUnknown \|\| importTask\.intent === 'preview'\)[\s\S]*?const canDirect = canSubmit && uncertaintyMatchesCurrentSpec\s*&& \(!outcomeUnknown \|\| importTask\.intent !== 'preview'\)/,
   'import-unknown-outcome-intent-gate-missing',
   'While an outcome is unknown, only an idempotent retry of the exact same action and configuration may run.',
 );
@@ -323,9 +323,9 @@ requirePattern(
 );
 requirePattern(
   tableImportPanel,
-  /const canPreview = Boolean\(importFile\) && canSubmit/,
+  /const replanJob = !importFile && importPreset\?\.resumeSealedPreview[\s\S]*?shopCheck\?\.blocked \? envelope\?\.job : undefined[\s\S]*?const canPreview = Boolean\(importFile \|\| replanJob\) && canSubmit/,
   'sealed-import-preview-requires-local-file',
-  'A resumed sealed job without a local file must not expose a preview action that can only fail.',
+  'Only a paused cross-shop merge can use its sealed upload for a new preview without the local file.',
 );
 requirePattern(
   importTaskReceipt,
@@ -732,7 +732,7 @@ forbidPattern(
 );
 requirePattern(
   operationHook,
-  /localCancelOnly = false[\s\S]*?const latest = useLatestRequest\(localCancelOnly\)[\s\S]*?!localCancelOnly && lease\.operationKey[\s\S]*?await cancelOperationAndWait\(lease\.operationKey[\s\S]*?fetchOperationReceipt/,
+  /localCancelOnly = false[\s\S]*?const latest = useLatestRequest\(localCancelOnly\)[\s\S]*?const \{ operationKey, userWorkspaceKey, workspaceKey \} = lease;[\s\S]*?const local = localCancelOnly \|\| !operationKey \|\| !userWorkspaceKey \|\| !workspaceKey;[\s\S]*?receipt = !local\s*\? await cancelOperationAndWait\(operationKey, \{ userWorkspaceKey, workspaceKey \}\)[\s\S]*?'stopped-locally' : 'cancel-accepted'[\s\S]*?fetchOperationReceipt/,
   'operation-request-lifecycle-incomplete',
   'useOperationRequest should compose stale-request guards with server-confirmed cancellation and receipt polling.',
 );
@@ -756,6 +756,25 @@ async function assertImportReceiptSettlement(modelSource) {
   const jobKey = 'synthetic receipt/#';
   const scope = { userWorkspaceKey: 'synthetic-user', workspaceKey: 'synthetic-sandbox' };
   const fixture = (status, fields = {}, receiptScope = scope) => ({ job: { jobKey, status, updatedAt: '2026-01-02', ...receiptScope }, ...fields });
+
+  const reviewOptions = { requestScope: scope, signal: new AbortController().signal };
+  const planDigest = 'plan/#';
+  const review = { jobKey, planDigest, ...scope, rows: [{ rowNumber: 1 }] };
+  let reply = review;
+  const reviewApi = loadApi({ './importJobStatus': importJobStatusModule, './apiClient': {
+    request(url, { signal }, _, options) {
+      assert.equal(url, '/api/import-jobs/' + encodeURIComponent(jobKey) + '?mergeReview=' + encodeURIComponent(planDigest));
+      assert.equal(signal, reviewOptions.signal);
+      assert.deepEqual(options.scope, scope);
+      return reply;
+    },
+    parseJsonResponse: (response) => response,
+  } });
+  assert.deepEqual(await reviewApi.fetchMergeReview(jobKey, planDigest, reviewOptions), review.rows);
+  for (const field of ['jobKey', 'planDigest', 'userWorkspaceKey', 'workspaceKey', 'rows']) {
+    reply = { ...review, [field]: 'mismatched' };
+    await assert.rejects(reviewApi.fetchMergeReview(jobKey, planDigest, reviewOptions), /差异与当前合并预演不一致/);
+  }
 
   function start(initial, replies, preAborted = false) {
     const controller = new AbortController();
@@ -1093,10 +1112,10 @@ async function assertScopedImportReceipt() {
       setArea: (area) => published.push(['area', area]),
     });
     const panelActions = bind(submitSource, '{ previewCurrentImportRule, submitImport }', {
-      ...workspaceClient, importSpec: { action: 'create' }, currentSpecSignature: 'synthetic', preparedImport: false,
+      ...workspaceClient, importSpec: { action: 'create' }, currentSpecSignature: 'synthetic', preparedImport: false, canDirect: true,
       importSpecSignature: () => 'synthetic', importMode: 'create', targetTableKey: '', uniqueFields: [], conflictRule: 'overwrite',
       missingTarget: false, missingUniqueFields: false, displayedScope, fileDraft: { scope: fileScope }, outcomeUnknown: false,
-      importFile: syntheticFile, importTask,
+      importFile: syntheticFile, importTask, replanJob: undefined,
       setRefreshedJob: (key) => notifications.push('refreshed:' + key),
       onImportComplete: metadata.handleImportComplete, onRefreshDashboardData: metadata.refreshDashboardDataOnly,
       Toast: { warning: () => notifications.push('warning'), success: () => notifications.push('success'), info: noop },
@@ -1716,6 +1735,7 @@ function recoveryPanelFixture() {
   const listModule = 'useWorkspaceSnapshotList.ts';
   const { WorkspaceRecoveryPanel } = load('WorkspaceRecoveryPanel.tsx', {
     ...dependencies,
+    'react-dom': { flushSync: callback => callback() },
     './useMetadataActionChannel': load('useMetadataActionChannel.ts', dependencies),
     './useWorkspaceSnapshotList': fs.existsSync(source(listModule)) ? load(listModule, dependencies) : undefined,
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: Symbol('fragment') },
@@ -2035,6 +2055,7 @@ async function testLocalCancellation() {
     const first = current().begin();
     const receipt = await current().cancel();
     assert.equal(receipt?.status, viewer ? undefined : 'canceled');
+    assert.equal(current().status, viewer ? 'stopped-locally' : 'canceled');
     assert.equal(first.controller.signal.aborted, true);
     assert.equal(current().isCurrent(first), false);
     current().begin();
@@ -2410,18 +2431,69 @@ function testImportReuse() {
   buttons.get('设置合并')();
   assert.deepEqual(calls.pop(), ['sales', 'merge']);
   assert.equal(render(ImportUpdateChoices, { ...choices, tables: [returns] }), '');
+  const scoped = { ...job, requestScope, ...policy };
+  const reusable = { ...choices, payload: { ...payload, workspace: { key: requestScope.workspaceKey, userWorkspaceKey: requestScope.userWorkspaceKey },
+    tableColumns: { sales: policy.uniqueFields }, config: { ...payload.config, importJobs: [scoped] } } };
+  const { updateHistory } = load('./importHistory');
+  const history = () => updateHistory(reusable.payload, tables, choices.filename);
+  render(ImportUpdateChoices, reusable);
+  buttons.get('套用上次覆盖合并规则 · 需重新预演')();
+  assert.deepEqual(calls.pop(), ['sales', 'merge', true]);
+  for (const patch of [{ committedAt: undefined }, { requestScope: undefined }, { uniqueFields: ['订单号'] },
+    { status: 'failed' }, { action: 'create' }, { moduleKey: 'recreated' }, { conflictRule: 'abort' }]) {
+    reusable.payload.config.importJobs = [{ ...scoped, ...patch }];
+    assert.equal(history().rule, undefined);
+  }
+  reusable.payload.config.importJobs = [scoped, { ...scoped, action: 'replace' }];
+  assert.equal(history().rule, undefined, 'Contradictory receipts at the same time require manual selection');
   const currentRulePreview = { ...policy, quality: { validKeyRows: 10, totalRows: 10 },
     mergePlan: { canEstimate: true, insertedRows: 3, updatedRows: 2, skippedRows: 5, ...policy } };
   const preview = { ...policy, targetTableKey: 'sales', currentRulePreview };
   assert.match(render(ImportMergePreview, preview), /预计新增.*预计补齐.*预计跳过/);
   assert.doesNotMatch(render(ImportMergePreview, { ...preview, uniqueFields: ['SKU'] }), /预计新增/);
-  const navigation = Object.fromEntries(['selectView', 'selectDashboard', 'createPivotViewFromSource', 'openImportFollowUpTable',
+  const shopCheck = { collisionRows: 1, remainingDuplicateRows: 2, shopField: '店铺标记',
+    suggestedFields: ['店铺标记', ...policy.uniqueFields] };
+  const review = { shopCheck, sampleRows: [2, 3] };
+  const merge = { ...preview, onSelectKeys: (keys) => calls.push(keys),
+    currentRulePreview: { ...currentRulePreview, mergePlan: { ...currentRulePreview.mergePlan, review } },
+    job: { ...job, ...policy, status: 'preview-ready', jobKey: 'review', planDigest: 'digest' } };
+  assert.match(render(ImportMergePreview, merge), /1 行匹配到其他店铺.*2 行同店重复.*店铺标记 ＋ 订单号 ＋ SKU.*重新预演.*查看记录差异/);
+  const blocked = { ...merge, job: { ...merge.job, execution: 'direct' },
+    currentRulePreview: { ...currentRulePreview, mergePlan: { ...currentRulePreview.mergePlan, willAbort: true,
+      review: { ...review, shopCheck: { ...shopCheck, blocked: true, collisionGroups: 2, affectedFileRows: 4, affectedTargetRows: 1 } } } } };
+  assert.match(render(ImportMergePreview, blocked), /目标表「sales」.*订单号 ＋ SKU.*补空.*跨店同号，已暂停合并.*写入 0 行.*2 组键冲突.*文件 4 行、目标表 1 行.*采用组合键.*查看记录差异/);
+  assert.doesNotMatch(render(ImportMergePreview, blocked), /执行将取消|覆盖清理/);
+  assert.deepEqual(calls, [], 'Recommendations must require a deliberate selection');
+  buttons.get('采用组合键')();
+  assert.deepEqual(calls.pop(), shopCheck.suggestedFields);
+  const platform = render(ImportMergePreview, { ...merge, currentRulePreview: { ...currentRulePreview,
+    mergePlan: { ...currentRulePreview.mergePlan, willAbort: true, review: { ...review, shopCheck: {
+      ...blocked.currentRulePreview.mergePlan.review.shopCheck, platformOnly: true, shopField: '平台编号',
+      identityFields: ['平台编号'], suggestedFields: ['平台编号', ...policy.uniqueFields], fileCollisionGroups: 1,
+    } } } } });
+  assert.match(platform, /平台编号待核，已暂停合并.*写入 0 行.*平台编号 ＋ 订单号 ＋ SKU/);
+  assert.doesNotMatch(platform, /跨店|同店|其他店铺/);
+  assert.doesNotMatch(render(ImportMergePreview, { ...merge, uniqueFields: ['SKU'] }), /采用组合键|查看记录差异/);
+  const failed = { ...merge, currentRulePreview: null, job: { ...merge.job, status: 'failed',
+    error: { details: { code: 'IMPORT_TARGET_KEY_AMBIGUOUS', shopCheck: { ...shopCheck, targetCollisionGroups: 1 } } } } };
+  assert.match(render(ImportMergePreview, failed), /目标表有 1 组键跨店重复.*采用组合键.*重新预演/);
+  assert.doesNotMatch(render(ImportMergePreview, { ...failed, targetTableKey: 'returns' }), /采用组合键/);
+  assert.doesNotMatch(render(ImportMergePreview, { ...failed, conflictRule: 'overwrite' }), /采用组合键/);
+  const { MergeSampleRows } = load('./ImportMergeReview');
+  assert.match(render(MergeSampleRows, { rows: [
+    { rowNumber: 1, action: 'overwrite', keys: [{ field: '订单号', value: '001' }],
+      changes: [{ field: '金额', before: '120', after: '140' }], moreChanges: 2 },
+    { rowNumber: 2, action: 'insert', keys: [], changes: [{ field: '备注', before: null, after: '<b>蓝</b>' }] },
+  ] }), /覆盖.*订单号 001.*金额.*120.*→.*140.*另有 2 个字段变化.*新增.*无记录.*&lt;b&gt;蓝/);
+  const navigation = Object.fromEntries(['openImportReview', 'selectView', 'selectDashboard', 'createPivotViewFromSource', 'openImportFollowUpTable',
     'openImportFollowUpRelationships'].map((key) => [key, (...args) => calls.push([key, ...args])]));
   const props = { payload, tables, navigation, onClose: () => calls.push('closed') };
   const html = render(ImportAnalysis, props);
   assert.match(html, /核对退款/);
   assert.match(html, /日销售.*direct.*via-view.*via-relation/);
   assert.doesNotMatch(html, /unrelated/);
+  buttons.get('进入日常复盘')();
+  assert.deepEqual(calls.splice(0), ['closed', ['openImportReview', ['sales', 'returns']]]);
   buttons.get('打开视图 · 日销售')();
   buttons.get('打开看板 · via-view')();
   assert.deepEqual(calls.splice(0), ['closed', ['selectView', view], 'closed', ['selectDashboard', 'via-view']]);
@@ -2472,6 +2544,7 @@ console.log(JSON.stringify({
     importAnalysis: 'frontend/src/ImportAnalysis.tsx',
     importUpdateChoices: 'frontend/src/ImportUpdateChoices.tsx',
     importMergePreview: 'frontend/src/ImportMergePreview.tsx',
+    importMergeReview: 'frontend/src/ImportMergeReview.tsx',
     jobsWorkspace: 'frontend/src/JobsWorkspace.tsx',
     formulaManagementPanel: 'frontend/src/FormulaManagementPanel.tsx',
     businessKnowledgePanel: 'frontend/src/BusinessKnowledgePanel.tsx',

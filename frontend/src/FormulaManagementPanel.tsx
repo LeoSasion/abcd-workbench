@@ -5,6 +5,7 @@ import Input from '@douyinfe/semi-ui/lib/es/input';
 import Select from '@douyinfe/semi-ui/lib/es/select';
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
 import { IconPlus } from '@douyinfe/semi-icons';
+import { ApiResponseError } from './apiErrors';
 
 import {
   deleteCalculatedFormula,
@@ -35,7 +36,13 @@ import type {
 
 type ExtensionTab = 'row' | 'metric';
 type ManagementTab = 'metric-scope' | 'business-rule' | 'analysis-note';
-type OpenFormula = FormulaEditorDraft & { tableKey: string; requestScope: WorkspaceRequestScope };
+type OpenFormula = FormulaEditorDraft & {
+  tableKey: string;
+  requestScope: WorkspaceRequestScope;
+  metricRevision?: string;
+  metricFormat?: MetricDefinitionConfig['format'];
+  conflict?: string;
+};
 const BusinessKnowledgePanel = lazy(() => import('./BusinessKnowledgePanel'));
 
 export default function FormulaManagementPanel({
@@ -109,8 +116,8 @@ export default function FormulaManagementPanel({
     cancelFormulaRequest();
     const sourceColumns = payload.tableColumns[calculatedTableKey] ?? [];
     const isMetric = scope === 'metric';
-    const metricSource = isMetric ? source as MetricDefinitionConfig | undefined : undefined;
-    const fieldSource = !isMetric ? source as CalculatedFieldConfig | undefined : undefined;
+    const metricSource = source && 'metricKey' in source ? source : undefined;
+    const fieldSource = source && 'fieldKey' in source ? source : undefined;
     const copySuffix = mode === 'copy' ? ' 副本' : '';
     setFormulaPreview(null);
     setFormulaEditor({
@@ -120,15 +127,17 @@ export default function FormulaManagementPanel({
       requestScope,
       fieldKey: mode === 'edit' ? fieldSource?.fieldKey : undefined,
       metricKey: mode === 'edit' ? metricSource?.metricKey : undefined,
+      metricRevision: mode === 'edit' ? metricSource?.metricRevision : undefined,
+      metricFormat: metricSource?.format,
       filters: metricSource?.filters ?? [],
       timeField: metricSource?.timeField ?? '',
-      name: `${isMetric ? metricSource?.name ?? '新公式计算' : fieldSource?.name ?? '新附加字段'}${copySuffix}`,
-      label: `${fieldSource?.label ?? fieldSource?.name ?? ''}${mode === 'copy' && fieldSource ? ' 副本' : ''}`,
-      formulaText: String((isMetric ? metricSource?.formulaText : fieldSource?.formulaText) || buildFormulaTemplate(isMetric ? 'manual' : 'signedAmount', sourceColumns)),
-      valueType: String(fieldSource?.valueType ?? 'number'),
-      formatType: String((isMetric ? metricSource?.format?.type : fieldSource?.format?.type) ?? 'auto'),
-      enabled: (isMetric ? metricSource?.enabled : fieldSource?.enabled) !== false,
-      agentManaged: Boolean((isMetric ? metricSource?.agentManaged : fieldSource?.agentManaged) ?? false),
+      name: (source?.name ?? (isMetric ? '新公式计算' : '新附加字段')) + copySuffix,
+      label: fieldSource ? (fieldSource.label ?? fieldSource.name) + copySuffix : '',
+      formulaText: source?.formulaText || buildFormulaTemplate(isMetric ? 'manual' : 'signedAmount', sourceColumns),
+      valueType: fieldSource?.valueType ?? 'number',
+      formatType: String(source?.format?.type ?? 'auto'),
+      enabled: source?.enabled !== false,
+      agentManaged: !!source?.agentManaged,
       template: 'manual',
       groupField: sourceColumns.find(isDateLikeColumn) ?? sourceColumns[0] ?? '',
       description: String(metricSource?.description ?? ''),
@@ -196,6 +205,7 @@ export default function FormulaManagementPanel({
   }
   async function submitFormulaEditor() {
     if (!formulaEditor?.tableKey || !isCurrentWorkspaceRequestScope(formulaEditor.requestScope)) return;
+    if (formulaEditor.conflict) return;
     if (formulaPreview?.tableKey !== formulaEditor.tableKey || formulaPreview.formulaText !== formulaEditor.formulaText.trim()) {
       Toast.warning('保存前请先预览当前公式');
       return;
@@ -204,10 +214,12 @@ export default function FormulaManagementPanel({
     setActiveFormulaAction('formula');
     try {
       const { tableKey, requestScope, name, formulaText, formatType, enabled, agentManaged } = formulaEditor;
+      const format = { ...formulaEditor.metricFormat };
+      if (formatType === 'auto') delete format.type;
+      else format.type = formatType;
       const common = {
         name: name.trim(), formulaText: formulaText.trim(),
-        format: formatType === 'auto' ? {} : { type: formatType },
-        enabled, agentManaged,
+        format, enabled, agentManaged,
       };
       const options = requestOptions(lease, requestScope);
       const row = formulaEditor.scope === 'row';
@@ -224,13 +236,8 @@ export default function FormulaManagementPanel({
         : await saveMetricFormula(tableKey, {
           ...common,
           metricKey: formulaEditor.metricKey,
-          metricType: 'formula',
+          metricRevision: formulaEditor.metricRevision,
           description: formulaEditor.description.trim(),
-          source: 'manual',
-          tableKey,
-          tableName: '',
-          field: '',
-          aggregation: 'formula',
           timeField: formulaEditor.timeField,
           filters: formulaEditor.filters,
         }, options);
@@ -241,21 +248,25 @@ export default function FormulaManagementPanel({
       setFormulaPreview(null);
     } catch (error) {
       if (!canPublish(lease, formulaEditor.requestScope)) return;
+      if (error instanceof ApiResponseError && error.code === 'METRIC_EDIT_CONFLICT' && formulaEditor.mode === 'edit') {
+        setFormulaEditor({ ...formulaEditor, conflict: error.message });
+        return;
+      }
       Toast.error(error instanceof Error ? error.message : '保存公式失败');
     } finally {
       finishFormulaRequest(lease);
     }
   }
-  async function removeFormulaItem(scope: FormulaEditorScope, item: CalculatedFieldConfig | MetricDefinitionConfig) {
+  async function removeFormulaItem(item: CalculatedFieldConfig | MetricDefinitionConfig) {
     if (!calculatedTableKey || !isCurrentWorkspaceRequestScope(requestScope)) return;
     const lease = begin();
     setActiveFormulaAction('formula');
     try {
-      const row = scope === 'row';
+      const row = 'fieldKey' in item;
       const options = requestOptions(lease);
       const nextPayload = row
-        ? await deleteCalculatedFormula(calculatedTableKey, (item as CalculatedFieldConfig).fieldKey, options)
-        : await deleteMetricFormula(calculatedTableKey, (item as MetricDefinitionConfig).metricKey, options);
+        ? await deleteCalculatedFormula(calculatedTableKey, item.fieldKey, options)
+        : await deleteMetricFormula(calculatedTableKey, item, options);
       if (!canPublish(lease)) return;
       onCalculatedFieldsSaved(nextPayload);
       Toast.success(row ? '附加字段已删除' : '公式计算已删除');
@@ -372,7 +383,7 @@ export default function FormulaManagementPanel({
             sourceColumns={sourceColumns}
             onUpdate={catalogDraft.update}
             onOpen={(mode, field) => openFormulaEditor('row', mode, field)}
-            onRemove={(field) => { void removeFormulaItem('row', field); }}
+            onRemove={removeFormulaItem}
           />
         </div>
       ) : (
@@ -384,7 +395,7 @@ export default function FormulaManagementPanel({
             sourceColumns={sourceColumns}
             calculatedFields={allCurrentFields}
             onOpen={(mode, metric) => openFormulaEditor('metric', mode, metric)}
-            onRemove={(metric) => { void removeFormulaItem('metric', metric); }}
+            onRemove={removeFormulaItem}
           />
         </div>
       )}
@@ -405,6 +416,14 @@ export default function FormulaManagementPanel({
       {managementTab === 'metric-scope' && formulaEditor && (
         <FormulaEditorDialog
           editor={formulaEditor}
+          conflict={formulaEditor.conflict && <div className="extension-field-warning" role="alert">
+            {formulaEditor.conflict} 当前草稿仅保留在本页，刷新前可改为副本并重新预览。
+            <Button size="small" disabled={activeFormulaAction === 'formula'} onClick={() => {
+              setFormulaEditor({ ...formulaEditor, mode: 'copy', metricKey: undefined, metricRevision: undefined,
+                conflict: undefined, name: formulaEditor.name + ' 副本' });
+              setFormulaPreview(null);
+            }}>改为副本</Button>
+          </div>}
           preview={formulaPreview}
           busy={activeFormulaAction === 'formula'}
           sourceColumns={payload.tableColumns[formulaEditor.tableKey] ?? []}

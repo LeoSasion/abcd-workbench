@@ -39,7 +39,7 @@ const { FieldPicker } = loadModel('./FieldPicker');
 const { getFieldSemanticsForTable, getFieldValueProfile, fieldProfileTypeLabel, relationshipPreAggregationFieldCapabilities } = loadModel('./fieldSemantics');
 const {
   getPivotFieldOptions, getPivotFieldPresentation, getPivotValueLabel, pivotAggregationNeedsNumericField,
-  createDefaultPivotConfig, normalizePivotDefinition, createPivotValueFormatter, buildPivotMatrix,
+  createDefaultPivotConfig, normalizePivotDefinition, createPivotValueFormatter, buildPivotMatrix, updatePivotValue, pivotValueBasis,
 } = loadModel('./pivotModel');
 const { PivotTable } = loadModel('./PivotTable');
 const { RelationshipDraftEditor } = loadModel('./RelationshipDraftEditor');
@@ -290,6 +290,7 @@ async function assertDetailViewDraftRefresh() {
       },
     },
     './useOperationRequest': { useOperationRequest: () => ({ status: 'idle' }) },
+    './CsvHandoff': { useCsvDelivery: task => task },
     './OperationFeedback': { ExportOperationFeedback: () => null, QueryOperationFeedback: () => null },
   };
   const { ViewWorkspace } = loadModel('./ViewWorkspace', undefined, modules);
@@ -496,10 +497,12 @@ async function assertPivotViewDraftReceipt() {
   const { PivotViewWorkspace } = loadModel('./PivotViewWorkspace', undefined, {
     react,
     './DashboardDrilldownPanel': { DashboardDrilldownPanel: () => null },
-    './OperationFeedback': { QueryOperationFeedback: () => null },
+    './OperationFeedback': { QueryOperationFeedback: () => null, ExportOperationFeedback: () => null },
     './InterfaceMode': { useStudio: () => false },
     './useViewDraftReceipt': loadModel('./useViewDraftReceipt', undefined, { react: { ...react, useLayoutEffect: react.useEffect } }),
     './usePivotTableData': { usePivotTableData: () => ({ result: {}, matrix: { rows: [], columns: [] } }) },
+    './useOperationRequest': { useOperationRequest: () => ({ status: 'idle' }) },
+    './CsvHandoff': { useCsvDelivery: task => task },
   });
   const view = {
     viewKey: 'saved-pivot', name: 'Saved pivot', tableKey: 'fixture-table', moduleKey: 'fixture-module',
@@ -518,6 +521,44 @@ async function assertPivotViewDraftReceipt() {
     summary: { tableCounts: { 'fixture-table': 1 } },
   });
   const valuesTab = (tree) => find(tree, ({ props }) => props.id === 'pivot-config-tab-values').props;
+  const data = makePayload();
+  const legacy = normalizePivotDefinition(view, data).values[0];
+  assert.equal(legacy.labelMode, undefined);
+  assert.equal(updatePivotValue(legacy, { field:'quantity', aggregation:'sum' }, {}).label, 'Original value');
+  assert.match(pivotValueBasis(legacy), /旧名称待核对.*记录数/);
+  const automatic = createDefaultPivotConfig(data, view.tableKey).pivot.values[0];
+  assert.equal(automatic.labelMode, 'auto');
+  const summed = updatePivotValue(automatic, { field:'子订单号', aggregation:'sum' }, {});
+  const corrected = updatePivotValue(summed, { field:'金额' }, {});
+  assert.equal(corrected.label, '求和 · 金额');
+  assert.equal(updatePivotValue(corrected, { aggregation:'avg' }, {}).label, '平均值 · 金额');
+  const manual = updatePivotValue(corrected, { label:'按门店合计（元）', labelMode:'manual' }, {});
+  const moved = updatePivotValue(manual, { field:'quantity', aggregation:'avg' }, {});
+  assert.equal(moved.label, manual.label);
+  assert.match(pivotValueBasis(moved), /自定义名称.*平均值 · quantity/);
+  assert.equal(updatePivotValue(moved, { labelMode:'auto' }, { quantity:'数量' }).label, '平均值 · 数量');
+  const saved = normalizePivotDefinition({ ...view, config: { pivot: { values:[{ ...corrected, label:'stale' }, moved, legacy] } } }, data);
+  assert.deepEqual(saved.values.map(item => item.label), ['求和 · 金额', manual.label, legacy.label]);
+  const { DashboardPivotWidgetCard } = loadModel('./DashboardPivotWidgetCard', undefined, {
+    './DashboardWidgetCardChrome': { getWidgetCardClassName: () => '', WidgetCardHead: () => null },
+    './usePivotTableData': { usePivotTableData: () => ({ status:'succeeded', result:{}, matrix: {
+      columns:[{key:'one'}], rows:[{ key:'A', labels:['A'], cells:{one:[100]} }], grandTotals:[100],
+    } }) },
+  });
+  const card = () => renderToStaticMarkup(React.createElement(DashboardPivotWidgetCard,{
+    widget:{ type:'pivot', id:'w', title:'Fixture', tableKey:view.tableKey, viewKey:view.viewKey, dataMode:'view', drillDown:false },
+    payload:data, selected:false, editMode:false, filters:[],
+  }));
+  assert.match(card(),/旧名称待核对.*记录数/);
+  const oldValues = view.config.pivot.values;
+  view.config.pivot.values = [{...corrected, id:'sum', field:'quantity', label:'stale'}];
+  assert.match(card(),/求和 · quantity/);
+  assert.doesNotMatch(card(),/stale/);
+  view.config.pivot.values = [{...moved, id:'manual'}];
+  assert.match(card(),/按门店合计（元）.*自定义名称.*平均值 · quantity/);
+  view.config.pivot.values = oldValues;
+  // The reverted draft must return to the same naming mode as well as the same text.
+  view.config.pivot.values[0].labelMode = 'manual';
   const input = (tree) => find(tree, ({ type, props }) => type === 'label'
     && props.children?.[0]?.props.children === '名称').props.children[1].props;
   const saveButton = (tree) => find(tree, ({ props }) => props.children === '保存配置' && props.onClick).props;
@@ -540,6 +581,7 @@ async function assertPivotViewDraftReceipt() {
     input(render()).onChange('Submitted value');
     const writing = saveButton(render()).onClick();
     assert.equal(save.config.pivot.values[0].label, 'Submitted value');
+    assert.equal(save.config.pivot.values[0].labelMode, 'manual');
     if (mode !== 'same') input(render()).onChange('Newer local value');
     if (mode === 'error') {
       save.reject(new Error('Fixture write rejected'));
@@ -713,6 +755,73 @@ assert.equal(blankGroupMatrix.rows.length, 1, 'null and undefined dimensions sha
 assert.equal(blankGroupMatrix.rows[0].key, '[null]');
 assert.deepEqual(blankGroupMatrix.rows[0].totals, [3, 4]);
 {
+  const { buildPivotCellFilters } = loadModel('./pivotModel');
+  const definition = { ...matrixDefinition, columns: [] };
+  const values = ['', '（空）', '总计', '原值「总计」'];
+  const data = matrixResult('value', values.map((value,i) => ({ __pivot_row_0:value,value0:i,value1:i })));
+  const matrix = buildPivotMatrix(definition,data,null,null,null);
+  assert.equal(new Set(['总计',...matrix.rows.map(row=>row.labels[0])]).size,5);
+  for (const row of matrix.rows) {
+    const [filter] = buildPivotCellFilters(definition,row.rawValues);
+    assert.equal(filter.value,row.rawValues[0]);
+    assert.equal(filter.operator,row.rawValues[0] ? 'equals' : 'empty');
+  }
+  const { csvText } = loadModel('./fileDownload');
+  const amounts = ['-30.25','-0.004','-1+4','+1','@value','=1+1',' -41','-2e2'];
+  const text = csvText(['id','value'],amounts.map(value => ({ id:'001',value })),new Set(['value']));
+  assert.deepEqual(text.split('\n').slice(1),['001,-30.25','001,-0.004',"001,'-1+4","001,'+1",
+    "001,'@value","001,'=1+1","001,' -41",'001,-2e2']);
+}
+{
+  const files = [];
+  const { csvText } = loadModel('./fileDownload');
+  const { downloadPackage } = loadModel('./csvPackage', undefined, {
+    './fileDownload': {
+      csvText(...args) {
+        const csv = csvText(...args);
+        files.push(csv.slice(1).split('\n'));
+        return csv;
+      },
+      downloadBlob(blob) { assert.equal(blob.type,'application/zip'); },
+    },
+  });
+  function pack(values, role = 'measure', field = '金额', source = 'auto', usage = {}) {
+    const schema = role ? [{field,role,source,usage}] : [];
+    const rows = values.map(value => Object.freeze({[field]:value}));
+    const { text, summary } = downloadPackage({filename:'合成',text:'',summary:'已下载'},[field],rows,rows,schema);
+    const [display,exact] = files.splice(0);
+    assert.equal(display[0],exact[0]);
+    return {display,exact,text,summary};
+  }
+  const normal = pack(['-1,234.5600',' +3.4 ','.50','-.05','12.','1,000.5e-4',null,'','0','1234567890123456.789012345678']);
+  assert.deepEqual(normal.exact,['金额','-1234.5600','3.4','0.50','-0.05','12','1000.5e-4','','','0','1234567890123456.789012345678']);
+  assert.match(normal.text,/十进制  "金额"/);
+  assert.match(normal.text,/浮点尾差/);
+  assert.equal(normal.summary,'已下载');
+  for (const value of ['1,20','0,123','1,234,56','1.2,345','001','123456789012345678','-1+2','+3-4','@店','4%','1e','+-8']) {
+    const mixed = pack(['-5',value]);
+    assert.deepEqual(mixed.exact,mixed.display);
+    assert.equal(mixed.exact[1],"'-5");
+    assert.match(mixed.text,/文本  "金额".*待核/);
+    assert.match(mixed.summary,/1 列类型待核，已按文本保留/);
+  }
+  assert.match(pack(['12552','22312'],'measure','识别码').text,/文本  "识别码".*待核/);
+  assert.match(pack(['1','2'],'measure','序列','manual',{aggregatable:false}).text,/文本  "序列"/);
+  assert.deepEqual(pack(['+1,000.00','-25'],'measure','核销额','manual').exact,['核销额','1000.00','-25']);
+  for (const [role,field] of [['measure','订单号'],['identifier','金额'],['text','金额'],['time','月份'],['','未配置']]) {
+    const data = pack(['+12','-4'],role,field);
+    assert.match(data.text,/1  文本/);
+    assert.deepEqual(data.exact.slice(1),["'+12","'-4"]);
+  }
+  const raw = ['@店',"'@店","''@店","'文本","''",' =文本','+非数字','-1+3','\t@店'];
+  const quoted = pack(raw,'text',"'@渠道");
+  assert.equal(quoted.exact[0],"''@渠道");
+  assert.deepEqual(quoted.exact,quoted.display);
+  assert.ok(quoted.exact.every(cell=>cell.startsWith("'")));
+  assert.deepEqual(quoted.exact.slice(1).map(cell=>cell.slice(1)),raw);
+  assert.equal(csvText(['店'],[{店:"'@店"}]),"\ufeff店\n'@店",'standalone CSV format remains unchanged');
+}
+{
   const { emptyPreview, sourcePreviewRequest, sourcePreviewView } = loadModel('./studio/sourcePreview');
   const { getViewSort, getViewFilters, getViewSearch, detailViewIssue } = loadModel('./viewModel');
   const { getViewSearchScope, intersectSearch } = loadModel('./viewModel');
@@ -732,9 +841,9 @@ assert.deepEqual(blankGroupMatrix.rows[0].totals, [3, 4]);
     assert.equal(sourcePreviewRequest('a', columns, { ...emptyPreview, tab, selected: 'amount' }), null);
   }
   const state = { ...emptyPreview, tab: 'rows', gap: 'id2', sort: { field: 'amount', direction: 'desc' },
-    search: 'June', input: 'July', page: 2 };
+    search: 'June', input: 'July' };
   const request = sourcePreviewRequest('a', columns, state);
-  assert.equal(request.offset, 60);
+  assert.equal(request.offset, undefined, 'shared pagination applies the offset with a version guard');
   assert.equal(sourcePreviewRequest('a', ['amount'], state), null, 'missing filter must not expand an old source preview');
   assert.equal(sourcePreviewRequest('a', ['id2'], state), null, 'missing source sort must be reset explicitly');
   const view = sourcePreviewView(request, { filteredRows: 63 });
@@ -797,7 +906,28 @@ const metadataPayload = {
 assert.equal(getFieldSemanticsForTable(metadataPayload, 'a').get('amount'), firstSemantic, 'first matching semantic wins');
 assert.equal(getFieldSemanticsForTable(metadataPayload, 'b').get('amount').role, 'text');
 assert.equal(getFieldSemanticsForTable(metadataPayload, 'missing').size, 0);
-assert.deepEqual(getPivotFieldOptions(metadataPayload, 'a'), { measureFields: ['amount'], dimensionFields: ['category'] });
+assert.deepEqual(getPivotFieldOptions(metadataPayload, 'a'), { measureFields: ['amount'], suggestedMeasure:'amount', dimensionFields: ['category'] });
+{
+  const { pivotFieldIssue } = loadModel('./pivotModel');
+  const options = (data,tags = {},roles = {}) => {
+    const fields = Object.keys(data);
+    return getPivotFieldOptions({tableColumns:{a:fields},tableData:{a:[data]},config:{fieldSemantics:
+      fields.map(field=>({tableKey:'a',field,role:roles[field]??'measure',source:'auto',tags:[tags[field]??'numeric']}))}},'a');
+  };
+  const ids = {子订单号:'001',识别码:'33',sequence:'0008',long:'123456789012345678'};
+  const candidates = options({...ids,sort:4,收入:25,金额:30},{收入:'amount',金额:'amount'});
+  assert.deepEqual(candidates.measureFields,[...Object.keys(ids),'sort','收入','金额']);
+  assert.equal(candidates.suggestedMeasure,'收入','prefer a tagged measure without alphabetizing peers');
+  assert.equal(options({x:2,y:3}).suggestedMeasure,'x');
+  assert.equal(options({a:1,b:2},{},{a:'identifier',b:'status'}).suggestedMeasure,'');
+  assert.equal(options(ids).suggestedMeasure,'');
+  const pending = {rows:[{field:'category'}],columns:[],values:[{field:'',aggregation:'sum'}]};
+  assert.match(pivotFieldIssue(pending,[],['category'],['category'],Object.keys(ids)).message,/选择汇总字段/);
+  assert.equal(getPivotValueLabel('sum',''),'求和 · 待选字段');
+  assert.match(pivotValueBasis(pending.values[0]),/暂不计算/);
+  pending.values[0].field = '子订单号';
+  assert.equal(pivotFieldIssue(pending,[],['category'],['category'],Object.keys(ids)),null);
+}
 const labeledPayload = { ...metadataPayload, config: { ...metadataPayload.config, tableFields: [
   { tableKey: 'b', name: 'amount', label: '其他表的金额' },
   { tableKey: 'a', name: 'amount', label: '销售金额' },
@@ -1084,7 +1214,7 @@ const checks = [
   ['App no longer defines ViewWorkspace inline', !app.includes('function ViewWorkspace(')],
   ['ViewWorkspace remains exported', viewWorkspace.includes('export function ViewWorkspace(')],
   ['ViewWorkspace uses the shared paginated query hook', /usePaginatedTableQuery\(payload, useMemo<TableQueryRequest \| null>/.test(viewWorkspace)],
-  ['ViewWorkspace and drilldown share query limits', dashboardDrilldown.includes('usePaginatedTableQuery(') && viewWorkspace.includes('TABLE_QUERY_EXPORT_LIMIT') && queryHook.includes('export const DEFAULT_TABLE_QUERY_PAGE_SIZE') && queryHook.includes('export const TABLE_QUERY_EXPORT_LIMIT')],
+  ['ViewWorkspace and drilldown share query limits', dashboardDrilldown.includes('usePaginatedTableQuery(') && viewWorkspace.includes('detailExportRange(') && detailExport.includes('TABLE_QUERY_EXPORT_LIMIT') && queryHook.includes('export const DEFAULT_TABLE_QUERY_PAGE_SIZE') && queryHook.includes('export const TABLE_QUERY_EXPORT_LIMIT')],
   ['ViewWorkspace uses shared view config parsing', viewWorkspace.includes("from './viewModel';")],
   ['Plain and pivot view workspaces use the same filter editor with their original preferred fields',
     viewWorkspace.includes('<ViewDraftFilterEditor') && viewWorkspace.includes("getDefaultField={() => inferDimensionColumns(columns)[0] ?? columns[0] ?? ''}")
@@ -1121,7 +1251,7 @@ const checks = [
   ['Compact desktop uses an overlay inspector', viewStyles.includes('@container bi-viewport (max-width: 1279px)') && viewStyles.includes('.view-workbench.config-open .view-config-panel') && viewStyles.includes('position: absolute;')],
   ['View preview toolbar overrides legacy narrow flex growth', viewStyles.includes('flex-direction: row;') && viewStyles.includes('.view-workspace .view-preview-toolbar > .view-preview-title { min-width: 0; display: flex; flex: 0 1 auto;')],
   ['Mobile preview actions keep content height', viewStyles.includes('.view-workspace .table-preview-actions { width: 100%; flex: 0 0 auto; justify-content: stretch; }')],
-  ['Pivot queries stay server-side and use bounded aggregate requests', pivotQueryHook.includes('useTableQueryResult(payload, requests.main, revision)') && pivotModel.includes("mode: 'aggregate'") && pivotModel.includes('PIVOT_QUERY_LIMIT = 1000')],
+  ['Pivot queries stay server-side and use a bounded aggregate batch', pivotQueryHook.includes('queryPivot(queries,') && pivotModel.includes("mode: 'aggregate'") && pivotModel.includes('PIVOT_QUERY_LIMIT = 1000')],
   ['Pivot totals use independent server queries', pivotModel.includes('rowTotals: hasColumns ? buildPivotAggregateRequest') && pivotModel.includes('columnTotals: hasColumns && definition.showColumnTotals') && pivotModel.includes('grandTotal: needsGrandTotal')],
   ['Pivot matrix supports multiple values and cell drilldown', pivotTable.includes('definition.values.map') && pivotWorkspace.includes('buildPivotCellFilters') && pivotWorkspace.includes('<DashboardDrilldownPanel')],
   ['Pivot view creation is available from both view and source flows', viewDialogs.includes('analysisType') && viewDialogs.includes('透视视图') && sourceWorkspace.includes('新建透视视图') && sourceViewActions.includes('createDefaultPivotConfig')],
@@ -1133,21 +1263,37 @@ const checks = [
 
 for (const source of [dashboardFilterPanel, viewWorkspace, dashboardDrilldown, dashboardExportController]) {
   assert.match(source, /exportDetailCsv\(exportRequest, payload,/, 'Detail export entry should use the shared execution path.');
+  assert.match(source, /detailExportRange\(/);
 }
+const studioExport = read('frontend/src/studio/SourcePreviewExport.tsx');
+assert.match(studioExport, /detailExportRange\(result\?\.filteredRows/);
+assert.match(studioExport, /exportDetailCsv\(task, payload,/);
 
 async function assertDetailCsvExport() {
   const columns = ['item', 'amount'];
-  const rows = [{ item: 'Blue', amount: 0 }];
+  const { detailExportRange } = loadModel('./detailCsvExport');
+  assert.equal(detailExportRange(10000).label, '导出');
+  assert.equal(detailExportRange(10000).title, '导出全部 10,000 行匹配明细');
+  assert.equal(detailExportRange(10001).label, '仅导出前 10,000 行');
+  assert.equal(detailExportRange(10001).title, '共匹配 10,001 行，仅导出前 10,000 行');
   const operation = { operationKey: 'operation-a', status: 'succeeded' };
   const query = { tableKey: 'sales', columns, filters: [], search: 'blue', sort: [{ field: 'amount', direction: 'desc' }] };
   const lease = { controller: new AbortController(), operationKey: operation.operationKey };
   const requestScope = { userWorkspaceKey: 'user-a', workspaceKey: 'sandbox-a' };
-  const payload = { workspace: { key: requestScope.workspaceKey, userWorkspaceKey: requestScope.userWorkspaceKey }, config: {} };
+  const payload = { workspace: { key: requestScope.workspaceKey, userWorkspaceKey: requestScope.userWorkspaceKey }, config: { navigation:[] } };
   const messages = { fileName: 'Synthetic detail', success: (count) => String(count), failure: 'Fallback error' };
+  const { ApiResponseError } = loadModel('./apiErrors');
   for (const test of [
-    { count: 1, expectedSuffix: '' },
-    { count: 2, expectedSuffix: '，结果超过 10000 行，已导出前 10000 行' },
-    { count: 2, suffix: '；导出上限', expectedSuffix: '；导出上限' },
+    { count: 1, expected: '1' },
+    { count: 2, packaged: true, expected: '2' },
+    { count: 1, packaged: true, outdated: true },
+    { count: 2, packaged: true, interrupted: true },
+    { count: 9999, expected: '9999' },
+    { count: 10000, expected: '10000' },
+    { count: 10001, expected: '共匹配 10001 行，仅导出前 10000 行' },
+    { count: 10001, outdated: true },
+    { count: 9999, missingVersion: true },
+    { count: 10000, error: new ApiResponseError('已过期', 'QUERY_VERSION_CHANGED'), outdated: true },
     { count: 2, stale: true },
     { count: 2, obsoleteScope: true, stale: true },
     { count: 2, obsoleteScope: true },
@@ -1158,14 +1304,28 @@ async function assertDetailCsvExport() {
     { error: 'unknown failure', expectedError: messages.failure },
     { error: new Error('Late error'), stale: true },
   ]) {
+    const rows = Array(Math.min(test.count ?? 1, 10000)).fill({ item: 'Blue', amount: 0 });
+    const preview = { ...query, mode: 'detail', sourceVersion: 'a'.repeat(64), rangeVersion: 'd'.repeat(64),
+      queryVersion: test.missingVersion ? undefined : 'b'.repeat(64),
+      rows: rows.slice(0, 50), totalRows: test.count, filteredRows: test.count };
     const events = [];
     let release;
     let current = true;
     let scopeCurrent = !test.preflightBlocked;
     const response = new Promise((resolve, reject) => {
-      release = () => test.error ? reject(test.error) : resolve({ tableQuery: { rows, filteredRows: test.count }, operation });
+      release = () => test.error ? reject(test.error) : resolve({ tableQuery: {
+        ...preview, queryVersion: test.outdated ? 'c'.repeat(64) : preview.queryVersion, rows,
+      }, operation });
     });
     const { exportDetailCsv } = loadModel('./detailCsvExport', undefined, {
+      './csvPackage': { downloadPackage: (note, cols, display, exact) => {
+        assert.ok(test.packaged);
+        assert.equal(cols,columns);
+        assert.equal(display,rows);
+        assert.equal(exact,rows);
+        events.push('package');
+        return note;
+      } },
       './workspaceClient': {
         ...loadModel('./workspaceClient'),
         isCurrentWorkspaceRequestScope: (scope) => {
@@ -1174,27 +1334,41 @@ async function assertDetailCsvExport() {
         },
       },
       './sourceApi': { queryTable: (body, options) => {
-        assert.deepEqual(body, { ...query, mode: 'detail', limit: 10000, offset: 0 });
+        assert.deepEqual(body, { ...query, mode: 'detail', limit: 10000, offset: 0, expectedQueryVersion: preview.queryVersion });
         assert.deepEqual(options, { signal: lease.controller.signal, operationKey: operation.operationKey, requestScope });
         events.push('query');
         return response;
       } },
       './fileDownload': { downloadCsv: (name, actualColumns, actualRows) => {
-        assert.match(name, /^Synthetic detail_\d{4}-\d{2}-\d{2}$/u);
+        assert.match(name, /版aaaaaaaa_范围dddddddddd_.*_Synthetic_detail$/u);
+        assert.equal(name.startsWith('仅前10000行_共10001行_'), test.count > 10000);
         assert.equal(actualColumns, columns);
         assert.equal(actualRows, rows);
         events.push('download');
       } },
       '@douyinfe/semi-ui/lib/es/toast': { __esModule: true, default: {
-        success: (message) => { assert.equal(message, '1' + test.expectedSuffix); events.push('success'); },
-        error: (message) => { assert.equal(message, test.expectedError); events.push('error'); },
+        success: (msg) => { assert.deepEqual(msg, {id:'detail',content:test.expected}); events.push('success'); },
+        warning: (msg) => { assert.equal(msg.id,'detail'); assert.match(msg.content, /未导出.*刷新预览/); events.push('warning'); },
+        error: (msg) => { assert.deepEqual(msg, {id:'detail',content:test.expectedError}); events.push('error'); },
       } },
     });
     const request = {
+      noticeId: 'detail',
+      deliver(note) {
+        assert.equal(note.operationKey, operation.operationKey);
+        assert.ok(note.text.includes(note.filename + '.csv'));
+        assert.ok(note.text.includes('范围版本  ' + preview.rangeVersion));
+        assert.ok(note.text.includes('来源版本  ' + preview.sourceVersion));
+        assert.ok(note.text.includes('搜索  ["blue"]'));
+        assert.ok(note.text.includes('明细实交 ' + rows.length + ' 行'));
+        assert.equal(note.text.includes('未交第 10001 至 10001 行'), test.count > 10000);
+        events.push('note');
+      },
       begin: (scope) => { assert.deepEqual(scope, requestScope); return lease; },
       canPublish: (value) => {
         assert.equal(value, lease);
         if (!current) return false;
+        if (test.interrupted) current = false;
         if (scopeCurrent) return true;
         events.push('abandon');
         return false;
@@ -1207,21 +1381,181 @@ async function assertDetailCsvExport() {
         events.push('fail');
       },
     };
-    const done = exportDetailCsv(request, test.missingScope ? { config: {} } : payload, query, { ...messages, truncated: test.suffix });
+    const done = exportDetailCsv(request, test.missingScope ? { config: {} } : payload, query, messages, preview, test.packaged);
     current = !test.stale;
     scopeCurrent = !test.obsoleteScope;
     release();
-    await done;
+    const outcome = await done;
+    if (test.outdated || test.missingVersion) {
+      assert.equal(outcome, 'stale');
+      assert.deepEqual(events, test.missingVersion ? ['warning'] : ['query', test.error ? 'fail' : 'complete', 'warning']);
+      continue;
+    }
     const expected = test.missingScope || test.preflightBlocked ? [] : ['query'];
-    if (expected.length && !test.stale) {
+    if (expected.length && !test.stale && !test.interrupted) {
       if (test.obsoleteScope) expected.push('abandon');
       else if (test.error) expected.push('fail', 'error');
-      else expected.push('download', 'success', 'complete');
+      else expected.push(test.packaged ? 'package' : 'download', 'note', 'success', 'complete');
     }
     assert.deepEqual(events, expected);
   }
 }
 await assertDetailCsvExport();
+
+async function assertPivotSnapshot() {
+  const hooks = createHookFixture();
+  const scope = { userWorkspaceKey: 'user-main', workspaceKey: 'main' };
+  const payload = { workspace: { userWorkspaceKey: scope.userWorkspaceKey, key: scope.workspaceKey }, config: { navigation:[] } };
+  const calls = [], settled = [];
+  const api = loadModel('./pivotQueryApi', undefined, { './apiClient': {
+    ...loadModel('./apiClient'),
+    postJson(path, body, options) {
+      assert.equal(path, '/api/table-query');
+      assert.deepEqual(options.requestScope, scope);
+      assert.equal(options.operationKey, undefined, 'the batch never has a shared operation key');
+      assert(body.queries.every(q => q.mode === 'aggregate' && q.versioned));
+      assert.equal(new Set(body.queries.map(q => q.operationKey)).size, body.queries.length);
+      return new Promise(resolve => calls.push({ ...body, signal: options.signal, resolve }));
+    },
+  } });
+  let serial = 0, cancelStatus = 'canceled';
+  function useOperationRequest() {
+    const task = hooks.react.useRef({ status: 'idle' }).current;
+    return Object.assign(task, {
+      begin() {
+        task.status = 'running';
+        return task.lease = { operationKey: 'pivot-' + serial++ };
+      },
+      canPublish(lease) { return lease === task.lease; },
+      complete(lease, receipt) {
+        assert.equal(receipt.operationKey, lease.operationKey);
+        settled.push(lease.operationKey);
+        task.status = 'succeeded';
+        task.lease = null;
+        return true;
+      },
+      fail(lease, error) {
+        task.status = error.operation?.status ?? 'failed';
+        task.error = error.message;
+        task.lease = null;
+      },
+      abandon() { task.status = 'idle'; task.error = ''; task.lease = null; },
+      cancel() { task.status = cancelStatus; task.lease = null; },
+    });
+  }
+  const { usePivotTableData } = loadModel('./usePivotTableData', undefined, {
+    react: hooks.react, './useOperationRequest': { useOperationRequest }, './pivotQueryApi': api,
+  });
+  const definition = {
+    rows: [{ field: 'store' }], columns: [{ field: 'category' }], sortDirection: 'desc',
+    values: [{ field: 'amount', aggregation: 'avg', label:'平均金额', labelMode:'manual', decimalPlaces:2, valueFormat:'plain' }],
+    showRowTotals: true, showColumnTotals: true,
+  };
+  let revision = 0;
+  const draw = () => hooks.render(() => usePivotTableData(payload, 'sales', definition, [], '', String(revision)));
+  const reply = async (call, change = () => {}, amount = 30) => {
+    const entries = call.queries.map(q => {
+      const groups = q.groupFields.map(group => ({ ...group, outputName: group.alias }));
+      const row = Object.fromEntries(groups.map(g => [g.outputName, 'A']));
+      return { status: 200, body: {
+        operation: { ...scope, kind: 'table-query', operationKey: q.operationKey, status: 'succeeded' },
+        tableQuery: {
+          ...q, groups, rows: [{ ...row, avg_amount: amount }], metricName: 'avg_amount', filteredRows: 2, totalRows: 2,
+          sourceVersion: 'a'.repeat(64), aggregateVersion: 'b'.repeat(64), queryVersion: 'c'.repeat(64), rangeVersion: 'f'.repeat(64),
+          queryReceipt: { requestId: q.operationKey },
+        },
+      } };
+    });
+    change(entries);
+    call.resolve({ queries: entries });
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  draw();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].queries.length, 4);
+  await reply(calls[0]);
+  assert.deepEqual(draw().matrix.grandTotals, [30]);
+  assert.equal(settled.length, 4);
+  const accepted = draw();
+  const { mainRequest, result } = accepted;
+  for (const changed of [null, 'sourceVersion', 'rangeVersion', 'aggregateVersion', 'queryVersion', 'filteredRows', 'aggregation', 'obsolete']) {
+    const files = [];
+    const { exportPivotCsv } = loadModel('./pivotCsvExport', undefined, {
+      './sourceApi': { queryTable: async (body, options) => {
+        assert.deepEqual(body, {...mainRequest, expectedSourceVersion:result.sourceVersion, expectedQueryVersion:result.queryVersion});
+        assert.deepEqual(options.requestScope,scope);
+        const tableQuery = { ...result, filters:[{field:'下单时间',operator:'between',value:['2026-12-01','2026-12-25']},
+          {field:'门店',operator:'in',value:'["甲店","乙店"]'}] };
+        if (changed) tableQuery[changed] = 'changed';
+        return { tableQuery, operation:{operationKey:'pivot-export-abcdef1234', finishedAt:'2026-12-26T12:00:00'} };
+      } },
+      './fileDownload': { downloadCsv: filename => files.push(filename) },
+      '@douyinfe/semi-ui/lib/es/toast': { __esModule:true, default:{
+        warning(msg){ assert.equal(msg.id,'pivot'); }, success(msg){ assert.equal(msg.id,'pivot'); }
+      } },
+    });
+    const job = {
+      noticeId: 'pivot',
+      begin: () => ({ controller:new AbortController(), operationKey:'pivot-export-abcdef1234' }),
+      canPublish: () => changed !== 'obsolete', fail: assert.fail, complete() {}, deliver: note => files.push(note),
+    };
+    const outcome = await exportPivotCsv(job,payload,mainRequest,result,definition,accepted.matrix,{},'测试/透视','2026-12-25T12:00:00');
+    if (changed) {
+      assert.equal(outcome,changed === 'obsolete' ? undefined : 'stale');
+      assert.deepEqual(files,[]);
+    } else {
+      assert.equal(files[0],files[1].filename);
+      assert.match(files[1].text,/计算时间  2026-12-25.*[\s\S]*导出前核对时间  2026-12-26/);
+      assert.match(files[1].text,/下单时间 介于 2026-12-01 至 2026-12-25/);
+      assert.match(files[1].text,/门店 属于 「甲店」、「乙店」/);
+      assert.match(files[1].text,/平均金额.*实际计算为平均值 · amount.*完整总计 30/);
+    }
+  }
+  for (const change of [
+    entries => { entries[2].body.tableQuery.sourceVersion = 'd'.repeat(64); },
+    entries => { entries[3].body.tableQuery.aggregateVersion = 'e'.repeat(64); },
+    entries => { entries[3].body.tableQuery.rangeVersion = 'e'.repeat(64); },
+    entries => { delete entries[1].body.tableQuery.sourceVersion; },
+    entries => { entries[2].body.tableQuery.groups[0].outputName = 'other'; },
+    entries => { entries[1].body.operation.workspaceKey = 'other'; },
+    entries => { entries[2].body.operation.userWorkspaceKey = 'other'; },
+    entries => { delete entries[0].body.tableQuery.queryReceipt; },
+    entries => { entries.reverse(); },
+    entries => { entries[1].status = 400; entries[1].body.operation.status = 'failed'; },
+    entries => { entries.pop(); },
+  ]) {
+    draw().retry();
+    assert.equal(draw().result, null, 'retry invalidates every total immediately');
+    await reply(calls.at(-1), change);
+    assert.equal(draw().status, 'failed');
+    assert.equal(draw().result, null);
+    assert.deepEqual(draw().matrix.rows, [], 'a partial or mixed result must not be available to CSV');
+  }
+  draw().retry(); draw();
+  await reply(calls.at(-1), entries => {
+    entries[2].status = 409;
+    entries[2].body.operation.status = 'canceled';
+    entries[2].body.code = 'OPERATION_CANCELED';
+  });
+  assert.equal(draw().status, 'canceled');
+  assert.equal(draw().result, null);
+  for (cancelStatus of ['canceled', 'cancel-accepted', 'stopped-locally']) {
+    draw().retry(); draw();
+    await draw().cancel();
+    assert.equal(draw().loading, false, cancelStatus);
+    await reply(calls.at(-1));
+    assert.equal(draw().status, cancelStatus);
+    assert.equal(draw().result, null);
+  }
+  revision++; draw();
+  const old = calls.at(-1);
+  revision++; draw();
+  assert(old.signal.aborted);
+  await reply(calls.at(-1), undefined, 300);
+  await reply(old);
+  assert.deepEqual(draw().matrix.grandTotals, [300], 'a late old batch cannot replace the accepted one');
+}
+await assertPivotSnapshot();
 
 function assertPaginatedTableQuery() {
   const { react, render } = createHookFixture();
@@ -1231,13 +1565,17 @@ function assertPaginatedTableQuery() {
   const { getTableQueryPageCount } = loadModel('./useTableQueryResult');
   let filteredRows = 220;
   let requested;
+  let changed = false;
+  const version = 'a'.repeat(64);
   const { usePaginatedTableQuery } = compileTypeScriptFixture(ts, pagination.getText(model))({}, {
     ...react,
     DEFAULT_TABLE_QUERY_PAGE_SIZE: 50,
     getTableQueryPageCount,
+    getPayloadRequestScopeKey: payload => payload.scope,
     useTableQueryResult(_payload, request) {
       requested = request;
-      return { result: { filteredRows } };
+      return changed ? { status:'failed', operation:{ error:{ code:'QUERY_VERSION_CHANGED' } } }
+        : { status:'succeeded', result: { filteredRows, queryVersion:version } };
     },
   });
   const payload = { config: {} };
@@ -1248,6 +1586,7 @@ function assertPaginatedTableQuery() {
   const thirdPage = render(() => usePaginatedTableQuery(payload, base, ['view', 'default']));
   assert.equal(thirdPage.pageIndex, 2);
   assert.equal(requested.offset, 100);
+  assert.equal(requested.expectedQueryVersion, version);
 
   const sorted = { ...base, sort: [{ field: 'amount', direction: 'asc' }] };
   const reset = render(() => usePaginatedTableQuery(payload, sorted, ['view', 'sorted']));
@@ -1266,7 +1605,26 @@ function assertPaginatedTableQuery() {
   clamped.setPageSize(100);
   const resized = render(() => usePaginatedTableQuery(payload, base, ['view', 'default']));
   assert.equal(resized.pageIndex, 0);
-  assert.deepEqual(requested, { ...base, offset: 0, limit: 100 });
+  assert.deepEqual(requested, { ...base, offset: 0, limit: 100, expectedQueryVersion:version });
+  const conditions = { ...base, search:'June', filters:[{ field:'amount', operator:'gte', value:3 }] };
+  filteredRows = 250;
+  const draw = () => render(() => usePaginatedTableQuery(payload, conditions, []));
+  draw().setPageIndex(1);
+  changed = true;
+  const failed = draw();
+  assert.equal(requested.offset, 100);
+  assert.equal(requested.expectedQueryVersion, version);
+  failed.query.retry();
+  changed = false;
+  draw();
+  assert.deepEqual(requested, { ...conditions, offset:0, limit:100 });
+  draw().setPageIndex(1);
+  draw().setPageIndex(0);
+  draw();
+  assert.equal(requested.expectedQueryVersion, version, 'returning to page one normally is also guarded');
+  payload.scope = 'other';
+  draw();
+  assert.deepEqual(requested, { ...conditions, offset:0, limit:100 });
 }
 assertPaginatedTableQuery();
 

@@ -56,13 +56,21 @@ export function OperationFeedback({
   const active = isActiveOperationStatus(status);
   const review = !active && receipt?.error?.requiresReview === true;
   const staged = receipt?.kind === 'import';
-  if (status === 'idle' || status === 'succeeded' || (status === 'running' && elapsedMs < delayMs)) return null;
-  const tone = status === 'failed' || status === 'timed-out' ? 'error' : status === 'canceled' ? 'muted' : 'active';
+  if (status === 'idle' || status === 'succeeded' || (status === 'running' && !error && elapsedMs < delayMs)) return null;
+  const stopped = status === 'stopped-locally' || status === 'cancel-accepted';
+  const delivering = active && receipt?.status === 'succeeded';
+  const tone = status === 'failed' || status === 'timed-out' ? 'error' : status === 'canceled' || stopped ? 'muted' : 'active';
   const stage = status === 'queued' || status === 'canceling' ? status : receipt?.stage || status;
-  const title = review ? '执行结果待核对' : receipt?.message || STAGE_LABELS[stage] || (active ? '正在处理' : '本次操作未完成');
+  const title = review ? '执行结果待核对' : stopped ? '已停止本页等待'
+    : delivering ? '服务端已完成，正在接收结果' : active && error ? error
+    : status === 'canceling' && receipt?.cancelRequested ? '服务端已接受取消，等待确认'
+    : receipt?.message || STAGE_LABELS[stage] || (active ? '正在处理' : '本次操作未完成');
   const technicalDetail = error || receipt?.error?.message || '';
-  const recoveryText = review ? '请先核对原任务和操作记录，避免重复执行。' : status === 'timed-out'
-    ? '请求已超时。请缩小时间范围、减少分组字段，或在系统体检中查看索引建议。'
+  const recoveryText = review ? '请先核对原任务和操作记录，避免重复执行。'
+    : status === 'stopped-locally' ? '仅停止本地等待，服务端状态未确认。'
+    : status === 'cancel-accepted' ? '服务端已接受取消请求，尚未收到操作登记回执。'
+    : receipt?.error?.code === 'QUERY_VERSION_CHANGED' ? '原结果已过期。重试后请从第一页重新核对，勿与旧页合并。下钻时会先刷新原图表。'
+    : status === 'timed-out' ? '请求已超时。请缩小时间范围、减少分组字段，或在系统体检中查看索引建议。'
     : status === 'failed'
       ? '请求未完成。当前条件已保留，可直接重试。'
       : status === 'canceled'
@@ -71,7 +79,7 @@ export function OperationFeedback({
   const detail = active
     ? `${STAGE_LABELS[stage] || title} · 已用时 ${Math.max(0, Math.round(elapsedMs / 1000))} 秒${staged ? ' · 阶段进度不估算百分比' : ''}${hasPreviousResult ? ' · 当前保留上一结果' : ''}`
     : `${recoveryText}${hasPreviousResult ? ' 本次结果未应用，仍显示上一结果。' : ''}`;
-  const canCancel = active && status !== 'canceling' && !receipt?.cancelRequested
+  const canCancel = active && !delivering && status !== 'canceling' && !receipt?.cancelRequested
     && receipt?.cancelable !== false && Boolean(onCancel);
   const canRetry = !active && !review && Boolean(onRetry);
   return (
@@ -79,6 +87,8 @@ export function OperationFeedback({
       <div className="operation-feedback-copy">
         <strong>{title}</strong>
         <span>{detail}</span>
+        {!active && !stopped && receipt?.totalMs != null && receipt.queueMs != null &&
+          <span>排队 {Math.round(receipt.queueMs)} ms · 执行 {Math.round(receipt.durationMs)} ms · 共 {Math.round(receipt.totalMs)} ms</span>}
         {active && (staged || typeof receipt?.progress === 'number') && (
           <progress max={100} value={staged ? undefined : receipt?.progress ?? 0} aria-label={staged ? '导入处理中' : `${receipt?.progress ?? 0}%`} />
         )}
@@ -131,10 +141,11 @@ export function QueryOperationFeedback({
 }
 
 export function ExportOperationFeedback({ request, onRetry, compact }: {
-  request: Pick<ReturnType<typeof useOperationRequest>, 'status' | 'receipt' | 'elapsedMs' | 'error' | 'cancel'>;
+  request: Pick<ReturnType<typeof useOperationRequest>, 'status' | 'receipt' | 'elapsedMs' | 'error' | 'cancel'> & { delivery?: React.ReactNode };
   onRetry: () => void;
   compact?: boolean;
 }) {
+  if (request.delivery) return request.delivery;
   return <OperationFeedback
     status={request.status}
     receipt={request.receipt}

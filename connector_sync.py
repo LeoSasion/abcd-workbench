@@ -22,6 +22,7 @@ from import_job_runtime import (
     commit_synchronous_import_job,
     fail_synchronous_import_job,
     find_import_job_for_request,
+    import_needs_recovery,
     prepare_synchronous_import_job,
 )
 from import_job_schema import IMPORT_EXECUTION_JOB_TABLE
@@ -1041,6 +1042,7 @@ def prepare_connector_sync(
                 "connectorKey": str(connector["connectorKey"]),
                 "jobKey": str(existing["jobKey"]),
                 "planDigest": str(existing.get("planDigest") or ""),
+                "recoveryRequired": import_needs_recovery(existing),
                 "action": mode,
                 "source": source,
                 "uploadDigest": "",
@@ -1092,6 +1094,7 @@ def prepare_connector_sync(
         "connectorKey": str(connector["connectorKey"]),
         "jobKey": str(job["jobKey"]),
         "planDigest": str(job.get("planDigest") or ""),
+        "recoveryRequired": import_needs_recovery(job),
         "action": mode,
         "source": source,
         "uploadDigest": str(upload["sha256"]),
@@ -1109,6 +1112,7 @@ def sync_connector(
     project_root: Path = ROOT,
     import_engine: Any | None = None,
     prepared: dict[str, Any] | None = None,
+    recovery_snapshot: dict[str, Any] | None = None,
     allow_paused: bool = False,
 ) -> dict[str, Any]:
     normalized_user_key = str(user_workspace_key or "").strip()
@@ -1147,6 +1151,7 @@ def sync_connector(
         plan_digest=str(prepared_import["planDigest"]),
         request_key=str(request_key),
         source=str(prepared_import["source"]),
+        recovery_snapshot=recovery_snapshot,
         audit={"requestKey": str(request_key)},
     )
 

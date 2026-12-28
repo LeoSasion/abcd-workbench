@@ -15,10 +15,11 @@ MAX_EXPORT = 100000
 PRIORITIES = {"outside": "下单日期超出订单期", "early": "订单期前已申请", "unknown": "其余待查"}
 
 
-def gap_query(db, selection, tables):
+def gap_query(db, selection, tables, *, export=False):
     dates = {k: v for k, v in trade.DATES.items() if v in table_columns(db, selection[k])}
     pool = store.pool(db, selection["orders"])
-    return trade.gap_sources(**tables, dates=dates, pool=pool), pool[1]
+    return trade.gap_sources(**tables, dates=dates, pool=pool,
+                             same_scope=bool(trade.history_fields(db, selection)), export=export), pool[1]
 
 
 def filters(options):
@@ -36,7 +37,10 @@ def filters(options):
 
 def gap_report(db, selection, tables, options, op, *, export=False):
     page, search, month, priority = filters(options)
-    sql, args = gap_query(db, selection, tables)
+    fields = trade.history_fields(db, selection)
+    if not fields:
+        raise ValueError("订单与售后的平台或店铺识别字段不一致，请先核对原表")
+    sql, args = gap_query(db, selection, tables, export=export)
     pred = ["TRUE"]
     if search:
         pred.append("(contains(shop, ?) OR contains(parent_id, ?))")
@@ -54,9 +58,9 @@ def gap_report(db, selection, tables, options, op, *, export=False):
         filtered AS (SELECT * FROM labeled WHERE {' AND '.join(pred)})"""
     if export:
         rows = db.execute(f"""{base}
-            SELECT shop,parent_id,line_id,product,sku,ticket,amount,applied,day_hint,priority
+            SELECT __shop_parts,parent_id,line_id,product,sku,ticket,amount,applied,day_hint,priority
             FROM filtered ORDER BY shop,parent_id,line_id,ticket LIMIT {MAX_EXPORT+1}""", args)
-        return workbook(rows, op)
+        return workbook(rows, op, fields)
     rows = db.execute(f"""{base},
         parents AS (
             SELECT shop,parent_id,COUNT(*) n,COALESCE(SUM(amount),0) fen,COUNT(*)-COUNT(amount) invalid,
@@ -121,17 +125,17 @@ def _sheet(archive, index, headers, items, op):
         sheet.write(f'</sheetData><autoFilter ref="A1:{last}{i-1}"/></worksheet>'.encode())
 
 
-def workbook(rows, op):
+def workbook(rows, op, fields):
     """A two-sheet OOXML file without an extra server runtime dependency."""
     counts = {}
 
     def details():
         for shop, parent, line, product, sku, ticket, amount, applied, hint, priority in rows:
-            stats = counts.setdefault((shop, parent), [0, 0, 0])
+            stats = counts.setdefault((*shop, parent), [0, 0, 0])
             stats[0] += 1
             stats[1] += amount or 0
             stats[2] += int(amount is None)
-            yield shop, parent, line, product, sku, ticket, _money(amount), applied, hint, PRIORITIES[priority]
+            yield *shop, parent, line, product, sku, ticket, _money(amount), applied, hint, PRIORITIES[priority]
 
     content = BytesIO()
     with ZipFile(content, "w", compression=ZIP_DEFLATED, compresslevel=3) as archive:
@@ -148,9 +152,9 @@ def workbook(rows, op):
         archive.writestr("xl/_rels/workbook.xml.rels", f"""<Relationships xmlns="{_REL}">
             <Relationship Id="rId1" Type="{_DOC}/worksheet" Target="worksheets/sheet1.xml"/>
             <Relationship Id="rId2" Type="{_DOC}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>""")
-        _sheet(archive, 2, "店铺标记 订单号 商品单号 商品ID 商家编码 售后单号 退款金额（元） 售后申请日期 资金下单日期 线索".split(), details(), op)
+        _sheet(archive, 2, fields + "订单号 商品单号 商品ID 商家编码 售后单号 退款金额（元） 售后申请日期 资金下单日期 线索".split(), details(), op)
         if not counts:
             raise ValueError("当前筛选下没有待补订单")
-        parents = ((shop, parent, n, _money(fen), bad) for (shop, parent), (n, fen, bad) in counts.items())
-        _sheet(archive, 1, "店铺标记 主订单编号 退款笔数 有效退款合计（元） 金额无效笔数".split(), parents, op)
+        parents = ((*key, n, _money(fen), bad) for key, (n, fen, bad) in counts.items())
+        _sheet(archive, 1, fields + "主订单编号 退款笔数 有效退款合计（元） 金额无效笔数".split(), parents, op)
     return content.getvalue()

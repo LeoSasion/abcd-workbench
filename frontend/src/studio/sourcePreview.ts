@@ -8,20 +8,19 @@ export type SourcePreview = {
   input: string;
   search: string;
   gap: string;
-  page: number;
   sort?: { field: string; direction: 'asc' | 'desc' };
 };
 
 export const emptyPreview: SourcePreview = {
-  tab: 'fields', selected: '', input: '', search: '', gap: '', page: 0,
+  tab: 'fields', selected: '', input: '', search: '', gap: '',
 };
 export const pageSize = 30;
 
 export function sourcePreviewRequest(tableKey: string, columns: string[], state: SourcePreview): TableQueryRequest | null {
-  const { tab, search, page, gap, sort } = state;
+  const { tab, search, gap, sort } = state;
   if (tab !== 'rows' || !columns.length || (gap && !columns.includes(gap)) || (sort && !columns.includes(sort.field))) return null;
   return {
-    mode: 'detail', tableKey, columns, search, offset: page * pageSize, limit: pageSize,
+    mode: 'detail', tableKey, columns, search,
     sort: sort ? [sort] : [],
     filters: gap ? [{ id: 'missing-field', enabled: true, operator: 'empty', field: gap, value: '' }] : [],
   };

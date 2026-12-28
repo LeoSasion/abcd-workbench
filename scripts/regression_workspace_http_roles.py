@@ -3807,7 +3807,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-workspace-http-roles-") as tempora
             (
                 "metric-formulas",
                 {"action": "upsert", "metric": {
-                    "metricKey": "http-refresh-count", "name": "回归计数", "formulaText": "COUNT([record_value])",
+                    "name": "回归计数", "formulaText": "COUNT([record_value])",
                 }},
                 "savedMetricFormula",
                 "指标公式",

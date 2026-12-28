@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -28,6 +29,26 @@ def validated_snapshot_key(value: str, label: str) -> str:
     if not WORKSPACE_KEY_PATTERN.fullmatch(key):
         raise WorkspaceSnapshotError(f"{label}格式错误")
     return key
+
+
+def automatic_snapshot_request_key(request_key: str, reason: str) -> str:
+    """Derive a durable recovery-point request key from the caller's operation key."""
+    candidate = f"{request_key}:snapshot:{reason}"
+    if len(candidate) <= 200:
+        return candidate
+    return f"workspace-snapshot-{hashlib.sha256(candidate.encode('utf-8')).hexdigest()}"
+
+
+def snapshot_key_for_request(user_workspace_key: str, workspace_key: str, request_key: str) -> str:
+    digest = hashlib.sha256(
+        f"{user_workspace_key}|{workspace_key}|{request_key}".encode("utf-8")
+    ).hexdigest()
+    return f"snapshot-{digest[:16]}"
+
+
+def automatic_snapshot_key(user: str, sandbox: str, request_key: str, reason: str) -> str:
+    """Match a public automatic recovery receipt without exposing the internal request key."""
+    return snapshot_key_for_request(user, sandbox, automatic_snapshot_request_key(request_key.strip(), reason))
 
 
 def snapshot_root(project_root: Path) -> Path:

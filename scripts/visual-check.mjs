@@ -34,8 +34,8 @@ const scenarioMap = {
   dashboards: [
     { name: 'workspace-switcher', label: '用户工作区：', scope: '.left-rail' },
     { name: 'system-status', label: '系统体检', scope: '.topbar-actions', menuLabel: '更多' },
-    { name: 'settings', label: '设置', scope: '.topbar-actions' },
-    { name: 'settings-theme-editor', label: '设置', scope: '.topbar-actions', followUpLabel: '新建自定义主题', followUpScope: '.settings-panel' },
+    { name: 'settings', label: '设置', scope: '.topbar-actions', menuLabel: '更多' },
+    { name: 'settings-theme-editor', label: '设置', scope: '.topbar-actions', menuLabel: '更多', disclosure: '.settings-theme-disclosure', followUpLabel: '新建自定义主题', followUpScope: '.settings-panel' },
     { name: 'agent-ask', label: 'AI 助手', scope: '.topbar-actions', menuLabel: '更多' },
     { name: 'extension-fields', label: '口径管理', scope: '.topbar-actions', menuLabel: '更多' },
     { name: 'extension-formula-editor', label: '口径管理', scope: '.topbar-actions', menuLabel: '更多', followUpLabel: '新建公式', followUpScope: '.extension-field-panel' },
@@ -159,7 +159,17 @@ async function collectUiIssues(page) {
       return false;
     };
 
-    const isAllowedLargeButton = (element) => Boolean(element.closest([
+    const isFittedRelationshipCard = (element) => {
+      if (!element.matches('button.relationship-navigator-item[data-relationship-key][aria-pressed]')
+        || !element.querySelector(':scope > .relationship-navigator-item-head > strong')) return false;
+      const rows = [...element.children];
+      if (rows.length < 4 || !rows.every(row => row.matches('span') && row.offsetHeight > 0
+        && row.scrollWidth <= row.clientWidth + 1 && row.scrollHeight <= row.clientHeight + 1)) return false;
+      const spacing = element.clientHeight - rows.reduce((sum, row) => sum + row.offsetHeight, 0);
+      return spacing >= 0 && spacing <= 20 + 4 * (rows.length - 1)
+        && element.scrollHeight <= element.clientHeight + 1 && element.scrollWidth <= element.clientWidth + 1;
+    };
+    const isAllowedLargeButton = (element) => isFittedRelationshipCard(element) || Boolean(element.closest([
       '.asset-item',
       '.canvas-empty-state',
       '.component-palette',
@@ -551,6 +561,10 @@ async function runScenario(page, viewportName, targetName, scenario, results) {
         timeout: 15000,
       }).catch(() => {});
     }
+    if (scenario.disclosure) {
+      const disclosure = page.locator(scenario.followUpScope).locator(scenario.disclosure);
+      if (await disclosure.getAttribute('open') === null) await disclosure.locator('summary').click();
+    }
     const followUpRoots = [];
     if (scenario.followUpScope) followUpRoots.push(page.locator(scenario.followUpScope).first());
     followUpRoots.push(page.locator('body'));
@@ -622,15 +636,29 @@ async function runDashboardWidgetSelectionScenario(page, viewportName, results) 
         await page.waitForTimeout(180);
       }
 
-      const candidateCard = page.locator('.layout-widget-shell .widget-card.editable:not(.selected)').first();
-      if (!(await candidateCard.isVisible().catch(() => false))) {
-        issues.push({ type: 'dashboard-widget-target-missing', detail: 'No unselected editable dashboard widget is available.' });
+      const shells = page.locator('.dashboard-grid > .layout-widget-shell[data-widget-id]');
+      const layoutSnapshot = () => shells.evaluateAll(nodes => JSON.stringify(nodes.map(({ dataset: d }) =>
+        [d.widgetId, d.layoutX, d.layoutY, d.layoutW, d.layoutH])));
+      const target = await page.locator('.layout-widget-shell .widget-card.editable:not(.selected)').evaluateAll(cards => {
+        for (const card of cards) {
+          const rect = card.getBoundingClientRect();
+          const grid = card.closest('.dashboard-grid')?.getBoundingClientRect();
+          const id = card.parentElement?.dataset.widgetId;
+          if (!id || !grid || !rect.width || !rect.height) continue;
+          const left = rect.left - grid.left;
+          const right = grid.right - rect.right;
+          if (Math.max(left, right) >= 24) {
+            return { id: CSS.escape(id), dx: left > right ? -24 : 24, atEdge: Math.min(left, right) < 2 };
+          }
+        }
+      });
+      if (!target) {
+        issues.push({ type: 'dashboard-widget-target-missing', detail: 'No unselected editable widget has 24px of horizontal space.' });
       } else {
-        const targetWidgetId = await candidateCard.evaluate((element) => element.parentElement?.dataset.widgetId || '');
-        const targetCard = targetWidgetId
-          ? page.locator(`.layout-widget-shell[data-widget-id="${targetWidgetId}"] > .widget-card`).first()
-          : candidateCard;
+        const targetWidgetId = target.id;
+        const targetCard = page.locator(`.layout-widget-shell[data-widget-id="${targetWidgetId}"] > .widget-card`);
         await targetCard.scrollIntoViewIfNeeded();
+        const layoutBefore = await layoutSnapshot();
         const targetTitle = (await targetCard.locator('h3').first().textContent().catch(() => ''))?.trim() || '未命名组件';
         const before = await targetCard.boundingBox();
         if (!before) {
@@ -651,10 +679,10 @@ async function runDashboardWidgetSelectionScenario(page, viewportName, results) 
             mousePressed = true;
             await page.waitForTimeout(80);
             duringPress = await targetCard.boundingBox();
-            await page.mouse.move(point.x + 1, point.y + 1);
+            await page.mouse.move(point.x + Math.sign(target.dx), point.y + 1);
             await page.waitForTimeout(80);
             belowThreshold = await targetCard.boundingBox();
-            await page.mouse.move(point.x + 24, point.y);
+            await page.mouse.move(point.x + target.dx, point.y);
             await page.waitForTimeout(80);
             duringDrag = await targetCard.boundingBox();
             await page.mouse.move(point.x, point.y);
@@ -664,7 +692,7 @@ async function runDashboardWidgetSelectionScenario(page, viewportName, results) 
             if (mousePressed) await page.mouse.up();
           }
 
-          const shifted = [duringPress, belowThreshold].some((box) => box && (
+          const shifted = [duringPress, belowThreshold].some((box) => !box || (
             Math.abs(box.x - before.x) > 2 || Math.abs(box.y - before.y) > 2
           ));
           if (shifted) {
@@ -674,10 +702,10 @@ async function runDashboardWidgetSelectionScenario(page, viewportName, results) 
             });
           }
 
-          if (!duringDrag || Math.abs(duringDrag.x - before.x) < 8 || Math.abs(duringDrag.x - before.x) > 48 || Math.abs(duringDrag.y - before.y) > 4) {
+          if (!duringDrag || Math.abs(duringDrag.x - before.x - target.dx) > 3 || Math.abs(duringDrag.y - before.y) > 2) {
             issues.push({
               type: 'dashboard-widget-drag-scale',
-              detail: `Widget "${targetTitle}" did not track a 24px pointer drag in the same coordinate space.`,
+              detail: `Widget "${targetTitle}" did not follow a ${target.dx}px drag. Measured ${duringDrag && duringDrag.x - before.x}px.`,
             });
           }
           if (!afterDragReturn || Math.abs(afterDragReturn.x - before.x) > 2 || Math.abs(afterDragReturn.y - before.y) > 2) {
@@ -687,6 +715,33 @@ async function runDashboardWidgetSelectionScenario(page, viewportName, results) 
             });
           }
 
+          await page.waitForTimeout(250);
+          if (await layoutSnapshot() !== layoutBefore) {
+            issues.push({ type: 'dashboard-widget-layout-changed', detail: 'Returning the pointer changed the dashboard layout.' });
+          }
+          if (target.atEdge) {
+            const center = await targetCard.evaluate(card => {
+              const { x, y, width, height } = card.getBoundingClientRect();
+              return { x: x + width / 2, y: y + height / 2 };
+            });
+            await page.mouse.move(center.x, center.y);
+            await page.mouse.down();
+            try {
+              await page.mouse.move(center.x - target.dx, center.y);
+              await page.locator('.dashboard-grid .react-grid-placeholder').waitFor({ state: 'attached', timeout: 2000 });
+              const atLimit = await targetCard.boundingBox();
+              if (!atLimit || Math.abs(atLimit.x + atLimit.width / 2 - center.x) > 2) {
+                issues.push({ type: 'dashboard-widget-edge-overflow', detail: 'Dragging outward crossed the grid edge.' });
+              }
+              await page.mouse.move(center.x, center.y);
+            } finally {
+              await page.mouse.up();
+            }
+            await page.waitForTimeout(250);
+            if (await layoutSnapshot() !== layoutBefore) {
+              issues.push({ type: 'dashboard-widget-edge-return', detail: 'An outward drag and return displaced dashboard widgets.' });
+            }
+          }
           await targetCard.click({
             position: {
               x: before.width / 2,
@@ -862,7 +917,7 @@ async function runDashboardInvalidWidgetScenario(browser, results) {
       if (!initialState.invalidClass.includes('widget-error') || initialState.invalidAria !== 'true') {
         issues.push({ type: 'invalid-widget-state-missing', detail: `class="${initialState.invalidClass}" aria-invalid="${initialState.invalidAria}"` });
       }
-      if (!initialState.invalidCopy.includes('配置失效') || !initialState.invalidCopy.includes('聚合方式') || !initialState.invalidCopy.includes('重新选择')) {
+      if (!initialState.invalidCopy.includes('配置失效') || !initialState.invalidCopy.includes('聚合方式') || !initialState.invalidCopy.includes('修复分析口径')) {
         issues.push({ type: 'invalid-widget-copy-missing', detail: initialState.invalidCopy.slice(0, 240) });
       }
       if (initialState.invalidBorder === initialState.validBorder || !/^rgb\((?:1[6-9]\d|2\d\d),\s*(?:[0-9]|[1-8]\d),\s*(?:[0-9]|[1-8]\d)\)$/.test(initialState.invalidBorder)) {
@@ -888,7 +943,9 @@ async function runDashboardInvalidWidgetScenario(browser, results) {
       if (!selectedState.className.includes('selected') || selectedState.borderColor !== initialState.invalidBorder) {
         issues.push({ type: 'invalid-widget-selected-border-lost', detail: `class="${selectedState.className}" border=${selectedState.borderColor}` });
       }
-      if (!inspectorCopy.includes('聚合方式') || !inspectorCopy.includes('替换')) {
+      const repair = fixturePage.locator('.inspector-panel').getByRole('button', { name: '修复分析口径', exact: true });
+      await repair.waitFor({ state: 'visible', timeout: 10000 });
+      if (!inspectorCopy.includes('聚合方式') || !inspectorCopy.includes('修复分析口径') || !(await repair.isEnabled())) {
         issues.push({ type: 'invalid-widget-inspector-copy-missing', detail: inspectorCopy.slice(0, 240) });
       }
 

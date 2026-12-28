@@ -102,8 +102,11 @@ const requiredRuntimeContracts = [
       && text.includes('await page.mouse.up()')
       && text.includes("type: 'dashboard-widget-pointer-jump'")
       && text.includes("type: 'dashboard-widget-drag-scale'")
-      && text.includes("type: 'dashboard-widget-drag-return'"),
-    detail: 'Dashboard widget selection must use a real pointer and verify threshold, drag scale, and return coordinates.',
+      && text.includes("type: 'dashboard-widget-drag-return'")
+      && text.includes("type: 'dashboard-widget-layout-changed'")
+      && text.includes("type: 'dashboard-widget-edge-overflow'")
+      && text.includes("type: 'dashboard-widget-edge-return'"),
+    detail: 'Verify real pointer threshold, directional drag, grid bounds and all widget positions after release.',
   },
   {
     rule: 'dashboard-widget-selection-verifies-inspector',

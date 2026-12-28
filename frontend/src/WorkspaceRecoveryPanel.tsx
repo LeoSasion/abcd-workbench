@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
 import { AppDialogFrame } from './AppDialogFrame';
 import { formatLocalTimestamp } from './displayFormat';
@@ -27,6 +28,8 @@ export type WorkspaceRecoveryPanelProps = WorkspaceScopeGuard
 const REASON_LABELS: Record<string, string> = {
   manual: '手动创建',
   'before-import-replace': '覆盖导入前',
+  'before-import-merge': '合并修改前',
+  'before-connector-merge': '连接器合并修改前',
   'before-source-delete': '删除数据源前',
   'before-talent-source-cleanup': '清理达人来源表前',
   'before-config-apply': '应用配置前',
@@ -79,6 +82,7 @@ export function WorkspaceRecoveryPanel({
   const showProgress = useDelayedLoading(busyAction || loading);
   const [restoreTarget, setRestoreTarget] = useState<WorkspaceSnapshotInfo | null>(null);
   const [restoreName, setRestoreName] = useState('');
+  const [inventory, setInventory] = useState('');
   const reportError = (message: string) => {
     setError(message);
     Toast.error(message);
@@ -136,8 +140,26 @@ export function WorkspaceRecoveryPanel({
   }
 
   function beginRestore(snapshot: WorkspaceSnapshotInfo) {
+    setInventory('');
     setRestoreTarget(snapshot);
     setRestoreName(defaultRestoreName(snapshot, workspaces));
+  }
+
+  function previewCounts(snapshot: WorkspaceSnapshotInfo) {
+    if (!canRestore || busyAction || !snapshot.manifestSha256) return;
+    return runSnapshotAction(verifyRequest, 'inventory', '核对恢复内容失败',
+      options => verifyWorkspaceSnapshot(snapshot.snapshotKey, {
+        sourceWorkspaceKey: snapshot.sourceWorkspaceKey, reviewCounts: true,
+      }, options), verified => {
+        if (verified.snapshotKey !== snapshot.snapshotKey || verified.sourceWorkspaceKey !== snapshot.sourceWorkspaceKey
+          || verified.manifestSha256 !== snapshot.manifestSha256 || verified.status !== 'ready') {
+          setRestoreTarget(null);
+          throw Error('恢复点已变化，请重新选择。');
+        }
+        const n = verified.reviewCounts;
+        setInventory(n ? '登记原表 ' + n.tables + ' 张 · 只读版本 ' + n.versions + ' 个 · 未结待办 ' + n.pending
+          + ' 项 · 结案 ' + n.closed + ' 项 · 经验样本 ' + n.samples + ' 条' : '此恢复点不提供分类计数。');
+      });
   }
 
   function requestRestore() {
@@ -160,7 +182,8 @@ export function WorkspaceRecoveryPanel({
         setWorkspaces(response.workspaces);
         setRestoreTarget(null);
         Toast.success(`已恢复为新沙盒“${response.workspace.name}”`);
-        onClose();
+        // Finish the panel's history change before reload pins the restored sandbox.
+        flushSync(onClose);
         reloadInWorkspace(response.workspace.key);
       },
       'workspace-snapshot-restore', `${snapshot.sourceWorkspaceKey}:${snapshot.snapshotKey}:${snapshot.manifestSha256}:${name}`,
@@ -264,7 +287,7 @@ export function WorkspaceRecoveryPanel({
           ariaLabel="恢复工作区快照"
           eyebrow="恢复点"
           title="恢复为新沙盒"
-          busy={restoring}
+          busy={restoring || busyAction === 'inventory'}
           onClose={() => setRestoreTarget(null)}
           onSubmit={requestRestore}
           actions={(
@@ -283,6 +306,11 @@ export function WorkspaceRecoveryPanel({
         >
           <div className="workspace-restore-dialog-copy">
             <p>系统会先再次校验“{restoreTarget.label || '未命名恢复点'}”，然后在当前用户工作区中新建一个同级沙盒。</p>
+            <p>原表、视图和仪表盘以恢复点保存的内容为准。此操作只恢复一个沙盒，不恢复用户账号和权限。</p>
+            <p>DuckDB 恢复点内的复盘方案、待办、结案和经验可在「日常复盘 → 查看旧版方案」只读核对。早期未保存的方案定义无法补回。新沙盒需重新选表保存，旧确认不能继续使用。</p>
+            {inventory ? <p role="status">{inventory}</p> : <button type="button" className="workspace-recovery-button"
+              disabled={busy || !restoreTarget.manifestSha256} onClick={() => void previewCounts(restoreTarget)}>
+              {busyAction === 'inventory' ? '正在核对…' : '核对恢复点内的原表和复盘数量'}</button>}
             <div className="workspace-restore-boundary"><strong>不会覆盖</strong><span>当前沙盒、原始来源和其他工作区都不会被修改。</span></div>
             <label>
               <span>新沙盒名称</span>

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 from contextlib import contextmanager
-from typing import BinaryIO, Iterator
+from typing import BinaryIO, Callable, Iterator
 
 
 def _acquire_file_lock(
@@ -14,6 +14,7 @@ def _acquire_file_lock(
     timeout_seconds: float,
     timeout_error: Exception,
     blocking_posix: bool,
+    check_wait: Callable[[], None] | None = None,
 ) -> None:
     deadline = time.monotonic() + timeout_seconds
     stream.seek(0, os.SEEK_END)
@@ -33,7 +34,7 @@ def _acquire_file_lock(
     else:
         import fcntl
 
-        if blocking_posix:
+        if blocking_posix and check_wait is None:
             fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
             return
 
@@ -43,6 +44,8 @@ def _acquire_file_lock(
         busy_error = BlockingIOError
 
     while True:
+        if check_wait:
+            check_wait()
         try:
             attempt()
             return
@@ -74,6 +77,7 @@ def exclusive_file_lock(
     timeout_seconds: float,
     timeout_error: Exception,
     blocking_posix: bool = False,
+    check_wait: Callable[[], None] | None = None,
 ) -> Iterator[None]:
     """Hold an initialized lock file; snapshot locks block without a timeout on POSIX."""
     _acquire_file_lock(
@@ -81,6 +85,7 @@ def exclusive_file_lock(
         timeout_seconds=timeout_seconds,
         timeout_error=timeout_error,
         blocking_posix=blocking_posix,
+        check_wait=check_wait,
     )
     try:
         yield

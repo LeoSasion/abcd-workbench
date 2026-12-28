@@ -11,11 +11,12 @@ import { formatFilterRuleValue } from './dashboardFilterPresentation';
 import { dashboardExportSource } from './pivotViewSource';
 import { findTableModule, formatCompactNumber, getDashboardWidgetSourceSummary } from './dashboardModel';
 import { getDashboardApplicableFilters, getWidgetView, mergeFiltersForColumns, normalizeWidgetFilters } from './dashboardWidgetModel';
-import { exportDetailCsv } from './detailCsvExport';
+import { detailExportRange, exportDetailCsv } from './detailCsvExport';
 import { TablePaginationControls } from './TablePaginationControls';
 import { ExportOperationFeedback, QueryOperationFeedback } from './OperationFeedback';
 import { isActiveOperationStatus } from './operationStatus';
 import { useOperationRequest } from './useOperationRequest';
+import { useCsvDelivery } from './CsvHandoff';
 import { FILTER_OPERATOR_OPTIONS } from './filterOperators';
 import {
   getDetailColumns,
@@ -43,6 +44,7 @@ type TableSortConfig = NonNullable<TableQueryRequest['sort']>;
 
 export type DashboardDrilldownState = {
   widget: DashboardWidget;
+  sourceVersion?: string;
   pointFilters?: DashboardFilterRule[];
   sourceSearch?: string;
   sourceSearchScope?: SearchScope;
@@ -55,6 +57,7 @@ export function DashboardDrilldownPanel({
   payload,
   filters,
   onClose,
+  onRefreshSource,
   onSaveDrilldownView,
   readOnly = false,
 }: {
@@ -64,12 +67,13 @@ export function DashboardDrilldownPanel({
   payload: DashboardDataPayload;
   filters: DashboardFilterRule[];
   onClose: () => void;
+  onRefreshSource?: () => void;
   onSaveDrilldownView: (module: NavigationModule, config: Record<string, unknown>, name: string) => void;
   readOnly?: boolean;
 }) {
   const [drilldownSearch, setDrilldownSearch] = useState('');
   const [drilldownSort, setDrilldownSort] = useState<TableSortConfig>([]);
-  const exportRequest = useOperationRequest('drilldown-export');
+  const exportRequest = useCsvDelivery(useOperationRequest('drilldown-export'));
   const exportingDrilldown = isActiveOperationStatus(exportRequest.status);
   const deferredDrilldownSearch = useDeferredValue(drilldownSearch);
   const drilldownView = drilldown?.widget ? getWidgetView(payload, drilldown.widget) : undefined;
@@ -123,6 +127,7 @@ export function DashboardDrilldownPanel({
     ?? (drilldown?.widget.type === 'table' ? undefined : analysisColumns) : undefined;
   const detailRequest: TableQueryRequest | null = drilldown && drilldownTableKey && drilldownColumns.length ? {
     mode: 'detail',
+    expectedSourceVersion: drilldown.sourceVersion,
     tableKey: drilldownTableKey,
     metricKey: source.metricKey,
     columns: drilldownColumns,
@@ -136,11 +141,13 @@ export function DashboardDrilldownPanel({
     setPageIndex: setDrilldownPageIndex, setPageSize: setDrilldownPageSize,
   } = usePaginatedTableQuery(payload, detailRequest, [deferredDrilldownSearch, drilldown?.openedAt, drilldownSort], dataRevision);
   const confirmed = drilldownSearch === deferredDrilldownSearch && drilldownQuery.status === 'succeeded' && drilldownQuery.result && !drilldownQuery.hasPreviousResult;
+  useEffect(() => exportRequest.abandon, [exportRequest.abandon, confirmed, drilldownQuery.result?.queryVersion, drilldown?.openedAt]);
   // A saved view has no metric binding. Store the exact effective filters returned by SQL.
   const drilldownSavedFilters = source.metricKey && confirmed
     ? normalizeWidgetFilters(drilldownQuery.result?.filters, analysisColumns) : filtersForQuery;
   const drilldownRows = drilldownQuery.result?.rows ?? [];
   const drilldownFilteredRows = drilldownQuery.result?.filteredRows ?? 0;
+  const range = detailExportRange(confirmed ? drilldownFilteredRows : 0, '导出明细');
   const drilldownTotalRows = drilldownQuery.result?.totalRows ?? getPayloadTableRowCount(payload, drilldownTableKey);
   useEffect(() => {
     setDrilldownSearch('');
@@ -165,7 +172,7 @@ export function DashboardDrilldownPanel({
       success: (count) => `已导出 ${count} 行明细`,
       failure: '导出明细失败',
     }, drilldownQuery.result);
-    if (outcome === 'stale') drilldownQuery.retry();
+    if (outcome === 'stale') refreshDetail();
   }
   function saveDrilldownAsView() {
     if (!drilldown || !detailRequest || !confirmed) {
@@ -190,11 +197,16 @@ export function DashboardDrilldownPanel({
     exportRequest.abandon();
     onClose();
   }
+  function refreshDetail() {
+    if (!onRefreshSource || !drilldown?.sourceVersion) return drilldownQuery.restart();
+    closeDrilldown();
+    onRefreshSource();
+  }
   const actions = (
     <Space>
       <Button onClick={closeDrilldown}>关闭</Button>
       {!readOnly && <Button icon={<IconSaveStroked />} onClick={saveDrilldownAsView} disabled={!confirmed}>保存为视图</Button>}
-      <Button icon={<IconDownload />} theme="solid" loading={exportingDrilldown} onClick={exportDrilldownRows} disabled={!confirmed || !drilldownFilteredRows || exportingDrilldown}>导出明细</Button>
+      <Button icon={<IconDownload />} theme="solid" title={range.title} loading={exportingDrilldown} onClick={exportDrilldownRows} disabled={!confirmed || !drilldownFilteredRows || exportingDrilldown}>{range.label}</Button>
     </Space>
   );
   const content = drilldown ? (
@@ -244,7 +256,8 @@ export function DashboardDrilldownPanel({
         {searchTerms?.map(term => <Tag key={term} className="bi-info-tag">同时包含「{term}」</Tag>)}
         {drilldownSearchText && <Tag className="bi-info-tag">搜索「{drilldownSearchText}」</Tag>}
       </div>
-      <QueryOperationFeedback query={drilldownQuery} />
+      <QueryOperationFeedback query={drilldownQuery.operation?.error?.code === 'QUERY_VERSION_CHANGED'
+        ? { ...drilldownQuery, retry: refreshDetail } : drilldownQuery} />
       <ExportOperationFeedback request={exportRequest} onRetry={exportDrilldownRows} />
       <div className="drilldown-table-wrap">
         <table className="full-table" style={{ minWidth: drilldownTableWidth }}>

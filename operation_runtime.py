@@ -443,7 +443,9 @@ class OperationRegistry:
             "queuedAt": state.queued_at,
             "startedAt": state.started_at,
             "finishedAt": state.finished_at or None,
+            "queueMs": round(max(0, (state.started_monotonic or ended) - state.queued_monotonic) * 1000, 2),
             "durationMs": round(duration * 1000, 2),
+            "totalMs": round(max(0, ended - state.queued_monotonic) * 1000, 2),
             "timeoutSeconds": state.timeout_seconds,
             "requestId": state.task_spec.request_id,
             "cancelRequested": state.cancel_requested,
@@ -589,9 +591,7 @@ class OperationRegistry:
         if pre_canceled:
             state.cancel_requested = True
             state.cancel_event.set()
-            if not state.started_at:
-                state.started_at = state.queued_at
-                state.started_monotonic = state.queued_monotonic
+            # A canceled queued read never began execution.
             self._finish_locked(
                 state,
                 STATUS_CANCELED,
@@ -657,11 +657,17 @@ class OperationRegistry:
                 return self._public(state)
             if state.status != STATUS_QUEUED:
                 raise OperationConflict(f"不支持从 {state.status} 启动任务")
+            # A sibling can still be live when a queued batch gets the lock.
+            started = time.monotonic()
+            try:
+                self._check_state_canceled(state, started)
+            except OperationTimedOut as error:
+                return self._finish_locked(state, STATUS_TIMED_OUT, message=str(error), error=error)
             state.status = STATUS_RUNNING
             state.stage = "starting"
             state.message = "正在准备"
             state.started_at = now_text()
-            state.started_monotonic = time.monotonic()
+            state.started_monotonic = started
             self._append_event_locked(state, "started")
             self._condition.notify_all()
             return self._public(state)
@@ -828,10 +834,11 @@ class OperationRegistry:
         return state
 
     @staticmethod
-    def _check_state_canceled(state: _OperationState) -> None:
+    def _check_state_canceled(state: _OperationState, now: float | None = None) -> None:
         if state.cancel_event.is_set():
             raise OperationCanceled("操作已取消")
-        if state.timeout_seconds > 0 and time.monotonic() - state.queued_monotonic >= state.timeout_seconds:
+        elapsed = (time.monotonic() if now is None else now) - state.queued_monotonic
+        if state.timeout_seconds > 0 and elapsed >= state.timeout_seconds:
             raise OperationTimedOut("操作超时，已停止执行")
 
     def check_canceled(self, identity: tuple[str, str, str], *, expected_generation: object) -> None:
@@ -1452,7 +1459,8 @@ class ProcessBackend:
             if closed_before_start:
                 context.cancel()
                 return
-            _validate_task_context_digest(context.task_spec, self.context_digest_provider)
+            task_spec = context.task_spec
+            _validate_task_context_digest(task_spec, self.context_digest_provider)
             started = context.start()
             if started.get("status") in TERMINAL_STATUSES:
                 return
@@ -1461,7 +1469,7 @@ class ProcessBackend:
                 raise OperationValidationError(f"受控 Worker 不存在：{self.worker_path.name}")
             worker_envelope = {
                 "schema": WORKER_ENVELOPE_SCHEMA,
-                "task": context.task_spec.to_dict(),
+                "task": task_spec.to_dict(),
                 "trustedContext": self.trusted_context,
             }
             payload = json.dumps(worker_envelope, ensure_ascii=False).encode("utf-8")
@@ -1740,16 +1748,24 @@ class OperationScheduler:
             context, created = self._store_for_spec(spec).submit(spec)
             if created and dispatch:
                 try:
-                    self.dispatch(
-                        spec.scope.user_workspace_key,
-                        spec.scope.workspace_key,
-                        spec.operation_key,
-                        actor=spec.scope.actor,
-                        role=spec.scope.role,
-                    )
+                    # Keep the exact context created by the selected store. Looking up
+                    # the key again could select a different store's namesake.
+                    self._dispatch_context(context)
                 except Exception as error:
                     context.fail(error)
             return context.public(), created
+
+    def _dispatch_context(self, context: Any) -> None:
+        task_spec = context.task_spec
+        handler = self.handler_registry.get(task_spec.kind)
+        if task_spec.backend_policy not in handler.allowed_backends:
+            raise OperationValidationError(
+                f"任务 {task_spec.kind} 不允许使用 {task_spec.backend_policy} Backend"
+            )
+        backend = self.backends.get(task_spec.backend_policy)
+        if backend is None:
+            raise OperationValidationError(f"当前运行时未配置 {task_spec.backend_policy} Backend")
+        backend.submit(context, handler)
 
     def dispatch(
         self,
@@ -1770,16 +1786,7 @@ class OperationScheduler:
                 actor=actor,
                 role=role,
             )
-            task_spec = context.task_spec
-            handler = self.handler_registry.get(task_spec.kind)
-            if task_spec.backend_policy not in handler.allowed_backends:
-                raise OperationValidationError(
-                    f"任务 {task_spec.kind} 不允许使用 {task_spec.backend_policy} Backend"
-                )
-            backend = self.backends.get(task_spec.backend_policy)
-            if backend is None:
-                raise OperationValidationError(f"当前运行时未配置 {task_spec.backend_policy} Backend")
-            backend.submit(context, handler)
+            self._dispatch_context(context)
             return context.public()
 
     def context(

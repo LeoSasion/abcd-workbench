@@ -15,6 +15,8 @@ type ImportRequest = {
   intent: string;
   specSignature: string;
   creating: boolean;
+  retryUnknown: boolean;
+  updateBatch?: ImportJobSpec['updateBatch'];
 };
 type FileImportSpec = Omit<ImportJobSpec, 'uploadToken' | 'execution' | 'requestKey'>;
 type ScopedImportJob = WorkspaceRequestScope & { jobKey: string };
@@ -22,7 +24,7 @@ type ScopedImportJob = WorkspaceRequestScope & { jobKey: string };
 export function usePersistentImportTask() {
   const [state, setState] = useState<ImportTaskState>(INITIAL_STATE);
   const requestRef = useRef<ImportRequest | null>(null);
-  const uploadRef = useRef<{ signature: string; upload: ImportUploadReceipt; requestScope: WorkspaceRequestScope } | null>(null);
+  const uploadRef = useRef<{ signature: string; upload: ImportUploadReceipt; requestScope: WorkspaceRequestScope; reuseUntil: number } | null>(null);
   const stableMutationRef = useRef<ImportRequest | null>(null);
   const currentJobRef = useRef<ScopedImportJob | null>(null);
 
@@ -40,7 +42,8 @@ export function usePersistentImportTask() {
     const requestScope = scope ?? (retryUnknown ? matching?.requestScope : undefined) ?? getWorkspaceRequestScope();
     const operationKey = !intent ? '' : matching && hasSameScope(matching.requestScope, requestScope)
       ? matching.operationKey : createOperationKey(kind);
-    const request = { controller, signal: controller.signal, operationKey, requestScope, intent, specSignature, creating: false };
+    const request: ImportRequest = { controller, signal: controller.signal, operationKey, requestScope, intent,
+      specSignature, creating: false, retryUnknown, updateBatch: matching?.updateBatch };
     if (intent) stableMutationRef.current = request;
     requestRef.current = request;
     return request;
@@ -72,35 +75,42 @@ export function usePersistentImportTask() {
   }, [ownsRequest]);
 
   const startFileImport = useCallback(async (
-    file: File,
+    file: File | null,
     spec: FileImportSpec,
     execution: ImportJobSpec['execution'],
     request: ImportRequest,
+    stagedToken?: string,
   ) => {
-    const signature = fileSignature(file);
+    const signature = file ? fileSignature(file) : '';
     let cached = uploadRef.current;
-    if (cached?.signature !== signature || !hasSameScope(cached.requestScope, request.requestScope)) {
+    if (file && (cached?.signature !== signature || !hasSameScope(cached.requestScope, request.requestScope)
+      || (!request.retryUnknown && cached.reuseUntil <= Date.now()))) {
+      const startedAt = Date.now();
       setState((current) => ({
         ...current,
         phase: 'uploading',
         envelope: null,
         error: '',
-        startedAt: Date.now(),
+        startedAt,
         elapsedMs: 0,
       }));
       const { upload } = await uploadImportFile(file, request);
       if (!ownsRequest(request)) return null;
-      cached = { signature, upload, requestScope: request.requestScope };
+      // Server timestamps are local to the server. Use only their difference to retire a cached upload.
+      const lifetime = Date.parse(upload.expiresAt) - Date.parse(upload.createdAt);
+      cached = { signature, upload, requestScope: request.requestScope, reuseUntil: startedAt + lifetime };
       uploadRef.current = cached;
     }
-    const upload = cached.upload;
+    const upload = file ? cached?.upload ?? null : null;
+    const uploadToken = upload?.uploadToken || stagedToken;
+    if (!uploadToken) throw new Error('无法复用暂存文件，请重新选择。');
     setState((current) => ({ ...current, phase: 'planning', upload, error: '', startedAt: current.startedAt || Date.now() }));
     let initial: ImportJobEnvelope;
     request.creating = true;
     try {
       initial = await createImportJob({
         ...spec,
-        uploadToken: upload.uploadToken,
+        uploadToken,
         execution,
         requestKey: request.operationKey,
       }, request);
@@ -157,24 +167,42 @@ export function usePersistentImportTask() {
   }, [ownsRequest]);
 
   const preview = useCallback(async (
-    file: File,
+    file: File | null,
     spec: FileImportSpec,
     specSignature: string,
     fileScope: WorkspaceRequestScope | undefined,
   ): Promise<ImportJobEnvelope | null> => {
-    currentJobRef.current = null;
-    const intent = `preview:${fileSignature(file)}:${specSignature}`;
+    const job = file ? null : state.envelope?.job;
     const retryUnknown = state.phase === 'outcome-unknown';
+    const knownJob = retryUnknown && state.intent === 'preview' ? currentJobRef.current : null;
+    if (knownJob && (stableMutationRef.current?.specSignature !== specSignature
+      || !isCurrentWorkspaceRequestScope(knownJob))) return null;
+    if (!file && !knownJob && (!job || job.status !== 'preview-ready' || !job.planDigest
+      || job.action !== 'merge' || spec.action !== 'merge' || job.tableKey !== spec.tableKey
+      || job.conflictRule !== spec.conflictRule || !fileScope || !hasSameScope(job, fileScope)
+      || !isCurrentWorkspaceRequestScope(job)
+      || !(state.envelope?.preview ?? job.preview)?.customRulePreview?.mergePlan?.review?.shopCheck?.blocked)) return null;
+    const intent = knownJob ? stableMutationRef.current!.intent : `preview:${file ? fileSignature(file) : job?.jobKey}:${specSignature}`;
+    if (!retryUnknown) currentJobRef.current = null;
     const request = beginRequest('import-preview', specSignature, intent, retryUnknown ? undefined : fileScope, retryUnknown);
+    if (!retryUnknown) {
+      const previous = state.envelope?.job;
+      const batch = spec.updateBatch ?? job?.updateBatch;
+      request.updateBatch = batch && previous?.updateBatch?.batchKey === batch.batchKey
+        && previous.tableKey === spec.tableKey && hasSameScope(request.requestScope, previous)
+        ? { ...batch, replacesJobKey: previous.jobKey } : batch;
+    }
     setState((current) => ({ ...current, intent: 'preview' }));
     try {
-      const initial = await startFileImport(file, spec, 'preview', request);
+      const planned = request.updateBatch ? { ...spec, updateBatch: request.updateBatch } : spec;
+      const initial = knownJob ? await fetchImportJob(knownJob.jobKey, request)
+        : await startFileImport(file, planned, 'preview', request, job?.uploadToken);
       if (!initial) return null;
       return await settleRequest(request, initial, 'preview');
     } catch (error) {
       return fail(request, error, '导入预演失败', '导入预演');
     }
-  }, [beginRequest, fail, settleRequest, startFileImport, state.phase]);
+  }, [beginRequest, fail, settleRequest, startFileImport, state.phase, state.envelope, state.intent]);
 
   const resumeSealedPreview = useCallback(async (
     jobKey: string,

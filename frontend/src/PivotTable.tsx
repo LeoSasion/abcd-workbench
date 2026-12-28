@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import Empty from '@douyinfe/semi-ui/lib/es/empty';
-import { createPivotValueFormatter } from './pivotModel';
+import { createPivotValueFormatter, getPivotValueLabel, pivotValueBasis } from './pivotModel';
 import type { PivotMatrix, PivotMatrixColumn, PivotMatrixRow } from './pivotModel';
 import type { PivotViewDefinition } from './types';
 
@@ -35,6 +35,9 @@ export function PivotTable({ definition, matrix, loading, compact = false, dimen
   }
   return (
     <div className={`pivot-table-shell${compact ? ' compact' : ''}`}>
+      {definition.values.map((value, index) => value.labelMode === 'auto' && value.label === getPivotValueLabel(value.aggregation, value.field) ? null : (
+        <div className="pivot-value-basis" key={value.id}>值 {index + 1}「{value.label}」 · {pivotValueBasis(value)}</div>
+      ))}
       <div className="pivot-table-scroll">
         <table className="pivot-table">
           <thead>

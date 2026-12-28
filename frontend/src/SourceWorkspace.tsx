@@ -4,6 +4,7 @@ import {
   IconRefresh, IconSaveStroked, IconSearch, IconSetting, IconUpload,
 } from '@douyinfe/semi-icons';
 import { AppDialogFrame } from './AppDialogFrame';
+import { hasShopId } from './apparelModel';
 import { AssetOriginBadge } from './AssetOriginBadge';
 import Button from './Button';
 import { DisclosureMenu } from './DisclosureMenu';
@@ -114,7 +115,8 @@ export function SourceWorkspace({
           </div>}
         </div>
         <div className="toolbar-actions">
-          {payload.workspace && rawColumns.includes('店铺标记') && <Button onClick={() => showTrade(true)}>经营核对</Button>}
+          {payload.workspace && (rawColumns.includes('店铺标记') || hasShopId(rawColumns)) &&
+            <Button onClick={() => showTrade(true)}>经营核对</Button>}
           {templateSources && payload.workspace && !readOnly && <Button onClick={() => showTemplates(true)}>业务模板</Button>}
           <Button icon={<IconGridView aria-hidden="true" />} onClick={() => studio
             ? setPreview({ ...preview, tab: preview.tab === 'rows' ? 'fields' : 'rows' }) : openPanel('tableFilter')}>

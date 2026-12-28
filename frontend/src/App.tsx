@@ -98,6 +98,7 @@ export default function App() {
   const [workspaceAuthRequired, setWorkspaceAuthRequired] = useState(false);
   const [area, setArea] = useState<Area>(initialRoute.area);
   const [lastReport, setLastReport] = useState<LastReport>();
+  const [importReview, setImportReview] = useState<WorkspaceRequestScope & { tableKeys: string[]; member: string }>();
   const [activeModuleKey, setActiveModuleKey] = useState<string>(initialRoute.moduleKey);
   const [focusRelation, setFocusRelation] = useState('');
   const {
@@ -165,6 +166,10 @@ export default function App() {
   const businessDashboardBusy = busyAction === 'business';
   const userPreferences = getUserPreferences(payload);
   const isViewer = workspaceSession.role === 'viewer';
+  const reviewMember = JSON.stringify([payloadScope?.userWorkspaceKey, payloadScope?.workspaceKey, workspaceSession.memberKey, workspaceSession.role]);
+  useEffect(() => {
+    if (importReview && (area !== 'workflow' || importReview.member !== reviewMember)) setImportReview(undefined);
+  }, [area, importReview, reviewMember]);
   const viewDrafts = useViewDrafts(payload, workspaceSession, !workspaceAuthRequired && !isViewer);
   const effectiveEditMode = editMode && !isViewer;
   const templateTarget = useRef(payload);
@@ -649,6 +654,17 @@ export default function App() {
     if (!replacingWorkspace && currentPayload) applyDashboardState(currentPayload, activeDashboardKey, true);
     onDiscard(currentPayload ?? undefined);
   }
+  function openImportReview(tableKeys: string[]) {
+    if (!payloadScope || !tableKeys.length || !canSwitchPanel()) return;
+    const open = () => {
+      if (!matchesDashboardPayloadScope(payloadScope)) return;
+      setImportReview({ userWorkspaceKey: payloadScope.userWorkspaceKey, workspaceKey: payloadScope.workspaceKey,
+        member: reviewMember, tableKeys });
+      setArea('workflow');
+    };
+    if (area === 'dashboards') requestDiscardDashboardChanges('进入日常复盘', open);
+    else open();
+  }
   function changeArea(nextArea: Area) {
     if (nextArea === area) return;
     const action = () => setArea(nextArea);
@@ -1022,7 +1038,9 @@ export default function App() {
         {area === 'workflow' && (
           <WorkspaceLoadBoundary label="工作流" resetKey="workflow">
             <Suspense fallback={<WorkspaceLoading label="工作流" />}>
-              <LazyWorkflowWorkspace
+              <LazyWorkflowWorkspace key={reviewMember} reviewMember={reviewMember}
+                reviewRequest={importReview?.member === reviewMember ? importReview : undefined}
+                onReviewHandled={() => setImportReview(undefined)}
                 openAsset={openAsset}
                 payload={payload}
                 lastReport={lastReport} onReport={setLastReport}
@@ -1203,7 +1221,7 @@ export default function App() {
             setFilters={setFilters}
             importActions={{
               onImportComplete: handleImportComplete, importPreset: importRetryPreset,
-              navigation: { openImportFollowUpTable, openImportFollowUpRelationships, createPivotViewFromSource, selectView, selectDashboard },
+              navigation: { openImportReview, openImportFollowUpTable, openImportFollowUpRelationships, createPivotViewFromSource, selectView, selectDashboard },
             }}
             connector={{ onSave: saveConnector, onDelete: deleteConnector, onSync: syncConnector }}
             onConfigApplied={handleConfigApplied}

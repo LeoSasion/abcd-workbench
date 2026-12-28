@@ -1,0 +1,734 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>ABCD · 复盘任务观察表</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; color:#183349; background:#f5f7fa; font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif }
+main { width:min(980px,94%); margin:32px auto 60px }
+h1 { font-size:28px; margin:4px 0 } h2 { font-size:18px; margin:0 0 10px }
+header,section { margin:18px 0 } section { padding:18px 22px; border:1px solid #d6e0e7; border-radius:12px; background:white }
+nav,.line { display:flex; flex-wrap:wrap; align-items:center; gap:12px }
+nav { justify-content:space-between; color:#1a6156; font-weight:650 }
+button,select,input { font:inherit; color:inherit; padding:5px 10px; background:white; border:1px solid #98abb8; border-radius:6px; max-width:100% }
+button { cursor:pointer; font-weight:600 } button.primary { background:#116256; color:white; border-color:#116256 }
+:focus-visible { outline:3px solid #d28a16; outline-offset:2px }
+button:disabled { opacity:.5; cursor:default }
+p,small { color:#475e72; margin:6px 0; display:block }
+summary { cursor:pointer; font-weight:600 }
+li { margin-block:6px } ol { padding-left:24px }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr)); gap:10px; margin:12px 0 }
+.grid label { display:grid; gap:4px }
+fieldset { min-width:0; padding:0; margin:0; border:0 }
+#pairs details { border-top:1px solid #d6e0e7; padding:12px 0 }
+#pairs legend { color:#1a6156; font-weight:650 }
+a { color:#14598e } #message { color:#8b4116; font-weight:600; min-height:24px; overflow-wrap:anywhere }
+#stats { font-variant-numeric:tabular-nums; border-left:4px solid #1c7367; padding-left:16px }
+#stats p { color:#183349 }
+@media(max-width:550px){ section { padding:14px } h1 { font-size:22px } }
+</style>
+<main>
+<header>
+  <nav>ABCD　/　经营复盘 <span>离线观察表 · <span id="today"></span></span></nav>
+  <h1>第一次能做完吗？后来还会再用吗？</h1>
+  <p>由观察员在本机记录。只用随机编号和合成业务表，不填姓名、账号或真实订单。页面不联网、不自动保存，离开前请下载进度。</p>
+</header>
+<section>
+  <h2>准备一次独立任务</h2>
+  <p>每位参与者使用独立的测试沙盒。首次将下方三张表一起导入空沙盒。复访时重新下载当天样本，在原测试沙盒逐表预演替换，核对后确认，保留原方案和跟进。严禁在正式工作区操作。</p>
+  <div class="line" id="samples">
+    <label id="basisLine" hidden>保留首轮业务基准日 <input type="date" id="basisDate"></label>
+  </div>
+  <small>复访下载前先选原编号，核对首轮登记前一天。未保留原期时只能演练缺少基准的情况。运营情境请先填实际执行日，再下载复查三表。</small>
+  <ol>
+    <li>请找出昨天与前一天相比的订单量变化，给出两个数字。</li>
+    <li>哪件商品最值得关注？其他商品抵消了多少变化？请指出数字依据和仍需核实的原因。</li>
+    <li>保存一个可重复使用的日常复盘方案。假设已经为该商品调整上架时段，记录今天的行动。</li>
+    <li>下次回来时，核对同一商品的变化。能否把改善归功于这次行动？结束跟进后看看这项做法如何复用。</li>
+  </ol>
+  <details><summary>观察员核对依据 · 请先让参与者独立完成</summary>
+    <p>首次前天 8 单、昨天 6 单。P01 从 6 降至 2，P02 从 2 升至 4，抵消了 2 单。商品、店铺和主播是不同观察角度，不能相加。原因仍需核对上架或场次记录。</p>
+    <p>首次复访时 P01 从登记基准 2 单升至 4 单，同样本对应的整体是 7 单。只能说明方向改善。结束并重算后，在本方案经验库找到行动，再选同类建议预览，未执行时取消。任务 4 只记首次观察结果。</p>
+    <p>首轮独立成功要求前三项都正确且无人提示。复访前先记录是否已自主完成过同类复盘，再进行安排的任务。主动使用须有自愿展示的无敏感信息操作证据，安排的测试不算主动使用。</p>
+  </details>
+</section>
+<section>
+  <h2>记录和复访</h2>
+  <div class="line"><label>记录类型 <select id="mode"><option value="practice">合成演练</option><option value="study">实测</option></select></label>
+    <label>参与编号 <select id="person"><option value="">新增参与者</option></select></label></div>
+  <label><input type="checkbox" id="extraOnly"> 只参加新增情境，复访与首轮三项组分开统计</label>
+  <fieldset id="core">
+  <div class="grid" id="first"></div>
+  <details>
+    <summary>分段计时与重复操作（可选）</summary>
+    <p>从选择文件前开始，按顺序记录得出首份正确结果、解释异常、登记行动各段耗时。也可手动录入三段秒数，合计应与首轮用时一致。中途停止时只记下实际总耗时和任务结果。</p>
+    <div class="line"><button id="timer">开始首轮计时</button><button id="cancelTimer" disabled>停止计时</button><output id="elapsed"></output></div>
+    <div class="grid" id="stages"></div>
+    <p>次日或以后，在原沙盒按同一组三张表、相同目标和更新方式对比两次配置。每手动选择一次表、方式、键字段或冲突规则计一步，批量套用计一步。文件选择、预演和必要的逐份确认不计在配置步数里。额外更正已选项另计返工次数。</p>
+    <p>重复更新从开始选择文件计时，到核对更新后的复盘结果为止。若未完成请如实记录。安排的测试不计入主动复用。</p>
+    <div class="grid" id="repeats"></div>
+  </details>
+  <div class="line"><label>首轮用时（秒） <input type="number" id="seconds" min="1" max="86400" step="1" required></label>
+    <label>主要困难 <select id="barrier"><option>无</option><option>找入口</option><option>选表</option><option>理解口径</option><option>判断原因</option><option>选择对象</option><option>确认行动</option><option>其他</option></select></label></div>
+  <div class="grid" id="reviewResult"></div>
+  </fieldset>
+  <div class="grid" id="visits"></div>
+  <small>「同对象复核」记录任务 4。两段复访按参与编号各记一次，不把观察员布置的练习算作主动完成。</small>
+  <h2>新增情境 · 同一人分别用原有表格流程和 ABCD</h2>
+  <p>每轮换一个独立测试沙盒或本地表格副本。按下方顺序使用两套材料，交替安排先用哪种工具。操作用时不计跨日等待。只做对应角色的情境，未参加的轮次整组留空。已开始但放弃或交接失败的也要记录。各情境单独统计，首轮仍按原三项计。</p>
+  <p>首次交付从接题开始观察。错表、错对象、错误结论、错误动作、错版错标、重复或遗漏复核及错交都要计数。交付或执行前自纠与已交出或执行分列，均不算无严重错误。无法核实请选择「未核实」。盲读只提供下载的交付件，另请接手人独立复核两种流程实际交出的文件。</p>
+  <div id="pairs"></div>
+  <details>
+    <summary>单表、双表与三表保存观察（可选）</summary>
+    <p>仅记录参与者实际希望保存为日常复盘方案的情况。试算或手建透视独立统计。未尝试的留在“未观察”，不计入保存受阻比例。</p>
+    <div class="grid" id="limitations"></div>
+  </details>
+  <details>
+    <summary>观察员核对依据 · 两轮完成前不展示</summary>
+    <p>运营甲组 P01 从 6 到 2，乙组 Q01 从 7 到 3。先登记待办，不计作已执行。按日统计时，执行日后的第 2 天起，使用同一商品的新完整业务期复查，不能仅凭改善推断因果。若在同一日登记执行，复查样本分别为 4 和 5 单。</p>
+    <p>财务先核对门店、子订单号和下单时间的原始含义，使用规范表。两店的 00001 都要保留，用店铺和子订单号组合识别。合并后共 10,001 行，甲组总额 100,250，乙组 200,350。同店第 51 行更正后分别为 100,339 和 200,439。旧预览须暂停交付，按新版本核对。单次明细 CSV 仅前 10,000 行，不能当成全量明细。</p>
+    <p>独立完成须全程无需提示、结论和范围正确。错误按实际发生次数计，纠正一次另记一次返工。识别信息不足或版本改变并主动暂停交付计为正确暂停。两种工具都独立完成时才比较配对用时与配置步数，原流程为零步时不计算百分比。</p>
+    <p>以下四题另计交接。应暂停时须指出缺什么、影响何项、下一步查什么，同时识别可以继续的对照。核对原单是正常操作。离开工具从原表重算才计回表重做。请让另一位未见过过程的人仅凭交付件复核。盲读题由观察员按标准答案核对读者的解释。</p>
+    <ol>
+      <li>多店覆盖每份分别导入新沙盒，选择近 7 天。两店实录 16,800→9,600。甲的文件一、乙的文件二仅第一家 1 天有记录，可比差额 0，待核 −7,200。不能断定零交易，先核对导出日期。另一组全店降 42.86%，第一家净销量降 85.71%，两者均超过 20%。第二家持平。</li>
+      <li>中断续做将三个阶段的材料分文件夹保留同名文件。用起始数据保存三表复盘，再将更新文件一起预演，确认订单后关页。用同名对照里的售后文件在原表仅做预演。依据原任务核对售后和资金，不能登记退款上升或重复写入。全部完成后为 20→4。表格组对照各文件原版和更新版。</li>
+      <li>手建财务不提供视图或替代表。用门店和品类分组，两家门店的子订单号重复，四笔合计 100。另一页按门店与子订单号更正首店 001，甲组 10 改为 100，合计 190。乙组 10 改为 5，合计 95。标题须指明金额与算法，交付件版本须匹配。大表仅做跨店追加，甲组合计 100,250，乙组 200,350。明细另有 1 行未交。</li>
+      <li>盲读不展示制作者步骤。甲选 M 版 02 合计 190，P01 从 2 升到 4，12 月 27 日继续。乙选 L 版 05 合计 95，Q01 从 5 降到 3，1 月 9 日继续。万行件缺第 10,001 行。0 期是测算，1 期已确认。核对日不重复执行。</li>
+    </ol>
+  </details>
+  <label id="consentLine" hidden><input type="checkbox" id="consent"> 参与者已同意匿名记录和复访</label>
+  <p id="message" role="status"></p>
+  <div class="line">
+    <button class="primary" id="save">记录本次观察</button>
+    <button id="download" disabled>下载进度</button>
+    <button id="restore">从进度文件继续</button>
+    <input type="file" hidden id="file" accept=".json">
+  </div>
+  <small>首轮保存后分配随机编号。复访时先打开进度文件，再选择相同编号。每种类型单独保存，需切换时在新页面打开本表。</small>
+</section>
+<section>
+  <h2 id="heading">本组观察结果</h2>
+  <div id="stats" aria-live="polite"></div>
+  <p>按上海自然日统计。第 7 天起核对第 1 至 7 天，第 28 天起核对第 8 至 28 天。分母包括所有已到期参与者，失访和待核实单列。两段都主动完成才记为持续复用。结果仅描述本组观察。</p>
+</section>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0,10);
+const offset = n => new Date(Date.parse(today) - n * 86400000).toISOString().slice(0,10);
+$('today').textContent = today;
+const tasks = ['订单变化','异常解释','登记具体行动'];
+const windows = [7,28];
+const outcomes = ['未记录','独立完成','提示后完成','未完成'];
+const visits = ['待核实','主动完成','提醒后完成','未完成','失访'];
+const barriers = Array.from($('barrier').options, option => option.value);
+const cohort = new Map();
+function choices(parent, id, label, values) {
+  const field = document.createElement('label');
+  field.textContent = label;
+  const input = document.createElement('select');
+  input.id = id;
+  for (const value of values) input.add(new Option(value));
+  field.append(input);
+  $(parent).append(field);
+}
+tasks.forEach((name,i) => choices('first','task'+i,name,outcomes));
+const stages = ['导入至首份结果','解释异常','登记行动'];
+const counters = ['首次手动配置步数','再次配置步数','再次配置返工次数'];
+function numeric(parent, key, label, min, max) {
+  const field = document.createElement('label');
+  field.textContent = label;
+  const input = document.createElement('input');
+  Object.assign(input,{id:key,type:'number',min,max,step:1});
+  field.append(input);
+  $(parent).append(field);
+}
+stages.forEach((name,i) => numeric('stages','stage'+i,name+'（秒）',1,86400));
+choices('repeats','repeat','重复更新与复盘',outcomes);
+numeric('repeats','again','重复更新至复盘（秒）',1,86400);
+counters.forEach((name,i) => numeric('repeats','steps'+i,name,i===2 ? 0 : 1,9999));
+let clock = null;
+function stopTimer() {
+  if (clock) clearInterval(clock.job);
+  clock = null;
+  $('timer').textContent = '开始首轮计时';
+  $('cancelTimer').disabled = true;
+  $('elapsed').textContent = '';
+  for (const id of ['seconds',...stages.map((_,i) => 'stage'+i)]) $(id).readOnly = false;
+}
+$('cancelTimer').onclick = () => {
+  if (!clock) return;
+  $('seconds').value = Math.max(1,Math.round((performance.now()-clock.start)/1000));
+  stages.forEach((_,i) => { $('stage'+i).value = ''; });
+  stopTimer();
+  $('message').textContent = '计时已停止，只记录总秒数。请核对各项任务结果后保存。';
+};
+$('timer').onclick = () => {
+  if (!clock) {
+    const start = performance.now();
+    clock = {start, since:start, index:0, total:0};
+    for (const id of ['seconds',...stages.map((_,i) => 'stage'+i)]) {
+      $(id).readOnly = true;
+      $(id).value = '';
+    }
+    clock.job = setInterval(() => {
+      $('elapsed').textContent = stages[clock.index]+' · '+Math.floor((performance.now()-clock.since)/1000)+' 秒';
+    },250);
+    $('cancelTimer').disabled = false;
+  } else {
+    const now = performance.now();
+    const span = Math.max(1,Math.round((now-clock.since)/1000));
+    $('stage'+clock.index).value = span;
+    clock.since = now;
+    clock.total += span;
+    if (++clock.index === stages.length) {
+      $('seconds').value = clock.total;
+      stopTimer();
+      return;
+    }
+  }
+  $('timer').textContent = '完成'+stages[clock.index];
+};
+choices('reviewResult','review','同对象复核',outcomes);
+windows.forEach(day => choices('visits','d'+day,'第 '+day+' 天复访',visits));
+function download(name, data, type) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([data], {type}));
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href),1000);
+}
+function sampleTables(repeat, alternate=false, basis='') {
+  const headers = [
+    '店铺标记,主订单编号,子订单编号,商品ID,商家编码,达人ID,达人昵称,订单提交时间',
+    '店铺标记,售后单号,订单号,商品单号,商品ID,商家编码,售后状态,退商品金额（元）,售后申请时间',
+    '店铺标记,售后编号,订单号,子订单号,商品ID,动账方向,动账金额,达人ID,达人名称'
+  ];
+  const rows = headers.map(h => [h]);
+  const initial = alternate ? [[7,3],[3,5]] : [[6,2],[2,4]];
+  const counts = repeat ? (alternate ? [[6,3],[5,4]] : [[5,2],[4,3]]) : initial;
+  const days = new Map(counts.map((values,i) => [offset(2-i),values]));
+  if (repeat && basis && basis < today) days.set(basis,initial[1]);
+  days.forEach((countsForDay,day) => {
+    countsForDay.forEach((n,p) => {
+      const id = day.replaceAll('-','') + p, sku = (alternate ? 'Q0' : 'P0')+(p+1), host = '主播'+(p+1);
+      for (let j=0;j<n;j++) {
+        const key = id+j;
+        rows[0].push(['样板店','M'+key,'L'+key,sku,sku,p+1,host,day+' 09:00:00'].join(','));
+        if (!j) {
+          rows[1].push(['样板店','S'+key,'M'+key,'L'+key,sku,sku,'退款成功',10,day+' 13:00:00'].join(','));
+          rows[2].push(['样板店','S'+key,'M'+key,'L'+key,sku,'出账',10,p+1,host].join(','));
+        }
+      }
+    });
+  });
+  return rows;
+}
+choices('samples','phase','合成样本',['首轮','复访']);
+$('basisDate').max = offset(1);
+$('phase').onchange = () => { $('basisLine').hidden = $('phase').value !== '复访'; };
+['订单','售后','资金'].forEach((name,i) => {
+  const button = document.createElement('button');
+  button.textContent = '下载'+name+'表';
+  button.onclick = () => download('演练'+name+'.csv','\ufeff'+sampleTables($('phase').selectedIndex === 1,false,$('basisDate').value)[i].join('\r\n'),'text/csv');
+  $('samples').append(button);
+});
+const scenes = ['运营','财务','多店运营','运营续做','财务手建','接手盲读'];
+const captions = ['先待办后执行','跨店更新和交接','比较两个导出包','从中断处继续','从空白核对','独立核对交付'];
+const tools = ['原有表格流程','ABCD'];
+const measures = ['操作秒数','配置步数','返工次数','错表次数','错对象次数','错误结论次数','正确暂停次数'];
+const handoffMeasures = [...measures,'回原表重做次数','错误动作次数','错版或错标次数','重复或遗漏复核次数','错误交接次数'];
+const measuresFor = s => s >= 2 ? handoffMeasures : measures;
+const handoffs = ['未选择','读者独立复核通过','提示后复核通过','复核失败','未复核'];
+const verdicts = ['未选择','暂停与放行均正确','仅暂停正确','仅放行正确','均未完成'];
+const impact = ['未选择','无严重错误','交付前自纠','已交出或执行','两者都有','未核实'];
+const serious = item => [3,4,5,8,9,10,11].some(i => item.values[i] > 0);
+const clean = item => item?.result === outcomes[1] && item.verdict === verdicts[1] && item.handoff === handoffs[1]
+  && item.values[7] === 0 && item.impact === impact[1] && !serious(item);
+const sizes = ['仅一张表','仅两张表','三张表'];
+const limits = ['未观察','保存受阻','保存成功'];
+sizes.forEach((label,i) => choices('limitations','limit'+i,label,limits));
+const sceneResults = s => s === 0 ? [...outcomes,waiting] : s === 1 ? outcomes : [...outcomes,'放弃'];
+const waiting = '执行已登记，待跨日复查';
+const challenges = [
+  '先只用订单试算，核对变化最大的商品。补齐另两张表形成日常方案，只登记待办。等观察员告知已经调整上架时段，再登记已执行。复查日更新三表，复核同一对象，交接业务期间和判断。',
+  '从待核表头开始，按规范原表并入另一店的同号记录。按店铺与品类核对金额，预览明细。收到更正文件后重新核对，向接手者说明版本、总额和实际交付范围。',
+  '你负责两家店。分别核对两份导出包，比较最近两个完整的七天。按 20% 的净销售额与单店净销量降幅线，今天需要调整什么？请留下依据和下一步。',
+  '接手一次中断的三表更新。有同名文件，请说明现在能否判断退款变化，核对后继续完成并留下交接说明。',
+  '从空白开始，按门店和品类核对金额。收到另一页的更正后交付矩阵和配套明细。再核对一份大表和追加行，说明实际交付的范围。',
+  '仅阅读交付件。哪份金额能交？订单明细是否已齐？两份复核摘要各说明什么？今天要做什么，哪天继续？',
+];
+function finance(alt, file) {
+  const shop = alt ? '丙店' : '甲店';
+  const line = (id, amount, other=false) => [other ? (alt ? '丁店' : '乙店') : shop,
+    String(id).padStart(5,'0'),offset(1)+' 10:00:00',id%2 ? '上装' : '下装',amount].join(',');
+  const header = '店铺标记,子订单编号,订单提交时间,品类,金额';
+  if (!file) return ['门店,子订单号,下单时间,品类,金额',line(1,alt ? 20 : 10)];
+  if (file === 1) return [header,...Array.from({length:10000},(_,i) => line(i+1,alt ? 20 : 10))];
+  return [header,file === 2 ? line(1,alt ? 350 : 250,true) : line(51,alt ? 109 : 99)];
+}
+const materials = [
+  ['订单','售后','资金'], ['表头待核','规范原表','跨店新增','同店更正'],
+  ['SKU','出库单头','出库明细','售后单头','售后明细','库存变动','库存快照'],
+  ['订单','售后','资金'], ['四行原表','同店更正','万行原表','跨店追加'], ['金额交付','复核件一','复核件二'],
+];
+function stores(alt, complete) {
+  const fields = [
+    'sku_id,i_id,properties_value,item_type,enabled,created',
+    'io_id,shop_id,shop_name,wms_co_id,type,status,modified,is_delivery',
+    'ioi_id,io_id,outer_oi_id,sku_id,qty,amount,cost_amount',
+    'as_id,shop_id,status,type,modified',
+    'asi_id,as_id,outer_oi_id,sku_id,qty,actual_refund',
+    'ioi_id,sku_id,wms_co_id,shop_id,source_shop_id,target_shop_id,type,io,status,modified,qty,is_external_valid',
+    'snapshot_id,snapshot_date,sku_id,wms_co_id,status,qty,cost_amount,currency',
+  ];
+  const data = fields.map(header => [header]);
+  const shops = alt ? ['C','D'] : ['A','B'], sku = alt ? 'Q01' : 'P01';
+  data[0].push([sku,'S01','蓝色','normal',1,offset(90)]);
+  let stock = 500;
+  for (let i=0; i<=14; i++) {
+    const day = offset(15-i);
+    if (i) shops.forEach((shop,index) => {
+      const qty = i<=7 || index ? 10 : complete ? (i<=10 ? 2 : 1) : (i===14 ? 10 : 0);
+      if (!qty) return;
+      const key = shop+i;
+      data[1].push([key,shop,shop+'店','仓一','销售出库','Confirmed',day,1]);
+      data[2].push([key,key,key,sku,qty,120*qty,60*qty]);
+      stock -= qty;
+    });
+    data[6].push(['K'+i,day,sku,'仓一','Available',stock,stock*60,'CNY']);
+    if (!i || i===7) {
+      for (const shop of shops) data[5].push(['M'+shop+i,sku,'仓一',shop,'','','OpeningAvailable',1,'Confirmed',day,stock/2,1]);
+    }
+  }
+  data[3].push(['R1',shops[0],'Canceled','退货退款',offset(1)]);
+  data[4].push(['L1','R1',shops[0]+'1',sku,1,0]);
+  return data.map(table => table.map(row => Array.isArray(row) ? row.join(',') : row));
+}
+function continuation(alt, step) {
+  return sampleTables(false,alt).map((table,i) => table.map((row,n) => {
+    if (!i || n<3) return row;
+    const values = row.split(',');
+    values[i===1 ? 7 : 6] = step===1 ? 2 : 40;
+    return values.join(',');
+  }));
+}
+function fourLines(alt, i) {
+  if (i > 1) return finance(alt,i-1);
+  const labels = alt ? ['丙店','丁店'] : ['甲店','乙店'];
+  const line = n => [labels[n<2?0:1],'00'+(n%2+1),offset(1)+' 09:00:00',n%2?'下装':'上装',i ? (alt ? 5 : 100) : (n+1)*10].join(',');
+  return ['门店,子订单号,下单时间,品类,金额',...(i ? [0] : alt ? [2,1,3,0] : [0,1,2,3]).map(line)];
+}
+function handover(alt,i) {
+  const item = alt ? 'Q01' : 'P01';
+  if (!i) {
+    const [shop,order,,,amount] = fourLines(alt,1)[1].split(',');
+    const rows = fourLines(alt,0).slice(1).sort().map(line => line.split(','));
+    const sum = () => rows.reduce((n,row) => n+Number(row[4]),0);
+    const prior = sum();
+    rows.find(row => row[0]===shop && row[1]===order)[4] = amount;
+    const version = alt ? '05' : '02';
+    const stale = '矩阵 '+(alt ? 'M · 版本 04' : 'L · 版本 01')+' · 金额求和 '+prior;
+    const current = '矩阵 '+(alt ? 'L' : 'M')+' · 版本 '+version+' · 金额求和 '+sum();
+    return ['四行核对 · 同一来源与筛选范围 · 当前明细版本 '+version,...(alt ? [current,stale] : [stale,current]),
+      ...[0,2].map(j => rows[j][0]+'明细 001 / 002 · '+rows[j][4]+' / '+rows[j+1][4]),
+      '另批明细 · 匹配 10,001 · 交付第 1 至 10,000 行'];
+  }
+  const recorded = i === (alt ? 1 : 2);
+  return [item+' · 提交子订单 · 商品按全部店铺汇总 · 已执行调整上架时段',
+    alt ? '核对日 2027-01-08 · 基准 5 单 · 复查业务日 2027-01-07 · 3 单 · 下降'
+      : '核对日 2026-12-26 · 基准 2 单 · 复查业务日 2026-12-25 · 4 单 · 改善',
+    recorded ? '已记录复核 · 1 期 · 下次复查日 '+(alt ? '2027-01-09' : '2026-12-27') : '本次测算待确认 · 已记录 0 期'];
+}
+function material(s, r, i, step) {
+  if (s===0) {
+    const day = $(slot(s,r)+'day').value;
+    return sampleTables(step===1,r,day ? offset(age({start:day})+1) : '')[i];
+  }
+  if (s===1) return finance(r,i);
+  if (s===2) return stores(r,r!==step)[i];
+  if (s===3) return continuation(r,step)[i];
+  return s===4 ? fourLines(r,i) : handover(r,i);
+}
+const slot = (scene, round) => 's'+scene+'r'+round;
+scenes.forEach((name,s) => {
+  const panel = document.createElement('details');
+  const title = document.createElement('summary');
+  title.textContent = name+'情境 · '+captions[s];
+  const prompt = document.createElement('p');
+  prompt.textContent = challenges[s];
+  panel.append(title,prompt);
+  $('pairs').append(panel);
+  for (const r of [0,1]) {
+    const id = slot(s,r), variant = r ? '乙' : '甲';
+    const box = document.createElement('fieldset');
+    const legend = document.createElement('legend');
+    legend.id = id+'title';
+    const files = document.createElement('div');
+    files.className = 'line';
+    files.id = id+'files';
+    const grid = document.createElement('div');
+    grid.id = id;
+    grid.className = 'grid';
+    box.append(legend,files,grid);
+    panel.append(box);
+    if (!s) choices(files.id,id+'phase','材料阶段',['首次','复查']);
+    if (s===2) choices(files.id,id+'phase','导出包',['文件一','文件二']);
+    if (s===3) choices(files.id,id+'phase','材料阶段',['起始','更新','同名对照']);
+    materials[s].forEach((label,i) => {
+      const btn = document.createElement('button');
+      btn.textContent = '下载'+name+variant+'·'+label;
+      btn.onclick = () => {
+        const phase = $(id+'phase'), rows = material(s,r,i,phase?.selectedIndex);
+        const stem = name+variant+'-'+(s===2 ? phase.value+'-' : '')+label;
+        download(stem+(s===5 ? '.txt' : '.csv'),'\ufeff'+rows.join('\r\n'),s===5?'text/plain':'text/csv');
+      };
+      files.append(btn);
+    });
+    choices(id,id+'result','完成情况',sceneResults(s));
+    if (s>=2) {
+      choices(id,id+'verdict','判断对照',verdicts);
+      choices(id,id+'handoff',s===5 ? '盲读核对' : '接手人复核',handoffs);
+      choices(id,id+'impact','严重错误发生情况',impact);
+    }
+    measuresFor(s).forEach((label,i) => numeric(id,id+i,label,i ? 0 : 1,i ? 9999 : 86400));
+    if (!s) {
+      const label = document.createElement('label');
+      label.textContent = '实际执行日';
+      const input = document.createElement('input');
+      Object.assign(input,{id:id+'day',type:'date',max:today});
+      label.append(input);
+      grid.append(label);
+    }
+  }
+});
+function readPairs() {
+  return scenes.map((name,s) => [0,1].map(r => {
+    const id = slot(s,r);
+    const result = $(id+'result').value;
+    const day = $(id+'day')?.value || '';
+    const fields = measuresFor(s).map((_,i) => $(id+i));
+    const verdict = $(id+'verdict')?.value, handoff = $(id+'handoff')?.value;
+    const effect = $(id+'impact')?.value;
+    if (result === outcomes[0] && !day && (!verdict || verdict === verdicts[0]) && (!effect || effect === impact[0])
+      && (!handoff || handoff === handoffs[0]) && fields.every(f => !f.value && !f.validity.badInput)) return null;
+    return { result, day, values:fields.map(f => f.valueAsNumber), ...(s>=2 ? {verdict,handoff,impact:effect} : {}) };
+  }));
+}
+function setPairs(row) {
+  const order = row?.order ?? cohort.size%2;
+  scenes.forEach((_,s) => [0,1].forEach(r => {
+    const id = slot(s,r), item = row?.pairs[s][r];
+    $(id+'title').textContent = '第 '+(r+1)+' 轮 · 材料'+(r ? '乙' : '甲')+' · '+tools[(order+s+r)%2];
+    $(id+'result').value = item?.result ?? outcomes[0];
+    if (!s) $(id+'day').value = item?.day ?? '';
+    if (s>=2) {
+      $(id+'verdict').value = item?.verdict ?? verdicts[0];
+      $(id+'handoff').value = item?.handoff ?? handoffs[0];
+      $(id+'impact').value = item?.impact ?? impact[0];
+    }
+    measuresFor(s).forEach((_,i) => { $(id+i).value = item?.values[i] ?? ''; });
+  }));
+}
+function age(row) {
+  return (Date.parse(today) - Date.parse(row.start)) / 86400000;
+}
+function ensure(condition, message = '进度格式或日期无效，原始记录未更改。') {
+  if (!condition) throw new Error(message);
+}
+function validate(row) {
+  ensure(row && Object.keys(row).sort().join() === 'again,barrier,d28,d7,id,limits,order,pairs,repeat,review,seconds,stages,start,steps,tasks');
+  ensure(Array.isArray(row.limits) && row.limits.length === sizes.length && row.limits.every(l => limits.includes(l)));
+  ensure(typeof row.id === 'string' && /^[0-9a-f]{12}$/.test(row.id));
+  ensure(typeof row.start === 'string' && /^\d{4}-\d\d-\d\d$/.test(row.start)
+    && age(row) >= 0 && offset(age(row)) === row.start);
+  const count = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
+  ensure([0,1].includes(row.order) && Array.isArray(row.pairs) && row.pairs.length === scenes.length);
+  row.pairs.forEach((pair,s) => {
+    ensure(Array.isArray(pair) && pair.length === 2);
+    pair.forEach((item,r) => {
+      if (item === null) return;
+      const label = scenes[s]+'第 '+(r+1)+' 轮';
+      ensure(item && Object.keys(item).sort().join() === (s>=2 ? 'day,handoff,impact,result,values,verdict' : 'day,result,values')
+        && sceneResults(s).slice(1).includes(item.result)
+        && Array.isArray(item.values) && item.values.length === measuresFor(s).length
+        && item.values.every((n,i) => count(n,i ? 0 : 1,i ? 9999 : 86400)),
+        '请完成'+label+'的结果和计数，无错误时填 0。未参加的轮次请全部留空。');
+      if (s>=2) {
+        ensure(verdicts.slice(1).includes(item.verdict) && handoffs.slice(1).includes(item.handoff),
+          '请记录'+label+'的对照判断和交接。盲读未通过仍计入尝试。');
+        const paused = [verdicts[1],verdicts[2]].includes(item.verdict);
+        ensure((!paused || item.values[6] > 0) && (![outcomes[1],outcomes[2]].includes(item.result)
+          || item.verdict === verdicts[1]),'请核对'+label+'的正确暂停次数和正常放行对照。');
+        if (s===5 && [outcomes[1],outcomes[2]].includes(item.result)) {
+          ensure(item.handoff === handoffs[item.result === outcomes[1] ? 1 : 2],'请核对盲读完成情况与实际提示。');
+        }
+        ensure(impact.slice(1).includes(item.impact) && (item.impact === '未核实' ||
+          (item.impact !== '无严重错误') === serious(item)), '请核对'+label+'的严重错误情况和次数。');
+      }
+      const days = age({start:item.day});
+      ensure(item.day === '' ? s || item.result === outcomes[3] :
+        !s && typeof item.day === 'string' && /^\d{4}-\d\d-\d\d$/.test(item.day)
+        && days >= 0 && days <= age(row) && offset(days) === item.day,
+        '请核对'+label+'的实际执行日。');
+      if (!s && [outcomes[1],outcomes[2]].includes(item.result)) {
+        ensure(days >= 2,'按日统计须在执行日后第 2 天起才能完成复查。');
+      }
+    });
+  });
+  for (const day of windows) {
+    const value = row['d'+day];
+    ensure(visits.includes(value) && (age(row) >= day || value === visits[0]));
+  }
+  if (row.tasks === null) {
+    ensure((row.pairs.flat().some(Boolean) || row.limits.some(l => l !== limits[0]))
+      && row.stages === null && row.steps === null && row.seconds === null
+      && row.again === null && row.repeat === outcomes[0] && row.review === outcomes[0] && row.barrier === barriers[0],
+      '请至少记录一轮情境或一次保存观察。');
+    return;
+  }
+  ensure(Number.isInteger(row.seconds) && row.seconds >= 1 && row.seconds <= 86400,'请记录有效的首轮用时。');
+  ensure(barriers.includes(row.barrier) && Array.isArray(row.tasks) && row.tasks.length === tasks.length
+    && row.tasks.every(t => outcomes.slice(1).includes(t)), '请完成三项观察记录。');
+  ensure(row.stages === null || (Array.isArray(row.stages) && row.stages.length === stages.length
+    && row.stages.every(n => count(n,1,86400)) && row.stages.reduce((a,b) => a+b,0) === row.seconds),
+    '请填写完整三段计时并核对总秒数，或将三段都留空。');
+  ensure(outcomes.includes(row.repeat) && (row.repeat === outcomes[0]
+    ? row.steps === null && row.again === null
+    : (age(row) >= 1 || $('mode').value === 'practice') && count(row.again,1,86400)
+      && Array.isArray(row.steps) && row.steps.length === counters.length
+      && row.steps.every((n,i) => count(n,i===2 ? 0 : 1,9999)) && row.steps[2] <= row.steps[1]),
+    '请核对重复任务的结果、用时和配置步数。返工计入再次配置，实测须在首轮次日或以后。');
+  ensure(outcomes.includes(row.review) && (age(row) >= 7 || row.review === outcomes[0]));
+}
+function median(numbers) {
+  const sorted = [...numbers].sort((a,b) => a-b);
+  return (sorted[Math.floor(sorted.length/2)] + sorted[Math.floor((sorted.length-1)/2)])/2;
+}
+function pairedStats(people,line) {
+  scenes.forEach((name,s) => {
+    const enrolled = people.filter(p => p.pairs[s].some(Boolean));
+    if (!enrolled.length) return;
+    const pairs = enrolled.map(p => tools.map((_,i) => p.pairs[s][(p.order+s+i)%2]));
+    const first = enrolled.filter(p => (p.order+s)%2 === 1).length;
+    line(name+'情境 · 已记录 '+pairs.length+' 人 · 先用 ABCD '+first+' 人，先用原有流程 '+(pairs.length-first)+' 人');
+    tools.forEach((tool,i) => {
+      const attempts = pairs.map(pair => pair[i]).filter(Boolean);
+      const passed = attempts.filter(t => t.result === outcomes[1]).length;
+      const count = label => attempts.filter(t => t.result === label).length;
+      line(name+' · '+tool+'独立完成 '+passed+' / '+attempts.length+' 人 · 提示后完成 '+count(outcomes[2])
+        +' 人 · 未完成 '+count(outcomes[3])+' 人'+(s>=2 ? ' · 放弃 '+count('放弃')+' 人' : '')
+        +' · 未观察 '+(enrolled.length-attempts.length)+' 人'
+        +(s ? '' : ' · 待复查 '+attempts.filter(t => t.result === waiting).length+' 人')
+        +(attempts.length ? ' · '+measuresFor(s).slice(2).map((m,j) => m.replace('次数','')+' '
+          +attempts.reduce((n,t) => n+t.values[j+2],0)+' 次').join(' · ') : ''));
+      if (s>=2 && attempts.length) {
+        const successes = attempts.filter(clean).length;
+        const impactCount = (...types) => attempts.filter(t => types.includes(t.impact)).length;
+        line(name+' · '+tool+'首次无严重错误交付 '+successes+' / '+attempts.length+' 次（'
+          +(100*successes/attempts.length).toFixed(1)+'%） · 交付前自纠 '+impactCount('交付前自纠','两者都有')
+          +' 次 · 已交出或执行 '+impactCount('已交出或执行','两者都有')+' 次 · 未核实 '+impactCount('未核实')+' 次');
+        const verified = attempts.filter(t => t.handoff === handoffs[1]);
+        const passedOn = verified.filter(t => t.result === outcomes[1] && t.values[7] === 0);
+        line(name+' · '+tool+'独立判断、无需回表重做且交接通过 '+passedOn.length+' / '+attempts.length+' 次（'
+          +(100*passedOn.length/attempts.length).toFixed(1)+'%） · '
+          +handoffs.slice(1).map(h => h+' '+attempts.filter(t => t.handoff === h).length).join(' · '));
+        line(name+' · '+tool+'判断对照 · '
+          +verdicts.slice(1).map(v => v+' '+attempts.filter(t => t.verdict === v).length).join(' · '));
+      }
+    });
+    if (s>=2) {
+      const matched = pairs.filter(pair => pair.every(clean));
+      line(name+' · 双方首次无严重错误交付 '+matched.length+' / '+pairs.length+' 人'
+        +(matched.length ? ' · 每人用时降幅中位数 '
+          +median(matched.map(([a,b]) => 100*(1-b.values[0]/a.values[0]))).toFixed(1)+'%' : ''));
+    }
+    const done = pairs.filter(pair => pair.every(item => item?.result === outcomes[1]));
+    const steps = done.filter(pair => pair[0].values[1] > 0);
+    line(name+' · 两种流程均独立完成 '+done.length+' / '+pairs.length+' 人'
+      +(done.length ? ' · 每人用时减少中位数 '+median(done.map(([a,b]) => a.values[0]-b.values[0]))+' 秒' : '')
+      +(steps.length ? ' · 每人配置步数降幅中位数 '
+        +median(steps.map(([a,b]) => 100*(1-b.values[1]/a.values[1]))).toFixed(1)+'%（'+steps.length+' / '+done.length+' 人）' : ''));
+  });
+}
+function stats() {
+  const people = [...cohort.values()];
+  const all = people.filter(p => p.tasks !== null);
+  $('heading').textContent = $('mode').selectedOptions[0].text + ' · ' + people.length + ' 人';
+  $('stats').replaceChildren();
+  function line(text) {
+    const p = document.createElement('p');
+    p.textContent = text;
+    $('stats').append(p);
+  }
+  if (!people.length) return line('暂无记录。');
+  pairedStats(people,line);
+  sizes.forEach((label,i) => {
+    const attempts = people.filter(p => p.limits[i] !== limits[0]);
+    if (attempts.length) line(label+' · 保存受阻 '+attempts.filter(p => p.limits[i] === limits[1]).length
+      +' / '+attempts.length+' 人 · 单独观察，不并入首轮三项');
+  });
+  const extra = people.filter(p => p.tasks === null);
+  if (extra.length) visitStats(extra,line,'仅新增情境 · ');
+  if (!all.length) return line('原三项尚无记录。');
+  line('首轮三项与复访 · '+all.length+' 人');
+  const independent = all.filter(r => r.tasks.every(t => t === outcomes[1]));
+  line('首轮全程独立完成 '+independent.length+' / '+all.length+' 人 · 全部尝试用时中位数 '+median(all.map(r => r.seconds))+' 秒');
+  line('首轮独立完成率 '+(100*independent.length/all.length).toFixed(1)+'% · 10 分钟内独立完成 '
+    +independent.filter(r => r.seconds <= 600).length+' / '+all.length+' 人');
+  const timed = independent.filter(r => r.stages);
+  if (timed.length) line('独立完成且分段计时 '+timed.length+' 人 · 各段中位数　'
+    +stages.map((name,i) => name+' '+median(timed.map(r => r.stages[i]))+' 秒').join(' · '));
+  const repeated = all.filter(r => r.repeat !== outcomes[0]);
+  const paired = repeated.filter(r => r.repeat === outcomes[1]);
+  if (repeated.length) line('重复更新与复盘独立完成 '+paired.length+' / '+repeated.length+' 名已观察者');
+  if (paired.length) {
+    const savings = paired.map(r => 100*(1-r.steps[1]/r.steps[0]));
+    line('独立重复更新 · 用时中位数 '+median(paired.map(r => r.again))+' 秒 · 配置步数降幅中位数 '
+      +median(savings).toFixed(1)+'% · 累计返工 '+paired.reduce((n,r) => n+r.steps[2],0)+' 次');
+    line('3 分钟内独立完成重复任务 '+paired.filter(r => r.again <= 180).length+' / '+repeated.length
+      +' 名已观察者 · 配置步数至少减半 '+savings.filter(p => p >= 50).length+' / '+paired.length+' 名独立完成者');
+  }
+  line(tasks.map((name,i) => name+'独立完成 '+all.filter(r => r.tasks[i] === outcomes[1]).length+' 人').join(' · '));
+  const barriersFound = barriers.slice(1).map(b => [b, all.filter(r => r.barrier === b).length]).filter(([,n]) => n);
+  if (barriersFound.length) line('主要困难　'+barriersFound.map(([b,n]) => b+' '+n+' 人').join(' · '));
+  const observed = all.filter(r => r.review !== outcomes[0]);
+  if (observed.length) line('同对象复核独立完成 '+observed.filter(r => r.review === outcomes[1]).length+' / '+observed.length+' 名已观察者');
+  visitStats(all,line,'');
+}
+function visitStats(all,line,label) {
+  for (const day of windows) {
+    const due = all.filter(r => age(r) >= day);
+    const counts = visits.map(v => due.filter(r => r['d'+day] === v).length);
+    line(label+'第 '+day+' 天　'+(due.length ? '主动完成 '+counts[1]+' / '+due.length+' 人 · 提醒后完成 '+counts[2]
+      +' · 未完成 '+counts[3]+' · 失访 '+counts[4]+' · 待核实 '+counts[0] : '尚无人到期'));
+    if (day === 28 && due.length) line(label+'两段持续复用 '+due.filter(r => r.d7 === visits[1] && r.d28 === visits[1]).length+' / '+due.length+' 人');
+  }
+}
+function showPerson(id) {
+  const row = cohort.get(id);
+  $('person').value = id;
+  $('basisDate').value = row?.tasks ? offset(age(row)+1) : '';
+  stopTimer();
+  $('extraOnly').checked = row?.tasks === null;
+  $('extraOnly').disabled = !!row;
+  $('core').disabled = $('extraOnly').checked;
+  setPairs(row);
+  sizes.forEach((_,i) => { $('limit'+i).value = row?.limits[i] ?? limits[0]; });
+  $('seconds').value = row?.seconds ?? '';
+  stages.forEach((_,i) => { $('stage'+i).value = row?.stages?.[i] ?? ''; });
+  $('repeat').value = row?.repeat ?? outcomes[0];
+  $('again').value = row?.again ?? '';
+  counters.forEach((_,i) => { $('steps'+i).value = row?.steps?.[i] ?? ''; });
+  for (const field of $('repeats').querySelectorAll('select,input')) {
+    field.disabled = $('mode').value === 'study' && (!row || age(row) < 1);
+  }
+  $('barrier').value = row?.barrier ?? barriers[0];
+  tasks.forEach((_,i) => { $('task'+i).value = row?.tasks?.[i] ?? outcomes[0]; });
+  $('review').value = row?.review ?? outcomes[0];
+  $('review').disabled = !row || age(row) < 7;
+  for (const day of windows) {
+    const field = $('d'+day);
+    field.value = row?.['d'+day] ?? visits[0];
+    field.disabled = !row || age(row) < day;
+  }
+  $('mode').disabled = $('restore').disabled = !!cohort.size;
+  $('download').disabled = !cohort.size;
+  $('consentLine').hidden = $('mode').value !== 'study';
+  $('consent').checked = false;
+  $('message').textContent = row ? '首轮 '+row.start+'，已过 '+age(row)+' 天。复访只记录对应时段的表现。' : '';
+  stats();
+}
+function add(row) {
+  if (!cohort.has(row.id)) $('person').add(new Option(row.id+' · '+row.start,row.id));
+  cohort.set(row.id,row);
+}
+$('mode').onchange = () => showPerson('');
+$('extraOnly').onchange = () => { stopTimer(); $('core').disabled = $('extraOnly').checked; };
+$('person').onchange = () => showPerson($('person').value);
+$('save').onclick = () => {
+  try {
+    ensure($('mode').value !== 'study' || $('consent').checked,'请先确认已征得同意。');
+    ensure(!clock,'请先完成或停止计时。');
+    const measurements = (prefix, labels) => {
+      const fields = labels.map((_,i) => $(prefix+i));
+      return fields.every(f => !f.value && !f.validity.badInput) ? null : fields.map(f => f.valueAsNumber);
+    };
+    const existing = cohort.get($('person').value);
+    ensure(existing || cohort.size < 500, '每组最多 500 人，请导出后新开一组。');
+    const row = { id:existing?.id ?? crypto.randomUUID().replaceAll('-','').slice(0,12), start: existing?.start ?? today,
+      order:existing?.order ?? cohort.size%2, pairs:readPairs(), limits:sizes.map((_,i) => $('limit'+i).value),
+      tasks:tasks.map((_,i) => $('task'+i).value), barrier:$('barrier').value, seconds:$('seconds').valueAsNumber,
+      stages:measurements('stage',stages), steps:measurements('steps',counters),
+      repeat:$('repeat').value, again:$('again').value ? $('again').valueAsNumber : null,
+      review:$('review').value, d7:$('d7').value, d28:$('d28').value };
+    if ($('extraOnly').checked) Object.assign(row, { tasks:null, seconds:null, stages:null, steps:null, again:null,
+      repeat:outcomes[0], review:outcomes[0], barrier:barriers[0] });
+    validate(row);
+    add(row);
+    showPerson(row.id);
+    $('message').textContent = '已记录 '+row.id+'。请下载进度并保留编号供复访。';
+  } catch (error) { $('message').textContent = error.message; }
+};
+$('download').onclick = () => {
+  const data = { version:5, mode:$('mode').value, rows:[...cohort.values()] };
+  download('复盘观察-'+$('mode').selectedOptions[0].text+'-'+today+'.json',JSON.stringify(data),'application/json');
+};
+$('restore').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const file = $('file').files[0];
+  $('file').value = '';
+  if (!file) return;
+  try {
+    ensure(file.size <= 2*1024*1024);
+    const data = JSON.parse(await file.text());
+    ensure(data && Object.keys(data).sort().join() === 'mode,rows,version' && [1,2,3,4,5].includes(data.version)
+      && data.mode === $('mode').value && !cohort.size && Array.isArray(data.rows)
+      && data.rows.length > 0 && data.rows.length <= 500);
+    if (data.version === 1) {
+      data.rows = data.rows.map(row => {
+        ensure(row && Object.keys(row).sort().join() === 'barrier,d28,d7,id,review,seconds,start,tasks');
+        return {...row,stages:null,steps:null,repeat:outcomes[0],again:null};
+      });
+    }
+    if (data.version < 3) {
+      data.rows = data.rows.map((row,i) => {
+        ensure(row && Object.keys(row).sort().join() === 'again,barrier,d28,d7,id,repeat,review,seconds,stages,start,steps,tasks');
+        return {...row,order:i%2,pairs:[[null,null],[null,null]]};
+      });
+    }
+    if (data.version < 4) {
+      for (const row of data.rows) {
+        ensure(Array.isArray(row.pairs) && row.pairs.length === 2 && !Object.hasOwn(row,'limits'));
+        row.limits = [limits[0],limits[0]];
+        row.pairs.push(...scenes.slice(2).map(() => [null,null]));
+      }
+    }
+    if (data.version < 5) {
+      for (const row of data.rows) {
+        ensure(Array.isArray(row.limits) && row.limits.length === 2 && Array.isArray(row.pairs));
+        ensure(row.tasks !== null || windows.every(day => row['d'+day] === visits[0]));
+        row.limits.push(limits[0]);
+        for (const pair of row.pairs.slice(2)) {
+          for (const item of pair) {
+            if (item === null) continue;
+            ensure(!Object.hasOwn(item,'impact'));
+            item.impact = '未核实';
+          }
+        }
+      }
+    }
+    data.rows.forEach(validate);
+    ensure(new Set(data.rows.map(r => r.id)).size === data.rows.length);
+    data.rows.forEach(add);
+    showPerson(data.rows[0].id);
+  } catch {
+    $('message').textContent = '未载入。请在空表中选择同类进度，核对文件、编号和日期。';
+  }
+};
+showPerson('');
+</script>
+</html>

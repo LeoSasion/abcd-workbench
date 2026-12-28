@@ -20,7 +20,7 @@ export function RuleFields({ inputs, errors, disabled, days, onChange }: {
           {errors[key] && <small id={key + '-error'} role="alert">{errors[key]}</small>}
         </label>)}
     </div>
-    <small>降幅达到阈值时预警。只比较两期均有交易且前期净值为正的数据，店铺按编号匹配。</small>
+    <small>降幅达到阈值时预警。只比较两期每天均有交易、前期净值为正的对象，店铺按编号匹配。</small>
   </section>;
 }
 
@@ -44,7 +44,7 @@ export function ReviewTrackingPanel({ data }: { data: ReturnType<typeof tracking
       </div>
     </>}
     {!!alerts.length && <div className="apparel-heading">
-      <strong>经营预警</strong><small>仅比较两期都有交易且前期净值为正的数据</small>
+      <strong>经营预警</strong><small>两期各需 {days} 天交易记录，前期净值须为正。单店分别核对。</small>
     </div>}
     {alerts.map(({ text, hit }) => <p key={text} className={hit ? 'apparel-alert' : undefined}>{text}</p>)}
     {!!shops.length && <>

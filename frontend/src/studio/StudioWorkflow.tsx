@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState } from 'react';
 import { IconArrowRight, IconGridView, IconFilter, IconApps, IconSearch } from '@douyinfe/semi-icons';
 import { workflowChecks, type AssetCheck, type CheckGroup } from './workflowChecks';
 import Button from '../Button';
@@ -7,8 +7,7 @@ import type { ImportFollowUpTarget } from '../importJobModel';
 import type { DashboardDataPayload } from '../types';
 import type { Area, OpenAsset } from '../workspaceNavigation';
 
-export default function StudioWorkflow({ payload, openAsset, openTable, onReview, navigate, guidance }: {
-  guidance: ReactNode;
+export default function StudioWorkflow({ payload, openAsset, openTable, onReview, navigate }: {
   payload: DashboardDataPayload; openAsset: OpenAsset; openTable: (target: ImportFollowUpTarget) => void;
   onReview: () => void; navigate: (area: Area) => void;
 }) {
@@ -42,13 +41,13 @@ export default function StudioWorkflow({ payload, openAsset, openTable, onReview
   const top = checks[0];
   const problems = checks.length - pending.length;
   return <>
-    {problems > 0 ? <div className="workflow-hero su-priority">
+    {problems > 0 && <div className="workflow-hero su-priority">
       <div>
         <strong>{problems} 项配置需要修复</strong>
         <p>建议先核对{top.group}「{top.title}」{top.affected?.length ? '，影响 ' + top.affected.length + ' 个看板组件。' : '。' + top.reason}</p>
       </div>
       <Button theme="solid" onClick={() => open(top)}>查看{top.group}<IconArrowRight aria-hidden="true" /></Button>
-    </div> : guidance}
+    </div>}
     <div className="su-flow">
     <section className="su-inventory" aria-label="资产核对">
       <header>

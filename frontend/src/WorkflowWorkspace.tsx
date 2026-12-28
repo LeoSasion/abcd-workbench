@@ -1,5 +1,5 @@
 import { useStudio } from './InterfaceMode';
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import Button from './Button';
 import Tag from '@douyinfe/semi-ui/lib/es/tag';
 import { formatCompactNumber } from './dashboardModel';
@@ -9,16 +9,24 @@ import { buildRelationshipGraphEdges } from './metadataImpact';
 import type { DashboardDataPayload } from './types';
 import { WorkspaceContextStrip } from './WorkspaceContextStrip';
 import type { LastReport } from './apparelApi';
+import type { ReviewQuestion } from './ReviewQuestions';
+import type { ReviewDraft } from './DailyReview';
+import type { Lookup } from './ReviewLookup';
+import { DailyWorkbench, type ReviewFocus, type ReviewSnapshot } from './DailyWorkbench';
 import { dashboardDataRevision } from './dashboardMetricValue';
 import { isWorkspaceTableModule, type Area, type OpenAsset, type PanelKind } from './workspaceNavigation';
 
 const StudioWorkflow = lazy(() => import('./studio/StudioWorkflow'));
 const ApparelReport = lazy(() => import('./ApparelReport'));
 const DailyReview = lazy(() => import('./DailyReview'));
+const ReviewLookup = lazy(() => import('./ReviewLookup'));
+const ReviewReceipts = lazy(() => import('./ReviewReceipts'));
+type UpdateRequest = { userWorkspaceKey: string; workspaceKey: string; tableKeys: string[] };
+type ReportKind = 'manual' | 'daily' | ReviewQuestion;
 
 export function WorkflowWorkspace({
   payload, openAsset,
-  lastReport, onReport,
+  lastReport, onReport, reviewRequest, onReviewHandled, reviewMember,
   readOnly = false,
   onNavigate,
   openPanel,
@@ -30,6 +38,9 @@ export function WorkflowWorkspace({
   payload: DashboardDataPayload;
   openAsset: OpenAsset;
   lastReport?: LastReport;
+  reviewRequest?: UpdateRequest;
+  reviewMember: string;
+  onReviewHandled?: () => void;
   onReport: (input: LastReport) => void;
   readOnly?: boolean;
   onNavigate: (area: Area) => void;
@@ -50,9 +61,34 @@ export function WorkflowWorkspace({
   const viewCount = payload.config.tableViews.length;
   const dashboardCount = payload.config.dashboards.length;
   const widgetCount = payload.config.dashboardModules.length;
-  const [report, setReport] = useState<'manual' | 'daily'>();
-  const closeReport = () => setReport(undefined);
+  const revision = useMemo(() => dashboardDataRevision(payload), [payload]);
+  const [snapshot, setSnapshot] = useState<ReviewSnapshot>();
+  const [screen, open] = useState<{ kind: ReportKind; focus?: ReviewFocus; updated?: string[];
+    resume?: ReviewDraft; paused?: boolean }>();
+  const [lookup, inspectOriginal] = useState<Lookup>();
+  const report = screen?.paused ? undefined : screen?.kind;
+  const setReport = (kind: ReportKind) => open({ kind });
+  const handled = useRef<UpdateRequest>();
+  useEffect(() => {
+    if (!reviewRequest || handled.current === reviewRequest) return;
+    handled.current = reviewRequest;
+    const { userWorkspaceKey, workspaceKey, tableKeys } = reviewRequest;
+    if (userWorkspaceKey && workspaceKey && userWorkspaceKey === payload.workspace?.userWorkspaceKey
+      && workspaceKey === payload.workspace.key && tableKeys.length) {
+      const updated = [...new Set(tableKeys)];
+      open(current => current?.paused ? { ...current, paused: false, updated } : { kind: 'daily', updated });
+    }
+    onReviewHandled?.();
+  }, [reviewRequest, payload.workspace, onReviewHandled]);
+  const closeReport = () => open(undefined);
+  const checkJobs = (table: string, job: string) => inspectOriginal({ table, job });
   const importSource = readOnly ? undefined : () => { closeReport(); openPanel('tableImport'); };
+  const inspect = (key: string) => {
+    const table = tableModules.find(t => t.tableKey === key);
+    if (!table) return;
+    closeReport();
+    onOpenTable({ tableKey: key, moduleKey: table.moduleKey, tableName: table.name }, readOnly ? undefined : 'tableFields');
+  };
   const latestJob = payload.config.importJobs?.find(job =>
     jobIsSuccessful(job) && tableModules.some(item => item.tableKey === job.tableKey));
   const latestPostImport = latestJob ? jobImportResult(latestJob)?.postImportRecommendations : undefined;
@@ -164,18 +200,30 @@ export function WorkflowWorkspace({
       <div className="workspace-toolbar">
         <div className="toolbar-title">
           <span>工作流</span>
-          <h1>{studio ? '经营工作台' : '从数据到看板'}</h1>
+          <h1>经营工作台</h1>
         </div>
         <div className="toolbar-actions">
+          {screen?.paused && <Button onClick={() => open({ ...screen, paused: false })}>返回原复盘</Button>}
           <Button onClick={() => setReport('manual')}>服装经营分析</Button>
-          <Button theme="solid" onClick={() => setReport('daily')}>日常复盘</Button>
+          <Button theme={tableModules.length ? 'solid' : undefined} onClick={() => setReport('daily')}>日常复盘</Button>
         </div>
       </div>
       {report && <Suspense fallback={<span role="status">正在加载经营分析…</span>}>
-        {report === 'daily'
-          ? <DailyReview key={dashboardDataRevision(payload)} payload={payload} readOnly={readOnly} onClose={closeReport} onImport={importSource} />
-          : <ApparelReport key={dashboardDataRevision(payload)} payload={payload} readOnly={readOnly}
+        {report !== 'manual'
+          ? <DailyReview key={revision} payload={payload} readOnly={readOnly} onClose={closeReport} member={reviewMember}
+            dataRevision={revision} onSnapshot={setSnapshot} focus={screen?.focus} updated={screen?.updated} onJobs={checkJobs}
+            question={report === 'daily' ? undefined : report} onSource={table => inspectOriginal({ table })}
+            resume={screen?.resume}
+            onResumeHandled={draft => open(current => current?.resume === draft ? { ...current, resume: undefined } : current)}
+            onImport={readOnly ? undefined : resume => {
+              open({ kind: report, resume, paused: true });
+              openPanel('tableImport');
+            }} />
+          : <ApparelReport key={revision} payload={payload} readOnly={readOnly}
             onImport={importSource} lastReport={lastReport} onReport={onReport} onClose={closeReport} />}
+      </Suspense>}
+      {lookup && <Suspense fallback={<span role="status">正在核对原始记录…</span>}>
+        <ReviewLookup payload={payload} lookup={lookup} close={() => inspectOriginal(undefined)} inReview={!!report} />
       </Suspense>}
       <WorkspaceContextStrip
         className="workflow-context-strip"
@@ -188,13 +236,21 @@ export function WorkflowWorkspace({
           { label: '仪表盘', value: dashboardCount },
         ]}
       >
-        <Tag className="bi-info-tag">分析流程</Tag>
-        <span className="workspace-context-description">从数据到看板的资产准备度</span>
+        <div className="workflow-hero-actions" role="group" aria-label="从经营问题开始">
+          <Button size="small" onClick={() => setReport('orders')}>订单量怎么变了？</Button>
+          <Button size="small" onClick={() => setReport('sales')}>哪些商品在退款？</Button>
+          <Button size="small" onClick={() => setReport('apparel')}>净销售额为什么变了？</Button>
+        </div>
       </WorkspaceContextStrip>
-      {studio ? <Suspense fallback={guidance}>
-        <StudioWorkflow guidance={guidance} payload={payload} openAsset={openAsset} openTable={onOpenTable}
+      {!report && !readOnly && reviewMember && payload.workspace && <Suspense fallback={null}>
+        <ReviewReceipts member={reviewMember} scope={{ userWorkspaceKey: payload.workspace.userWorkspaceKey, workspaceKey: payload.workspace.key }} />
+      </Suspense>}
+      <DailyWorkbench payload={payload} dataRevision={revision} snapshot={snapshot}
+        onSource={inspect} onImport={importSource} onJobs={checkJobs} onReview={focus => open({ kind: 'daily', focus })} />
+      {studio && <Suspense fallback={null}>
+        <StudioWorkflow payload={payload} openAsset={openAsset} openTable={onOpenTable}
           onReview={() => setReport('daily')} navigate={onNavigate} />
-      </Suspense> : guidance}
+      </Suspense>}
       {latestFollowUpTarget && (
         <div className="workflow-followup-card">
           <div className="workflow-followup-copy">
@@ -216,8 +272,9 @@ export function WorkflowWorkspace({
           </div>
         </div>
       )}
-      <details className="workflow-process-disclosure" open={!tableModules.length}>
+      <details className="workflow-process-disclosure">
         <summary>完整分析流程 · 7 个阶段</summary>
+      {guidance}
       <div className="workflow-steps">
         {steps.map((step) => (
           <article key={step.key} className={`workflow-step ${step.tone}`}>

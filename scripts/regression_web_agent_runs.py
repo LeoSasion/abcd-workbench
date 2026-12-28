@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 
@@ -607,9 +609,27 @@ with tempfile.TemporaryDirectory(prefix="abcd-web-agent-runs-") as temp_dir:
         role="owner",
     )
     scheduler.submit(cancel_task)
-    canceled = scheduler.cancel(
-        "user-a", "sandbox-a", "run_unified_cancel", actor="owner-a", role="owner",
-    )
+    waiting = Event()
+    wait_for_change = store._settled.wait
+
+    def observe_wait(timeout):
+        waiting.set()
+        return wait_for_change(timeout)
+
+    with (
+        ThreadPoolExecutor(max_workers=1) as executor,
+        patch.object(store._settled, "wait", side_effect=observe_wait),
+        patch.object(store._settled, "notify_all", wraps=store._settled.notify_all) as notified,
+    ):
+        waiter = executor.submit(
+            scheduler.wait, "user-a", "sandbox-a", cancel_task.operation_key, actor="owner-a", role="owner", timeout=5,
+        )
+        assert waiting.wait(4)
+        canceled = scheduler.cancel(
+            "user-a", "sandbox-a", cancel_task.operation_key, actor="owner-a", role="owner",
+        )
+        notified.assert_called_once()
+        assert waiter.result(timeout=5) == canceled
     assert canceled["status"] == RUN_CANCELED and canceled["cancelRequested"] is True
     assert scheduler.cancel(
         "user-a", "sandbox-a", "run_unified_cancel", actor="owner-a", role="owner",
@@ -620,6 +640,23 @@ with tempfile.TemporaryDirectory(prefix="abcd-web-agent-runs-") as temp_dir:
         assert str(error) == "任务已取消"
     else:
         raise AssertionError("a canceled run must still reject progress with the cancellation signal")
+
+    # A different store cannot notify the waiting instance. Its committed
+    # receipt must still be found by re-reading the scoped row.
+    peer_task = replace(cancel_task, operation_key="peer_cancel", request_id="peer_cancel")
+    peer_context, _ = store.submit(peer_task)
+    peer_store = WebAgentRunStore(durable_path, "user-a", "sandbox-a")
+    waiting.clear()
+    with (
+        ThreadPoolExecutor(max_workers=1) as executor,
+        patch.object(store._settled, "wait", side_effect=observe_wait),
+        patch.object(store._settled, "notify_all", wraps=store._settled.notify_all) as notified,
+    ):
+        waiter = executor.submit(peer_context.wait, timeout=5)
+        assert waiting.wait(4)
+        peer_result = peer_store.cancel(peer_task.operation_key)
+        assert waiter.result(timeout=5) == peer_result and peer_result["status"] == RUN_CANCELED
+        notified.assert_not_called()
 
     timeout_task = TaskSpec.create(
         operation_key="run_unified_timeout",
@@ -695,13 +732,20 @@ with tempfile.TemporaryDirectory(prefix="abcd-web-agent-runs-") as temp_dir:
     queued_task = replace(
         timeout_task, operation_key="run_unified_queued_timeout", request_id="request_unified_queued_timeout",
     )
-    scheduler.submit(queued_task)
+    # A run queued near the end of a second must still get its full budget.
+    submitted_at = created_at.replace(microsecond=987654)
+    RunClock.current = submitted_at
+    with patch("web_agent.runs.datetime", RunClock):
+        scheduler.submit(queued_task)
     queued_context = scheduler.context(
         "user-a", "sandbox-a", queued_task.operation_key, actor="owner-a", role="owner",
     )
-    created_at = datetime.fromisoformat(queued_context.public()["queuedAt"])
-    RunClock.current = created_at + timedelta(seconds=queued_task.timeout_seconds)
+    deadline = submitted_at + timedelta(seconds=queued_task.timeout_seconds)
     with patch("web_agent.runs.datetime", RunClock):
+        RunClock.current = deadline - timedelta(microseconds=1)
+        queued_context.check_canceled()
+        assert datetime.fromisoformat(queued_context.public()["queuedAt"]) == submitted_at
+        RunClock.current = deadline
         try:
             queued_context.start()
         except OperationTimedOut as error:

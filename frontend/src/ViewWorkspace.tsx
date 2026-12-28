@@ -1,4 +1,4 @@
-import { useDeferredValue, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import Button from './Button';
 import Input from '@douyinfe/semi-ui/lib/es/input';
 import Select from '@douyinfe/semi-ui/lib/es/select';
@@ -21,7 +21,7 @@ import {
   getFieldValueProfile,
   relationshipFieldSemantic,
 } from './fieldSemantics';
-import { exportDetailCsv } from './detailCsvExport';
+import { detailExportRange, exportDetailCsv } from './detailCsvExport';
 import {
   getCalculatedFieldsForTable,
   getFieldConfigMap,
@@ -32,6 +32,7 @@ import { TablePaginationControls } from './TablePaginationControls';
 import { ExportOperationFeedback, QueryOperationFeedback } from './OperationFeedback';
 import { isActiveOperationStatus } from './operationStatus';
 import { useOperationRequest } from './useOperationRequest';
+import { useCsvDelivery } from './CsvHandoff';
 import { useViewDraftReceipt } from './useViewDraftReceipt';
 import { getPayloadRequestScopeKey } from './workspaceClient';
 import type {
@@ -39,7 +40,7 @@ import type {
   DashboardFilterRule,
   TableQueryRequest,
 } from './types';
-import { TABLE_QUERY_EXPORT_LIMIT, usePaginatedTableQuery } from './useTableQueryResult';
+import { usePaginatedTableQuery } from './useTableQueryResult';
 import { dashboardDataRevision } from './dashboardMetricValue';
 import { RepairSearchColumns, ViewSearchConditions } from './ViewSearchConditions';
 import { detailViewIssue, getViewColumns, getViewFilters, getViewSearch, getViewSearchScope, getViewSort } from './viewModel';
@@ -214,7 +215,8 @@ function DetailViewWorkspace({
   const [fitHeader, setFitHeader] = useState(false);
   const [fitCells, setFitCells] = useState(false);
   const [forcedFitColumn, setForcedFitColumn] = useState('');
-  const exportRequest = useOperationRequest('view-export');
+  const exportRequest = useCsvDelivery(useOperationRequest('view-export'));
+  const [packaged, setPackaged] = useState(false);
   const exportingView = isActiveOperationStatus(exportRequest.status);
   const [configTab, setConfigTab] = useState<'fields' | 'filters' | 'sort'>('fields');
   const [draggedColumn, setDraggedColumn] = useState('');
@@ -297,15 +299,17 @@ function DetailViewWorkspace({
       columns: visibleColumns,
       filters: viewFilters,
       sort: viewSort,
-      search: deferredSearch,
+      search: deferredSearch.trim(),
       ...scope,
     } : null
   ), [deferredSearch, scope, issue, view.tableKey, viewFilters, viewSort, visibleColumns]),
   [deferredSearch, scope, view.viewKey, viewFilters, viewSort, visibleColumns], dashboardDataRevision(payload));
   const confirmed = !issue && search === deferredSearch && !query.hasPreviousResult && query.status === 'succeeded'
     ? query.result : null;
+  useEffect(() => exportRequest.abandon, [exportRequest.abandon, confirmed?.queryVersion]);
   const totalRows = confirmed?.totalRows ?? payload.summary.tableCounts[view.tableKey] ?? 0;
   const filteredRows = confirmed?.filteredRows ?? 0;
+  const range = detailExportRange(filteredRows);
   const previewRows = confirmed?.rows ?? [];
   const previewColumnWidths = useMemo(() => new Map(visibleColumns.map((column) => {
     const fitColumnCells = fitCells || forcedFitColumn === column;
@@ -440,12 +444,13 @@ function DetailViewWorkspace({
     setDraftSortField(column);
     setDraftSortDirection(nextSortDirection(currentSort, column));
   }
-  async function exportViewRows() {
+  async function exportViewRows(bundle = packaged) {
     if (!confirmed || !filteredRows || exportingView) return;
     if (!visibleColumns.length) {
       Toast.warning('当前视图没有可导出的字段');
       return;
     }
+    setPackaged(bundle);
     const outcome = await exportDetailCsv(exportRequest, payload, {
       tableKey: view.tableKey,
       columns: visibleColumns,
@@ -457,8 +462,8 @@ function DetailViewWorkspace({
       fileName: `${view.name}_匹配明细`,
       success: (count) => `已导出 ${count} 行视图匹配数据`,
       failure: '导出视图失败',
-    }, confirmed);
-    if (outcome === 'stale') query.retry();
+    }, confirmed, bundle);
+    if (outcome === 'stale') query.restart();
   }
   function resetDraftConfig() {
     const savedSort = getViewSort(view, columns, true)?.[0];
@@ -558,12 +563,16 @@ function DetailViewWorkspace({
                 className="table-action-button primary"
                 aria-busy={exportingView}
                 disabled={exportingView || !visibleColumns.length || !filteredRows}
-                title={`导出全部匹配结果，最多 ${formatCompactNumber(TABLE_QUERY_EXPORT_LIMIT)} 行`}
-                onClick={exportViewRows}
+                title={range.title}
+                onClick={() => void exportViewRows(false)}
               >
                 <IconDownload aria-hidden="true" />
-                <span>导出</span>
+                <span>{range.label}</span>
               </button>
+              <button type="button" className="table-action-button"
+                disabled={exportingView || !visibleColumns.length || !filteredRows}
+                title={range.title + '，含复算值和交接说明（ZIP）'}
+                onClick={() => void exportViewRows(true)}>下载交接包</button>
             </div>
           </div>
           <ViewSearchConditions scope={scope} onChange={setScope} />

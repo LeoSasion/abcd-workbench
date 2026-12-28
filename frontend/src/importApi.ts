@@ -11,6 +11,7 @@ import type {
   ScopedRequestOptions,
 } from './types';
 import type { WorkspaceSnapshotInfo } from './workspaceSnapshotApi';
+import type { ImportUpdateIntent } from './importUpdateApi';
 
 export type ImportUploadReceipt = {
   uploadToken: string;
@@ -23,7 +24,8 @@ export type ImportUploadReceipt = {
   expiresAt: string;
 };
 
-export type { PersistentImportJobStatus };
+export type { PersistentImportJobStatus, ImportUpdateIntent };
+export type { ImportUpdateBatch, ImportUpdateItem } from './importUpdateApi';
 
 export type ImportSchemaChangePreview = {
   kind: 'replace-schema' | string;
@@ -66,7 +68,10 @@ export type PersistentImportJob = {
   progress: number | null;
   message: string;
   tableKey: string;
+  uniqueFields?: string[];
+  conflictRule?: ImportConflictRule;
   batchKey?: string;
+  updateBatch?: ImportUpdateIntent;
   planDigest: string;
   preview?: ImportJobPreview;
   result?: Record<string, unknown>;
@@ -100,6 +105,7 @@ export type ImportJobSpec = {
   uniqueFields?: string[];
   conflictRule?: ImportConflictRule;
   batchKey?: string;
+  updateBatch?: ImportUpdateIntent;
   requestKey?: string;
 };
 
@@ -283,6 +289,30 @@ export async function fetchImportJob(
     signal: options.signal,
   }, '导入任务状态加载失败', { scope: options.requestScope });
   return jobReceipt(await parseJsonResponse(response, '导入任务状态加载失败'), options, jobKey);
+}
+
+export type ImportMergeSample = {
+  rowNumber: number;
+  action: 'insert' | 'overwrite' | 'fillEmpty' | 'keepExisting' | 'unchanged' | 'abort';
+  keys: { field: string; value: string | null }[];
+  changes: { field: string; before: string | null; after: string | null }[];
+  moreChanges: number;
+};
+
+export async function fetchMergeReview(
+  jobKey: string,
+  planDigest: string,
+  options: ScopedRequestOptions,
+): Promise<ImportMergeSample[]> {
+  const response = await request(`/api/import-jobs/${encodeURIComponent(jobKey)}?mergeReview=${encodeURIComponent(planDigest)}`, {
+    signal: options.signal,
+  }, '合并差异加载失败', { scope: options.requestScope });
+  const review = await parseJsonResponse<Pick<PersistentImportJob, 'jobKey' | 'planDigest' | 'workspaceKey' | 'userWorkspaceKey'>
+    & { rows: ImportMergeSample[] }>(response, '合并差异加载失败');
+  if (!options.requestScope || review.jobKey !== jobKey || review.planDigest !== planDigest
+    || review.userWorkspaceKey !== options.requestScope.userWorkspaceKey || review.workspaceKey !== options.requestScope.workspaceKey
+    || !Array.isArray(review.rows)) throw new Error('差异与当前合并预演不一致，请重新预演。');
+  return review.rows;
 }
 
 export async function commitImportJob(

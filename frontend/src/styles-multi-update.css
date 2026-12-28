@@ -1,0 +1,50 @@
+.multi-update-row {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding-block: 14px;
+  border-top: 1px solid var(--bi-border);
+  color: var(--bi-text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.multi-update-row > span { color: var(--bi-muted); font-size: 12px; }
+.multi-update-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 10px;
+}
+.multi-update-fields label { min-width: 0; display: grid; gap: 4px; align-content: start; }
+.multi-update-fields .semi-select { width: 100%; min-width: 0; }
+.multi-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.multi-update-actions > strong { min-width: 0; flex: 1; }
+.multi-update-overview { color: var(--bi-text); font-size: 13px; }
+.multi-update-overview summary { cursor: pointer; }
+.multi-update-overview > div { max-height: 168px; overflow: auto; }
+.multi-update-overview button {
+  display: block;
+  width: 100%;
+  padding: 7px 4px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  color: var(--bi-accent);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.multi-update-overview button:hover { background: var(--bi-accent-soft); }
+.update-batches { display: grid; min-width: 0; gap: 8px; color: var(--bi-text); font-size: 13px; overflow-wrap: anywhere; }
+.update-batches summary { cursor: pointer; padding-block: 5px; }
+.update-batches .multi-update-actions { justify-content: flex-start; padding-block: 4px; }
+.update-batches .multi-update-actions > span { flex: 1 1 200px; min-width: 0; }
+.update-batches input { min-width: 0; max-width: 100%; }
+.update-reselect { position: relative; color: var(--bi-accent); cursor: pointer; padding: 4px; }
+.update-reselect input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.update-reselect:focus-within { outline: 2px solid var(--bi-accent); }

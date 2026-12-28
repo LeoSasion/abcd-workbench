@@ -1,9 +1,11 @@
 """Read-only settlement review. Each amount is counted at its source grain, in fen."""
 from collections import Counter
 import trade_history_store as store
-from apparel_metrics import _DATE_BOUNDS, shanghai_day_sql
+from apparel_metrics import _DATE_BOUNDS, shanghai_day_sql, shanghai_timestamp_sql
 from bi_metadata import get_table_modules
 from calculated_fields import has_talent_map_table
+from import_merge_review import MISSING_ID_SQL, shop_fields
+from import_update_batch import pending_updates
 from sqlite_helpers import quote_identifier as q, table_columns
 from workspace_schema import TALENT_MAP_TABLE
 
@@ -14,26 +16,127 @@ NEEDED = {
     "sales": "店铺标记 售后单号 订单号 商品单号 商品ID 商家编码 售后状态 退商品金额（元）",
     "funds": "店铺标记 售后编号 订单号 子订单号 商品ID 动账方向 动账金额 达人ID 达人名称",
 }
+# Use the final status in both daily and full reviews. A substring also
+# matches negations and provisional states such as “退款成功待确认”.
+REFUND_SUCCESS_SQL = """regexp_matches(TRIM("售后状态"), '(^|[，,；;：:、|])[[:space:]]*退款成功$')"""
 
 
 def _tables(db, selection):
     if not isinstance(selection, dict) or set(selection) != set(NEEDED):
         raise ValueError("请选择订单、售后和资金表")
+    return review_tables(db, selection, NEEDED)
+
+
+def review_tables(db, selection, required):
+    """Validate only the roles selected by a trusted review mode."""
     valid = {m["tableKey"] for m in get_table_modules(db)} - {TALENT_MAP_TABLE}
     if (any(not isinstance(t, str) or t not in valid for t in selection.values())
-            or len(set(selection.values())) != 3):
-        raise ValueError("请选择本工作区内三张不同的业务表")
-    for kind, table in selection.items():
-        missing = set(NEEDED[kind].split()) - set(table_columns(db, table))
+            or len(set(selection.values())) != len(selection)):
+        raise ValueError("请为每项选择本工作区内不同的业务表")
+    columns = {kind: table_columns(db, table) for kind, table in selection.items()}
+    for kind, fields in columns.items():
+        missing = set(required[kind].split()) - set(fields)
+        if shop_fields(fields)[0]:
+            missing.discard("店铺标记")
         if missing:
             raise ValueError("所选原表缺少 " + "、".join(sorted(missing)))
-    return {key: q(table) for key, table in selection.items()}
+    return shop_sources(selection, columns)
 
 
 def _key(column):
     # Keep identifiers as text. Do not turn missing codes into a common join key.
-    value = f'TRIM("{column}")'
-    return f"CASE WHEN {value} NOT IN ('', '-', '--', '0', '/') THEN {value} END"
+    value = f'TRIM({q(column)})'
+    return f"CASE WHEN {value} NOT IN {MISSING_ID_SQL} THEN {value} END"
+
+
+def identity_fields(columns):
+    """Canonical headers for the raw values behind an internal shop key."""
+    ids, _, platforms, platform_id = shop_fields(columns)
+    platform = ["平台编号" if platform_id else "平台名称"] if platforms else []
+    return [*platform, "店铺编号" if ids else "店铺标记"]
+
+
+def history_fields(db, selection):
+    orders, sales = (identity_fields(table_columns(db, selection[k])) for k in ("orders", "sales"))
+    return orders if orders == sales else []
+
+
+def paused_sections(db, selection):
+    """The full review and subsequent evidence requests share the daily batch boundary."""
+    pending = {item["tableKey"] for item in pending_updates(db, selection)}
+    if not pending:
+        return {}
+    names = {"orders": "订单", "sales": "售后", "funds": "资金"}
+    missing = {k for k, table in selection.items() if table in pending}
+    # Historical supplements also depend on fund dates. With no such pool
+    # the current order/refund match can still be checked independently.
+    needs = {"settlements": ("sales", "funds"), "hosts": ("orders", "funds"),
+             "history": tuple(names), "refunds": ("orders", "sales")}
+    if "funds" in missing and store.pool(db, selection["orders"])[1]:
+        needs["refunds"] = needs["history"]
+    return {section: "、".join(names[k] for k in keys if k in missing) + "更新未齐，请先核对原导入任务"
+            for section, keys in needs.items() if missing.intersection(keys)}
+
+
+def _agreed(fields):
+    # No coalescing a missing identifier with a label, or choosing one
+    # conflicting column by its physical position in the import.
+    if not fields:
+        return "NULL::VARCHAR"
+    first, *rest = map(_key, fields)
+    if not rest:
+        return first
+    return "CASE WHEN " + " AND ".join(f"({first})=({v})" for v in rest) + f" THEN {first} END"
+
+
+def shop_sources(selection, columns):
+    """Scope all joins, history, aliases and review dimensions to the same identity.
+
+    Missing or contradictory IDs retain otherwise valid transaction amounts.
+    A NULL shop cannot match another NULL, nor can a marker match an ID.
+    """
+    sources = {}
+    for role, table in selection.items():
+        ids, _, platforms, platform_id = shop_fields(columns[role])
+        tagged = "店铺标记" in columns[role]
+        marker = _key("店铺标记") if tagged else "NULL::VARCHAR"
+        shop = _agreed(ids) if ids else marker
+        platform = _agreed(platforms)
+        parts = ""
+        if role == "sales":
+            # The downloadable workbook needs the original text components.
+            # Never use a formatted key as a human-entered store marker.
+            parts = f"[{platform + ',' if platforms else ''}{shop}] AS __shop_parts, "
+        if platforms:
+            label = ("平台编号" if platform_id else "平台名称") + ("与店号" if ids else "与标记")
+            shop = (f"CASE WHEN ({platform}) IS NOT NULL AND ({shop}) IS NOT NULL "
+                    f"THEN '{label} ' || to_json([{platform},{shop}])::VARCHAR END")
+        elif ids:
+            shop = f"'店铺编号 · ' || ({shop})"
+        else:
+            # Reserve the numbered and platform namespaces even for a legacy
+            # marker that happens to look like one of the generated keys.
+            shop = (f"CASE WHEN regexp_matches({marker}, '^(店铺编号 · |平台(编号|名称)与(店号|标记) |标记 · )') "
+                    f"THEN '标记 · ' || ({marker}) ELSE {marker} END")
+        columns_sql = '* EXCLUDE ("店铺标记")' if tagged else '*'
+        keep = "TRUE" if ids or platforms else f"({marker}) IS NOT NULL"
+        sources[role] = (f'(SELECT {shop} AS "店铺标记", {keep} AS __keep_shop_fact, '
+                         f'{parts}{columns_sql} FROM {q(table)})')
+    return sources
+
+
+def settlement_link(left, right):
+    """The persisted relationship must use the same keys as the verified hit count."""
+    ids, _, platforms, is_id = shop_fields(left)
+    other, _, scopes, other_id = shop_fields(right)
+    if is_id != other_id or (not ids and "店铺标记" not in left.intersection(right)):
+        return ()
+    fields = []
+    for a, b in ((ids, other), (platforms, scopes)):
+        if len(a) != len(b) or len(a) > 1:
+            return ()
+        fields.extend(zip(a, b))
+    return (*fields, *(LINK[1:] if ids else LINK))
 
 
 def _fen(column):
@@ -71,42 +174,60 @@ def _compatible(left, right):
     return f"({left}.sku IS NULL OR {right}.sku IS NULL OR {left}.sku={right}.sku)"
 
 
-def _successful_refunds(sales, date_column=None):
+def event_time(field):
+    # A date-only export has no clock evidence. Do not assume midnight.
+    if not field:
+        return "NULL::TIMESTAMP"
+    value = f"TRIM({q(field)})"
+    return f"CASE WHEN contains({value}, ':') THEN {shanghai_timestamp_sql(value)} END"
+
+
+def _successful_refunds(sales, date_column=None, *, parts=False):
     # A second status for the same ticket must prevent both assignment and
     # supplementation. QUALIFY checks success after counting all statuses.
     return f"""SELECT *, COUNT(*) OVER (PARTITION BY shop,ticket) copies
         FROM (SELECT {_flow_keys('sales')}, {_key('商家编码')} sku,
                      {_fen('退商品金额（元）')} amount, {optional_date(date_column)} applied,
-                     contains("售后状态",'退款成功') success FROM {sales}) tickets
+                     {event_time(date_column)} applied_at, {"__shop_parts," if parts else ""}
+                     {REFUND_SUCCESS_SQL} success FROM {sales}) tickets
         QUALIFY success"""
 
 
-def refunds(db, orders, sales):
+def refunds(db, orders, sales, *, dates=None, same_scope=True):
     # Aggregate both indexes BEFORE joining. A second candidate cannot multiply a refund.
+    submitted, applied = ((dates or {}).get(k) for k in ("orders", "sales"))
     rows = db.execute(f"""
-        WITH o AS (SELECT {_order_keys()}, {_key('商家编码')} sku FROM {orders}),
-        by_sku AS (SELECT shop, parent_id, product, sku, COUNT(*) n, MIN(line_id) only_line
+        WITH o AS (SELECT {_order_keys()}, {_key('商家编码')} sku, {optional_date(submitted)} placed,
+                         {event_time(submitted)} submitted_at FROM {orders}),
+        by_sku AS (SELECT shop, parent_id, product, sku, COUNT(*) n, MIN(line_id) only_line,
+                          MIN(placed) placed, MIN(submitted_at) submitted_at
                    FROM o GROUP BY ALL),
-        by_line AS (SELECT shop, parent_id, product, line_id, COUNT(*) n
-                    FROM o GROUP BY ALL),
+        by_line AS (SELECT shop, line_id, COUNT(*) n, MIN(parent_id) parent_id, MIN(product) product,
+                           MIN(sku) sku, MIN(placed) placed, MIN(submitted_at) submitted_at
+                    FROM o WHERE line_id IS NOT NULL GROUP BY ALL),
         parents AS (SELECT DISTINCT shop, parent_id FROM o),
-        numbered AS ({_successful_refunds(sales)}),
+        numbered AS ({_successful_refunds(sales, applied)}),
         scoped AS (
           SELECT s.amount, CASE
             WHEN s.shop IS NULL OR s.parent_id IS NULL OR s.product IS NULL THEN 'missing'
             WHEN s.ticket IS NULL THEN 'noTicket'
             WHEN s.copies > 1 THEN 'duplicate'
+            WHEN NOT {same_scope} THEN 'scope'
             WHEN p.parent_id IS NULL THEN 'noParent'
-            WHEN a.n=1 AND (s.line_id IS NULL OR a.only_line IS NULL OR a.only_line=s.line_id) THEN 'primary'
-            WHEN b.n=1 AND a.n IS NULL THEN 'line'
-            WHEN b.n=1 AND a.n>1 THEN 'resolved'
-            WHEN a.n=1 THEN 'conflict'
-            WHEN a.n>1 OR b.n>1 THEN 'ambiguous'
+            WHEN b.n>1 THEN 'ambiguous'
+            WHEN (a.n=1 AND a.only_line<>s.line_id) OR (b.n=1 AND
+                (b.parent_id IS DISTINCT FROM s.parent_id OR b.product IS DISTINCT FROM s.product)) THEN 'conflict'
+            WHEN b.n=1 AND NOT {_compatible('s','b')} THEN 'sku'
+            WHEN IF(a.n=1,a.placed,b.placed)>s.applied OR
+                 IF(a.n=1,a.submitted_at,b.submitted_at)>s.applied_at THEN 'late'
+            WHEN a.n=1 THEN 'primary'
+            WHEN b.n=1 THEN IF(a.n>1,'resolved','line')
+            WHEN a.n>1 THEN 'ambiguous'
             ELSE 'noItem' END AS reason
           FROM numbered s
           LEFT JOIN parents p USING(shop,parent_id)
           LEFT JOIN by_sku a USING(shop,parent_id,product,sku)
-          LEFT JOIN by_line b USING(shop,parent_id,product,line_id))
+          LEFT JOIN by_line b ON b.shop=s.shop AND b.line_id=COALESCE(s.line_id,IF(a.n=1,a.only_line,NULL)))
         SELECT reason,COUNT(*),COALESCE(SUM(amount),0),COUNT(*)-COUNT(amount)
         FROM scoped GROUP BY reason ORDER BY reason
     """).fetchall()
@@ -119,9 +240,11 @@ def refunds(db, orders, sales):
 
 def settlement_hits(db, funds, sales):
     """Validate the proposed join against unique tickets in the selected store."""
+    tables = dict(funds=funds, sales=sales)
+    t = shop_sources(tables, {k: table_columns(db, v) for k, v in tables.items()})
     return db.execute(f"""
-        WITH f AS (SELECT {_flow_keys("funds")} FROM {q(funds)}),
-        s AS (SELECT {_flow_keys("sales")} FROM {q(sales)}),
+        WITH f AS (SELECT {_flow_keys("funds")} FROM {t["funds"]}),
+        s AS (SELECT {_flow_keys("sales")} FROM {t["sales"]}),
         unique_sales AS (SELECT * FROM s QUALIFY COUNT(*) OVER (PARTITION BY shop,ticket)=1)
         SELECT COUNT(*) FROM f JOIN unique_sales USING(shop,ticket,parent_id,line_id,product)
     """).fetchone()[0]
@@ -131,7 +254,7 @@ def settlements(db, funds, sales, *, with_scene=False):
     scene = """starts_with(TRIM("动账场景"),'退款')""" if with_scene else "FALSE"
     # Multiple money movements may reference one ticket. Count its refund only once.
     rows = db.execute(f"""
-        WITH s AS (SELECT {_flow_keys('sales')}, contains("售后状态",'退款成功') success,
+        WITH s AS (SELECT {_flow_keys('sales')}, {REFUND_SUCCESS_SQL} success,
                    {_fen('退商品金额（元）')} amount FROM {sales}),
         tickets AS (
             SELECT shop,ticket, COUNT(*) copies, MIN(parent_id) parent_id, MIN(line_id) line_id,
@@ -272,15 +395,16 @@ def optional_date(field):
     return f"CASE WHEN {value} {_DATE_BOUNDS} THEN {value} END"
 
 
-def gap_sources(orders, sales, funds, dates, pool):
+def gap_sources(orders, sales, funds, dates, pool, *, same_scope=True, export=False):
     # Same grain and exclusion order as refunds. Preserve an unknown date as unknown.
     return f"""o AS (
             SELECT {_order_keys()}, {optional_date(dates.get('orders'))} placed FROM {orders}),
         {_history_index(pool[0])},
         spans AS (SELECT shop,MIN(placed) first_day, MAX(placed) last_day FROM o GROUP BY shop),
-        numbered AS ({_successful_refunds(sales, dates.get('sales'))}),
+        numbered AS ({_successful_refunds(sales, dates.get('sales'), parts=export)}),
         missing AS (SELECT * FROM numbered ANTI JOIN o USING(shop,parent_id)
-                   WHERE copies=1 AND shop IS NOT NULL AND ticket IS NOT NULL AND parent_id IS NOT NULL AND product IS NOT NULL),
+                   WHERE {same_scope} AND copies=1 AND shop IS NOT NULL AND ticket IS NOT NULL
+                     AND parent_id IS NOT NULL AND product IS NOT NULL),
         f AS (SELECT {_flow_keys('funds')},{optional_date(dates.get('funds'))} day_hint FROM {funds}),
         clues AS (SELECT shop,parent_id,line_id,product,MIN(day_hint) day_hint
                   FROM f SEMI JOIN missing USING(shop,parent_id,line_id,product)
@@ -289,6 +413,7 @@ def gap_sources(orders, sales, funds, dates, pool):
             SELECT m.*,day_hint,first_day,last_day,
                 CASE WHEN {_compatible("m","h")} AND (h.placed IS NULL OR
                     ((m.applied IS NULL OR h.placed<=m.applied) AND (day_hint IS NULL OR h.placed=day_hint)))
+                    AND (h.submitted_at IS NULL OR m.applied_at IS NULL OR h.submitted_at<=m.applied_at)
                     THEN h.batch END batch
             FROM missing m LEFT JOIN historical h USING(shop,parent_id,line_id,product)
             LEFT JOIN clues USING(shop,parent_id,line_id,product) LEFT JOIN spans USING(shop)),
@@ -331,6 +456,9 @@ def missing_orders(db, orders, sales, funds, *, pool, dates, ledger):
 
 def review(db, selection, op):
     t = _tables(db, selection)
+    fields = history_fields(db, selection)
+    paused = paused_sections(db, selection)
+    dates = {k: v for k, v in DATES.items() if v in table_columns(db, selection[k])}
     pool = store.pool(db, selection["orders"])
     aliases = store.aliases(db, selection["orders"], selection["funds"])
 
@@ -338,14 +466,17 @@ def review(db, selection, op):
         op.check_canceled()
         op.progress("querying", percent, message)
         return fn(db, *(t[key] for key in keys), **options)
-    result = dict(settlements=step(5,"按售后单核对资金流水",settlements,"funds","sales",
-                                     with_scene="动账场景" in table_columns(db,selection["funds"])),
-                refunds=step(35,"核对原口径与子订单补充归因",refunds,"orders","sales"),
-                hosts=step(70,"复核主播映射和名称冲突",hosts,"orders","funds",aliases=aliases))
-    absent = next((g for g in result["refunds"]["groups"] if g["reason"] == "noParent"), None)
-    if absent:
-        dates = {k: v for k, v in DATES.items() if v in table_columns(db, selection[k])}
-        if pool[1] or dates:
-            result["missing"] = step(90, "按申请月份核对缺单和历史订单", missing_orders,
-                "orders", "sales", "funds", pool=pool, dates=dates, ledger=result["refunds"])
+    result = dict(shopFields=fields, paused=paused)
+    if "settlements" not in paused:
+        result["settlements"] = step(5, "按售后单核对资金流水", settlements, "funds", "sales",
+                                     with_scene="动账场景" in table_columns(db, selection["funds"]))
+    if "refunds" not in paused:
+        result["refunds"] = step(35, "核对原口径与子订单补充归因", refunds, "orders", "sales",
+                                 dates=dates, same_scope=bool(fields))
+    if "hosts" not in paused:
+        result["hosts"] = step(70, "复核主播映射和名称冲突", hosts, "orders", "funds", aliases=aliases)
+    if ("history" not in paused and (pool[1] or dates)
+            and any(g["reason"] == "noParent" for g in result["refunds"]["groups"])):
+        result["missing"] = step(90, "按申请月份核对缺单和历史订单", missing_orders,
+            "orders", "sales", "funds", pool=pool, dates=dates, ledger=result["refunds"])
     return result

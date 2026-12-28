@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { queryTable } from './sourceApi';
-import { isActiveOperationStatus } from './operationStatus';
+import { isActiveOperationStatus, isStoppedQuery } from './operationStatus';
 import type { DashboardDataPayload, OperationReceipt, ScopedRequestOptions, TableQueryRequest, TableQueryResult } from './types';
 import { useOperationRequest } from './useOperationRequest';
 import { getPayloadRequestScope, getPayloadRequestScopeKey, isCurrentWorkspaceRequestScope } from './workspaceClient';
@@ -9,30 +9,30 @@ export const DEFAULT_TABLE_QUERY_PAGE_SIZE = 50;
 export const TABLE_QUERY_EXPORT_LIMIT = 10000;
 
 export function matchesExportPreview(preview: TableQueryResult, result: TableQueryResult): boolean {
-  if (result.tableKey !== preview.tableKey || result.filteredRows !== preview.filteredRows
+  if (!preview.sourceVersion || result.sourceVersion !== preview.sourceVersion
+    || !preview.queryVersion || result.queryVersion !== preview.queryVersion
+    || !preview.rangeVersion || result.rangeVersion !== preview.rangeVersion
+    || preview.mode !== 'detail' || result.mode !== 'detail'
+    || result.tableKey !== preview.tableKey || result.filteredRows !== preview.filteredRows
     || result.totalRows !== preview.totalRows || result.offset
     || result.rows.length !== Math.min(preview.filteredRows, TABLE_QUERY_EXPORT_LIMIT)) return false;
-  const fields = preview.columns;
-  if (!fields?.length || result.rows.length < result.filteredRows) return true;
-  // Order can change between queries. Match only the preview projection, including duplicates.
-  const key = (row: Record<string, unknown>) => JSON.stringify(fields.map(field => row[field]));
-  const missing = new Map<string, number>();
-  for (const row of preview.rows) {
-    const id = key(row);
-    missing.set(id, (missing.get(id) ?? 0) + 1);
-  }
-  for (const row of result.rows) {
-    if (!missing.size) break;
-    const id = key(row);
-    const count = missing.get(id);
-    if (count === 1) missing.delete(id);
-    else if (count) missing.set(id, count - 1);
-  }
-  return !missing.size;
+  // The server verified the entire source, even if the preview page is
+  // beyond the export cap. Also check the overlapping cells in their order.
+  const offset = preview.offset ?? 0;
+  return !!preview.columns?.length && preview.columns.every(field => result.columns?.includes(field)
+    && preview.rows.every((row, index) => offset + index >= result.rows.length
+      || (field in row && row[field] === result.rows[offset + index][field])));
 }
 
-export function useTableQueryResult(payload: DashboardDataPayload, request: TableQueryRequest | null, dataRevision?: string) {
-  return useWorkspaceQueryResult(payload, request, 'table-query', queryTable, 'tableQuery', '后端查询失败', dataRevision);
+export type ReportPreview = (result: TableQueryResult | null | undefined) => void;
+
+export function useTableQueryResult(payload: DashboardDataPayload, request: TableQueryRequest | null, dataRevision?: string, report?: ReportPreview) {
+  const query = useWorkspaceQueryResult(payload, request, 'table-query', queryTable, 'tableQuery', '后端查询失败', dataRevision);
+  useEffect(() => {
+    report?.(query.status === 'succeeded' && !query.hasPreviousResult ? query.result
+      : isStoppedQuery(query.status) ? null : undefined);
+  }, [report, query.status, query.result, query.hasPreviousResult]);
+  return query;
 }
 
 export function useWorkspaceQueryResult<Request extends object, Response extends { operation: OperationReceipt }, Key extends keyof Response>(
@@ -118,20 +118,36 @@ export function getTableQueryPageCount(filteredRows: number, pageSize: number): 
   return Math.max(1, Math.ceil(filteredRows / pageSize));
 }
 
-export function usePaginatedTableQuery(payload: DashboardDataPayload, request: TableQueryRequest | null, resetOn: readonly unknown[], dataRevision?: string) {
-  const [page, setPage] = useState({ index: 0, size: DEFAULT_TABLE_QUERY_PAGE_SIZE, resetOn });
-  // Discard the old offset before building a query with new conditions.
-  const reset = resetOn.some((value, index) => !Object.is(value, page.resetOn[index]));
-  const pageIndex = reset ? 0 : page.index;
-  if (reset) setPage({ ...page, index: 0, resetOn });
-  const query = useTableQueryResult(payload, useMemo(() => request && {
-    ...request, limit: page.size, offset: pageIndex * page.size,
-  }, [request, page.size, pageIndex]), dataRevision);
-  const lastPageIndex = getTableQueryPageCount(query.result?.filteredRows ?? 0, page.size) - 1;
-  if (pageIndex > lastPageIndex) setPage({ ...page, index: lastPageIndex });
+export function usePaginatedTableQuery(payload: DashboardDataPayload, request: TableQueryRequest | null,
+  resetOn: readonly unknown[], dataRevision?: string, initialSize = DEFAULT_TABLE_QUERY_PAGE_SIZE) {
+  // Keep the page for identical criteria, including dashboard filters.
+  const series = JSON.stringify([getPayloadRequestScopeKey(payload), dataRevision, request, resetOn]);
+  const [saved, setPage] = useState<{ series: string; index: number; size: number; version?: string }>(
+    { series, index: 0, size: initialSize });
+  const page = saved.series === series ? saved : { series, index: 0, size: saved.size, version: undefined };
+  if (saved !== page) setPage(page);
+  const query = useTableQueryResult(payload, request && {
+    ...request, limit: page.size, offset: page.index * page.size,
+    ...(page.version && { expectedQueryVersion: page.version }),
+  }, dataRevision);
+  if (query.status === 'succeeded' && !query.hasPreviousResult && query.result) {
+    const last = getTableQueryPageCount(query.result.filteredRows, page.size) - 1;
+    if (page.index > last) setPage({ ...page, index: last });
+  }
+  function move(index: number, size = page.size) {
+    const version = query.result?.queryVersion;
+    if (query.status !== 'succeeded' || query.hasPreviousResult || !version) return;
+    setPage({ series, index, size, version });
+  }
+  // Never retry an obsolete offset without its guard. A retry after a failed
+  // export must also return to the first page, retaining the user's criteria.
+  function restart() {
+    if (page.version) setPage({ series, index: 0, size: page.size });
+    else query.retry();
+  }
+  const stale = query.operation?.error?.code === 'QUERY_VERSION_CHANGED';
   return {
-    query, pageIndex, pageSize: page.size,
-    setPageIndex: (index: number) => setPage((current) => ({ ...current, index })),
-    setPageSize: (size: number) => setPage((current) => ({ ...current, index: 0, size })),
+    query: stale ? { ...query, result: null, hasPreviousResult: false, retry: restart, restart } : { ...query, restart },
+    pageIndex: page.index, pageSize: page.size, setPageIndex: move, setPageSize: (size: number) => move(0, size),
   };
 }

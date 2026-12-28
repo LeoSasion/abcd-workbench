@@ -34,6 +34,7 @@ from query_observability import build_query_receipt, build_query_shape
 from runtime_dependencies import load_duckdb
 from sqlite_helpers import quote_identifier
 from scripts.lib.regression_fixtures import TMP_ROOT, create_regression_database
+from scripts.lib.import_update_checks import test_import_update_batches
 from storage_engine import WorkspaceStorageDescriptor, workspace_store
 from benchmark_large_data import (
     DEFAULT_SCOPE_HEADERS,
@@ -848,6 +849,30 @@ def test_json_response_transport() -> None:
             http_server.shutdown()
             worker.join(timeout=3)
             assert not worker.is_alive()
+
+
+def test_temporary_server_drains_requests() -> None:
+    import dashboard_server as server
+
+    workers = []
+    handle = server.DashboardHttpServer.process_request_thread
+
+    def observe(instance, request, address):
+        workers.append((threading.current_thread(), instance.block_on_close))
+        return handle(instance, request, address)
+
+    with temporary_benchmark_project("abcd-http-drain-") as project:
+        with (
+            patch.object(server.DashboardHttpServer, "process_request_thread", observe),
+            temporary_dashboard_server(project, project / "control.sqlite") as origin,
+        ):
+            endpoint = urlsplit(origin)
+            with closing(http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=5)) as client:
+                client.request("GET", "/api/app-bootstrap", headers=DEFAULT_SCOPE_HEADERS)
+                response = client.getresponse()
+                response.read()
+                assert response.status == 200
+        assert workers and all(block and not t.daemon and not t.is_alive() for t, block in workers)
 
 
 def test_workspace_native_json_payload() -> None:
@@ -2259,7 +2284,25 @@ def test_connector_configuration_static_refresh() -> None:
 
 
 def test_first_import_batch_http_transitions() -> None:
+    from unittest.mock import Mock
+    from dashboard_server import DashboardHandler, _send_encoded_json
     from workspace_registry import create_workspace
+
+    for failure in (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+        handler = Mock(_unread_body=False)
+        handler.request_role.return_value = "viewer"
+        handler.send_json.side_effect = lambda obj: DashboardHandler.send_json(handler, obj)
+        handler.wfile.write.side_effect = failure
+        DashboardHandler._dispatch_workspace_GET(handler, "/api/import-batches", {})
+        handler.send_json.assert_called_once_with({"batch": None})
+        handler.send_import_runtime_error.assert_not_called()
+        assert handler.close_connection is True
+        handler.log_message.assert_called_once()
+        other = Mock(_unread_body=False)
+        other.end_headers.side_effect = failure
+        _send_encoded_json(other, b"{}")
+        other.wfile.write.assert_not_called()
+        assert other.close_connection is True
 
     with tempfile.TemporaryDirectory(prefix="abcd-first-batch-http-", dir=TMP_ROOT) as temporary:
         project = Path(temporary)
@@ -2325,6 +2368,530 @@ def test_first_import_batch_http_transitions() -> None:
             assert request_json_error(origin, f"{second_route}/complete", {}, 10, scope) == (200, completed)
             assert request_json_error(origin, f"{second_route}/cancel", {}, 10, scope) == (200, completed)
             wait_import_postprocess(origin, created["job"]["jobKey"], 15, headers=scope)
+
+
+def test_merge_review() -> None:
+    from unittest import TestCase
+    from import_dashboard_data import ImportValidationError, merge_staged_table, preview_staged_merge_plan
+    from import_job_plan import read_merge_review
+    from import_job_runtime import (
+        ImportRuntimeConflict, ImportRuntimeNotFound, build_import_job_preview, create_import_job, get_import_job,
+        get_upload, persist_upload_stream, seal_import_job_plan, seal_import_staging, stage_import_job_upload,
+    )
+    from import_job_schema import IMPORT_EXECUTION_JOB_TABLE
+    from import_merge_review import merge_review_rows
+
+    raises = TestCase().assertRaises
+    with tempfile.TemporaryDirectory(prefix="merge-review-", dir=TMP_ROOT) as temporary:
+        root = Path(temporary)
+        database = root / "orders.duckdb"
+        scope = ("user-main", "main")
+        load_duckdb(ROOT).connect(str(database)).close()
+        descriptor = WorkspaceStorageDescriptor("duckdb", database, *scope)
+        keys, combined = ["订单号"], ["店铺标记", "订单号"]
+        with workspace_database(descriptor, project_root=ROOT) as db:
+            db.execute('CREATE TABLE "应用导航" ("模块键" VARCHAR, "模块名称" VARCHAR, "模块类型" VARCHAR, '
+                       '"数据表键" VARCHAR, "排序" BIGINT, "id" BIGINT)')
+            db.execute("INSERT INTO \"应用导航\" VALUES ('orders', '订单', 'table', 'orders', 10, 1)")
+            db.execute("CREATE SEQUENCE order_seq START 1")
+            db.execute("CREATE TABLE orders (id BIGINT PRIMARY KEY DEFAULT nextval('order_seq'), "
+                       "店铺标记 VARCHAR, 订单号 VARCHAR, 金额 VARCHAR, 颜色 VARCHAR, 收件人 VARCHAR, 备注 VARCHAR)")
+            db.execute("INSERT INTO orders (店铺标记,订单号,金额,收件人) VALUES "
+                       "('甲店','001','120','原姓名'),('甲店','002','200','旧姓名')")
+            contents = ("店铺标记,订单号,金额,颜色,收件人,备注\n甲店,001,140,红,新姓名,示例\n"
+                        "乙店,002,250,蓝,某姓名,fixture@example.test\n").encode("utf-8-sig")
+            token = persist_upload_stream(
+                db, root, *scope, "orders.csv", io.BytesIO(contents), len(contents),
+                request_key="review-upload", max_body_bytes=1024,
+            )["uploadToken"]
+            upload = get_upload(db, token, *scope, project_root=root)
+            job, _ = create_import_job(
+                db, upload_token=token, user_workspace_key=scope[0], workspace_key=scope[1],
+                action="merge", table_key="orders", unique_fields=keys, conflict_rule="overwrite",
+                execution="preview", request_key="review-preview", actor="one", role="editor", project_root=root,
+            )
+            stage, key = job["stagingTable"], job["jobKey"]
+            staged, checksum = stage_import_job_upload(
+                db, job, upload, project_root=root, import_engine=workspace_store(descriptor, project_root=ROOT).import_engine(),
+            )
+            seal_import_staging(db, token, *scope, stage, staged, checksum)
+            # The first click can be a direct import. Both planning and the final
+            # transaction must reject cross-shop writes, even when a caller skips the UI.
+            for strategy in ("overwrite", "fillEmpty"):
+                _, blocked, target_version = preview_staged_merge_plan(
+                    db, stage, "orders", keys, strategy, compute_target_revision=False,
+                )
+                assert blocked["willAbort"] and target_version != "locked-direct", blocked
+                assert blocked["insertedRows"] == blocked["overwrittenRows"] == blocked["updatedRows"] == 0
+                assert blocked["beforeRows"] == blocked["afterRows"] == blocked["skippedRows"] == 2
+                with raises(ImportValidationError) as refused:
+                    merge_staged_table(db, "orders", "orders.csv", stage, operation="merge",
+                                       unique_fields=keys, conflict_rule=strategy)
+                assert refused.exception.details["code"] == "IMPORT_MERGE_SHOP_CONFLICT"
+                assert [tuple(row) for row in db.execute("SELECT 店铺标记,金额,颜色 FROM orders ORDER BY id")] == [
+                    ("甲店", "120", None), ("甲店", "200", None),
+                ]
+            preview, revision = build_import_job_preview(db, job, upload, compute_target_revision=True)
+            digest, waiting = seal_import_job_plan(db, job, staged, preview, revision, committing_message="test")
+            db.commit()
+            rule = preview["customRulePreview"]
+            check = rule["mergePlan"]["review"]["shopCheck"]
+            assert waiting and rule["uniqueFields"] == keys and rule["mergePlan"]["willAbort"]
+            assert check["blocked"] and check["collisionGroups"] == check["affectedFileRows"] == check["affectedTargetRows"] == 1
+            assert check["collisionRows"] == 1 and check["suggestedFields"] == combined
+
+        def sample(connection, receipt=digest, workspace=scope, actor="one", role="editor"):
+            return read_merge_review(connection, key, receipt, workspace, actor=actor, role=role)["rows"]
+
+        with workspace_database(descriptor, project_root=ROOT, read_only=True) as db:
+            before = get_import_job(db, key, *scope, ensure_tables=False)
+            assert not any(value in json.dumps(before, ensure_ascii=False) for value in ("甲店", "乙店", "新姓名", "示例"))
+            rows = sample(db)
+            assert len(rows) == 1 and rows[0]["rowNumber"] == 2 and rows[0]["action"] == "abort"
+            assert rows[0]["changes"] == [{"field": "店铺标记", "before": "甲店", "after": "乙店"}]
+            assert "姓名" not in str(rows) and "fixture@" not in str(rows)
+            for options in ({"actor": "two"}, {"role": "owner"}, {"role": "viewer"},
+                            {"workspace": ("other", "main")}, {"workspace": ("user-main", "other")}):
+                with raises(ImportRuntimeNotFound):
+                    sample(db, **options)
+            with raises(ImportRuntimeConflict):
+                sample(db, receipt="other")
+            assert get_import_job(db, key, *scope, ensure_tables=False) == before
+
+        with workspace_database(descriptor, project_root=ROOT) as db:
+            table = quote_identifier(stage)
+
+            def simulate(fields=keys, strategy="overwrite"):
+                _, plan, _ = preview_staged_merge_plan(db, stage, "orders", fields, strategy)
+                current = {"mergePlan": plan, "uniqueFields": fields, "conflictRule": strategy}
+                return plan, merge_review_rows(db, stage, "orders", current, preview["headers"])
+
+            plan, rows = simulate(combined)
+            assert plan["insertedRows"] == plan["overwrittenRows"] == 1 and plan["review"]["shopCheck"] is None
+            assert plan["recoveryRequired"]
+            assert [row["action"] for row in rows] == ["overwrite", "insert"]
+            assert rows[0]["changes"][0] == {"field": "金额", "before": "120", "after": "140"}
+            assert "姓名" not in str(rows) and "fixture@" not in str(rows) and "已隐藏" in str(rows)
+            for strategy in ("overwrite", "fillEmpty", "keepExisting"):
+                with patch("import_dashboard_data.table_import_revision") as compute_digest:
+                    _, direct, revision = preview_staged_merge_plan(
+                        db, stage, "orders", combined, strategy, compute_target_revision=False,
+                    )
+                compute_digest.assert_not_called()
+                assert revision == "locked-direct" and "review" not in direct
+                assert direct["recoveryRequired"] == (strategy != "keepExisting")
+            plan, rows = simulate(keys, "keepExisting")
+            assert not plan["willAbort"] and not plan["review"]["shopCheck"]["blocked"]
+            assert not plan["recoveryRequired"] and all(row["action"] == "keepExisting" for row in rows)
+            plan, rows = simulate(combined, "abort")
+            assert plan["willAbort"] and plan["insertedRows"] == 0 and plan["afterRows"] == plan["beforeRows"]
+            assert all(row["action"] == "abort" and not row["changes"] for row in rows)
+            _, rows = simulate(combined, "keepExisting")
+            assert rows[0]["action"] == "keepExisting" and not rows[0]["changes"] and rows[1]["action"] == "insert"
+            _, rows = simulate(combined, "fillEmpty")
+            assert rows[0]["changes"] == [{"field": "颜色", "before": None, "after": "红"},
+                                          {"field": "备注", "before": None, "after": "示例"}]
+            db.execute(f"UPDATE {table} SET 金额='141' WHERE 订单号='001'")
+            with raises(ImportRuntimeConflict):
+                sample(db)
+            db.execute(f"UPDATE {table} SET 金额='140' WHERE 订单号='001'")
+            assert sample(db)
+            with raises(ImportValidationError) as refused:
+                merge_staged_table(db, "orders", "orders.csv", stage, operation="merge",
+                                   unique_fields=combined, conflict_rule="overwrite")
+            assert refused.exception.details["code"] == "WORKSPACE_SNAPSHOT_REQUIRED"
+            merged = merge_staged_table(db, "orders", "orders.csv", stage, operation="merge",
+                                        unique_fields=combined, conflict_rule="overwrite", merge_recovery_ready=True)
+            assert merged["insertedRows"] == merged["overwrittenRows"] == 1
+            assert [tuple(row) for row in db.execute("SELECT 店铺标记,订单号,金额 FROM orders ORDER BY id")] == [
+                ("甲店", "001", "140"), ("甲店", "002", "200"), ("乙店", "002", "250"),
+            ]
+            with raises(ImportRuntimeConflict):
+                sample(db)
+            with raises(ImportValidationError) as error:
+                simulate()
+            assert error.exception.details["code"] == "IMPORT_TARGET_KEY_AMBIGUOUS"
+            advice = error.exception.details["shopCheck"]
+            assert advice["targetCollisionGroups"] == 1 and advice["suggestedFields"] == combined
+            db.execute("INSERT INTO orders (店铺标记,订单号) VALUES ('乙店','002')")
+            with raises(ImportValidationError) as error:
+                simulate()
+            advice = error.exception.details["shopCheck"]
+            assert advice["remainingTargetDuplicates"] == 1 and not advice["suggestedFields"]
+            db.execute("DELETE FROM orders WHERE 店铺标记='乙店'")
+            db.execute(f"INSERT INTO {table} (__row_no,店铺标记,订单号,金额) VALUES (3,'甲店','002','260'),(4,'甲店','002','270')")
+            plan, rows = simulate()
+            advice = plan["review"]["shopCheck"]
+            assert advice["fileCollisionGroups"] == advice["remainingDuplicateRows"] == 1
+            assert advice["blocked"] and plan["willAbort"] and not plan["recoveryRequired"]
+            assert (advice["collisionGroups"], advice["affectedFileRows"], advice["affectedTargetRows"]) == (1, 3, 1)
+            assert {row["changes"][0]["after"] for row in rows} == {"甲店", "乙店"}
+            assert all(row["action"] == "abort" for row in rows)
+            db.execute(f"INSERT INTO {table} (__row_no,店铺标记,订单号) VALUES (5,'',''),(6,'','')")
+            plan, rows = simulate()
+            assert not plan["review"]["shopCheck"]["suggestedFields"] and plan["emptyKeyRows"] == 2
+            _, rows = simulate(combined)
+            assert [row["action"] for row in rows[-2:]] == ["insert", "insert"]
+            # No target match. A partial composite key still deduplicates and
+            # must not silently discard the first store. Entirely empty keys do not match.
+            db.execute(f"INSERT INTO {table} (__row_no,店铺标记,订单号) VALUES (7,'甲店','009'),(8,'乙店','009')")
+            plan, rows = simulate(["订单号", "备注"], "fillEmpty")
+            assert plan["willAbort"] and any(row["rowNumber"] == 7 for row in rows)
+            db.execute(f"DELETE FROM {table} WHERE __row_no IN (2, 8)")
+            db.execute(f"UPDATE {table} SET 店铺标记='甲店' WHERE __row_no=5")
+            db.execute(f"UPDATE {table} SET 店铺标记='乙店' WHERE __row_no=6")
+            plan, rows = simulate()
+            assert not plan["willAbort"] and plan["review"]["shopCheck"] is None
+            assert any(row["rowNumber"] == 4 and row["changes"][0]["after"] == "270" for row in rows)
+            # Store comparisons use the same trimmed keys and empty-value semantics as the write.
+            db.execute(f"UPDATE {table} SET 店铺标记=' 乙店 ', 订单号=' 001 ' WHERE __row_no=1")
+            plan, rows = simulate()
+            assert plan["willAbort"] and plan["review"]["shopCheck"]["affectedTargetRows"] == 1
+            db.execute(f"UPDATE {table} SET 店铺标记='13912345678' WHERE __row_no=1")
+            plan, rows = simulate()
+            assert rows[0]["changes"][0]["after"] == "已隐藏" and "13912345678" not in str(plan)
+            for value in ("  甲店  ", " ", None):
+                db.execute(f"UPDATE {table} SET 店铺标记=? WHERE __row_no=1", (value,))
+                plan, _ = simulate()
+                assert not plan["willAbort"] and plan["review"]["shopCheck"] is None
+            db.execute(f"UPDATE {table} SET 店铺标记='甲店', 订单号='001' WHERE __row_no=1")
+            # Empty composite keys never match (including blanks and NULL), but
+            # an equal partial key still matches exactly one target. Keep the
+            # large-preview path free of a per-pair comparison of the tables.
+            from import_merge_review import join_unique_key_sql
+            predicate = join_unique_key_sql("t", "s", ["shop", "line"])
+            joined = f"""
+                SELECT s.n, t.n FROM (VALUES (1, '  ', NULL), (2, NULL, ' A '),
+                  (3, 'B', NULL), (4, 'C', 'D')) s(n, shop, line)
+                LEFT JOIN (VALUES (1, NULL, NULL), (2, '', 'A'), (3, 'B ', ''), (4, 'C', 'D'),
+                  (5, '  ', '')) t(n, shop, line) ON {predicate} ORDER BY s.n
+            """
+            assert [tuple(r) for r in db.execute(joined)] == [(1, None), (2, 2), (3, 3), (4, 4)]
+            physical = " ".join(str(row[1]) for row in db.execute("EXPLAIN " + joined))
+            assert "BLOCKWISE_NL_JOIN" not in physical and "CROSS_PRODUCT" not in physical, physical
+            db.execute(f"INSERT INTO {table} (__row_no,订单号) SELECT i, i::VARCHAR FROM range(9,109) r(i)")
+            plan, rows = simulate()
+            assert len(plan["review"]["sampleRows"]) == len(rows) == 6
+            db.execute(f'UPDATE {quote_identifier(IMPORT_EXECUTION_JOB_TABLE)} SET "过期时间" = ? WHERE "任务键" = ?',
+                       ("2000-01-01T00:00:00", key))
+            with patch("import_job_plan.import_job_target_revision") as revision_check, raises(ImportRuntimeConflict):
+                sample(db)
+            revision_check.assert_not_called()
+
+
+def test_bounded_import_digests() -> None:
+    """Changing query batches must not change existing seals or mix two snapshots."""
+    from import_dashboard_data import table_import_revision
+    from import_job_runtime import ImportRuntimeConflict, calculate_staging_table_digest
+    from import_job_schema import import_staging_table_name
+    from unittest import TestCase
+
+    with tempfile.TemporaryDirectory(prefix="import-digest-", dir=TMP_ROOT) as temporary:
+        database = Path(temporary) / "orders.duckdb"
+        load_duckdb(ROOT).connect(str(database)).close()
+        descriptor = WorkspaceStorageDescriptor("duckdb", database, "user-main", "main")
+        stage = import_staging_table_name("compat-test")
+        with workspace_database(descriptor, project_root=ROOT) as writer:
+            writer.execute(f"""CREATE TABLE {stage} AS
+                SELECT i+1 AS __row_no, '门店' || i::VARCHAR AS "商""品",
+                       CASE WHEN i%3=0 THEN NULL WHEN i%3=1 THEN '' ELSE '现金/' || (i%9)::VARCHAR END AS "订单",
+                       (i%8)::VARCHAR AS k, CAST(i AS DECIMAL(12,2)) AS amount
+                FROM range(8193) t(i) ORDER BY i DESC""")
+            writer.execute(f"""CREATE TABLE test_sparse AS SELECT (__row_no-217)*7 AS id, * EXCLUDE (__row_no)
+                               FROM {stage} ORDER BY __row_no%73""")
+            writer.commit()
+            # Original v1 digests for two whole 4096-row chunks and a one-row tail.
+            cases = (
+                (stage, "__row_no", calculate_staging_table_digest,
+                 "c2232bf4ed73413dbe4b94682c9fe1501cf7d1bfa4441a1a4d50b7dae9341eb6"),
+                ("test_sparse", "id", table_import_revision,
+                 "267938573b5a38405785b18f705b83f21d1c15e5122267e238f77c135c818e39"),
+            )
+
+            def verify_snapshot(reader, table, key, read, original):
+                before = read(reader, table)
+                if reader.read_only:
+                    assert before == original
+                execute = reader.execute
+                calls = 0
+
+                def change_between_queries(sql, *args, **kwargs):
+                    nonlocal calls
+                    if "string_agg(" in sql:
+                        calls += 1
+                        if calls == 2:
+                            writer.execute(f"UPDATE {table} SET amount=amount+1 "
+                                           f"WHERE {key}=(SELECT MAX({key}) FROM {table})")
+                            writer.commit()
+                    return execute(sql, *args, **kwargs)
+
+                with patch.object(reader, "execute", change_between_queries):
+                    assert read(reader, table) == before
+                assert calls == 2 and not reader.in_transaction
+                assert read(reader, table) != before
+
+            with patch("import_dashboard_data._DIGEST_CHUNKS_PER_QUERY", 2):
+                for read_only in (True, False):
+                    with workspace_database(descriptor, project_root=ROOT, read_only=read_only) as reader:
+                        for case in cases:
+                            verify_snapshot(reader, *case)
+
+            writer.execute(f"UPDATE {stage} SET __row_no=4 WHERE __row_no=5")
+            with TestCase().assertRaises(ImportRuntimeConflict):
+                calculate_staging_table_digest(writer, stage)
+            assert writer.in_transaction
+            writer.rollback()
+
+
+def test_merge_shop_identity() -> None:
+    """A mutable label cannot hide a conflicting ID or block an explicitly identified rename."""
+    from import_dashboard_data import ImportValidationError, merge_staged_table, preview_staged_merge_plan
+    from import_job_schema import import_staging_table_name
+    from import_merge_review import merge_review_rows
+    from unittest import TestCase
+
+    with tempfile.TemporaryDirectory(prefix="merge-id-", dir=TMP_ROOT) as temporary:
+        database = Path(temporary) / "orders.duckdb"
+        load_duckdb(ROOT).connect(str(database)).close()
+        descriptor = WorkspaceStorageDescriptor("duckdb", database, "user-main", "main")
+        stage = import_staging_table_name("identity-test")
+        fields = ["店铺标记", "店铺编号", "订单号", "金额", "备注"]
+        combined = ["店铺编号", "订单号"]
+        with workspace_database(descriptor, project_root=ROOT) as db:
+            db.execute("CREATE TABLE 应用导航 AS SELECT 'orders' 模块键, '订单' 模块名称, 'orders' 数据表键, 'table' 模块类型")
+            db.execute("CREATE SEQUENCE order_seq")
+            db.execute("CREATE TABLE orders (id BIGINT PRIMARY KEY DEFAULT nextval('order_seq'), "
+                       "店铺标记 VARCHAR, 店铺编号 VARCHAR, 订单号 VARCHAR, 金额 VARCHAR, 备注 VARCHAR)")
+            db.execute("INSERT INTO orders VALUES (DEFAULT,'直营','A','001','100','')")
+            db.execute(f"CREATE TABLE {stage} AS SELECT id AS __row_no, * EXCLUDE(id) FROM orders")
+
+            def apply(keys, rule="overwrite"):
+                return merge_staged_table(db, "orders", "orders.csv", stage, operation="merge",
+                                          unique_fields=keys, conflict_rule=rule, merge_recovery_ready=True)
+
+            def verify_pause(keys, rule, *, file_only=False):
+                for preview in (True, False):
+                    _, plan, _ = preview_staged_merge_plan(db, stage, "orders", keys, rule, compute_target_revision=preview)
+                    check = plan["review"]["shopCheck"]
+                    assert plan["willAbort"] and check["blocked"] and check["collisionGroups"] == 1
+                    assert check["identityFields"] == ["店铺编号"] and check["labelFields"] == ["店铺标记"]
+                    assert check["affectedTargetRows"] == (0 if file_only else 1)
+                    if file_only:
+                        assert check["fileCollisionGroups"] == 1 and check["affectedFileRows"] == 2
+                    samples = merge_review_rows(db, stage, "orders", dict(
+                        mergePlan=plan, uniqueFields=keys, conflictRule=rule), fields)
+                    assert samples and all(row["action"] == "abort" for row in samples)
+                with TestCase().assertRaises(ImportValidationError) as refused:
+                    apply(keys, rule)
+                assert refused.exception.details["code"] == "IMPORT_MERGE_SHOP_CONFLICT"
+                assert [tuple(row) for row in db.execute("SELECT 店铺编号,金额,备注 FROM orders")] == [("A", "100", "")]
+                return check
+
+            for rule in ("overwrite", "fillEmpty"):
+                for label in ("直营", ""):
+                    db.execute("UPDATE orders SET 店铺标记=?", (label,))
+                    db.execute(f"UPDATE {stage} SET 店铺标记=?, 店铺编号='B', 金额='250', 备注='乙店'", (label,))
+                    for keys in (["订单号"], ["店铺标记", "订单号"]):
+                        check = verify_pause(keys, rule)
+                        assert check["suggestedFields"] == combined and check["conflictFields"] == ["店铺编号"]
+                db.execute(f"UPDATE {stage} SET 店铺编号=''")
+                assert not verify_pause(["订单号"], rule)["suggestedFields"]
+                db.execute(f"UPDATE {stage} SET 订单号='009', 店铺编号='B'")
+                db.execute(f"INSERT INTO {stage} VALUES (2,'','A','009','100','')")
+                verify_pause(["店铺标记", "订单号"], rule, file_only=True)
+                for placeholder in ("", "-", "--", "/", " 0 "):
+                    db.execute(f"UPDATE {stage} SET 店铺编号=?", (placeholder,))
+                    check = verify_pause(combined, rule, file_only=True)
+                    assert check["missingFileRows"] == 2 and not check["suggestedFields"]
+                db.execute(f"UPDATE {stage} SET 店铺编号='A'")
+                _, same, _ = preview_staged_merge_plan(db, stage, "orders", combined, rule)
+                assert not same["willAbort"] and same["review"]["shopCheck"] is None
+                db.execute(f"DELETE FROM {stage} WHERE __row_no=2")
+                db.execute(f"UPDATE {stage} SET 订单号='001'")
+            db.execute("UPDATE orders SET 店铺标记='直营'")
+            db.execute(f"UPDATE {stage} SET 店铺标记='改名', 店铺编号='A', 金额='120'")
+            assert verify_pause(["订单号"], "overwrite")["suggestedFields"] == combined
+            assert apply(combined)["overwrittenRows"] == 1
+            db.execute(f"UPDATE {stage} SET 店铺编号='B', 金额='250'")
+            assert apply(combined)["insertedRows"] == 1
+            assert [tuple(r) for r in db.execute("SELECT 店铺编号,店铺标记,金额 FROM orders ORDER BY id")] == [
+                ("A", "改名", "120"), ("B", "改名", "250")]
+            db.execute("ALTER TABLE orders ADD COLUMN store_id VARCHAR DEFAULT '001'")
+            db.execute(f"ALTER TABLE {stage} ADD COLUMN store_id VARCHAR DEFAULT '002'")
+            _, plan, _ = preview_staged_merge_plan(db, stage, "orders", combined, "overwrite")
+            assert plan["willAbort"] and plan["review"]["shopCheck"]["conflictFields"] == ["store_id"]
+            # The two files now agree column by column, but each row still
+            # identifies two different shops. No longer unique by adding both.
+            db.execute(f"UPDATE {stage} SET store_id='001', 金额='900', 备注='待核'")
+            for rule in ("overwrite", "fillEmpty"):
+                _, plan, _ = preview_staged_merge_plan(db, stage, "orders", combined, rule)
+                check = plan["review"]["shopCheck"]
+                assert plan["willAbort"] and check["conflictingIds"] and not check["suggestedFields"]
+                samples = merge_review_rows(db, stage, "orders", dict(
+                    mergePlan=plan, uniqueFields=combined, conflictRule=rule), [*fields, "store_id"])
+                assert {c["field"]: c["after"] for c in samples[0]["changes"]} == {"店铺编号": "B", "store_id": "001"}
+                with TestCase().assertRaises(ImportValidationError) as refused:
+                    apply(combined, rule)
+                assert refused.exception.details["code"] == "IMPORT_MERGE_SHOP_CONFLICT"
+                assert "同一行" in str(refused.exception)
+            assert db.execute("SELECT 金额 FROM orders WHERE 店铺编号='B'").fetchone()[0] == "250"
+            db.execute(f"UPDATE {stage} SET 订单号='009'")
+            db.execute(f"INSERT INTO {stage} SELECT 2, * EXCLUDE(__row_no) FROM {stage}")
+            _, plan, _ = preview_staged_merge_plan(db, stage, "orders", combined, "overwrite")
+            assert plan["willAbort"] and plan["review"]["shopCheck"]["fileCollisionGroups"] == 1
+            for table in ("orders", stage):
+                db.execute(f"UPDATE {table} SET store_id=店铺编号")
+            _, plan, _ = preview_staged_merge_plan(db, stage, "orders", combined, "overwrite")
+            assert not plan["willAbort"] and plan["insertedRows"] == 1
+
+            # An order number can be reused on a different platform, even if
+            # neither file contains a shop column.
+            db.execute("CREATE OR REPLACE TABLE orders AS SELECT 1 id, 'P1' 平台编号, '1' 订单号, '' 金额")
+            db.execute(f"CREATE OR REPLACE TABLE {stage} AS SELECT 1 __row_no, 'P2' 平台编号, '1' 订单号, '20' 金额")
+            for rule in ("overwrite", "fillEmpty"):
+                _, plan, _ = preview_staged_merge_plan(db, stage, "orders", ["订单号"], rule)
+                check = plan["review"]["shopCheck"]
+                assert plan["willAbort"] and check["platformOnly"] and check["blocked"]
+                assert check["suggestedFields"] == ["平台编号", "订单号"]
+                with TestCase().assertRaises(ImportValidationError) as refused:
+                    apply(["订单号"], rule)
+                assert "平台编号待核" in str(refused.exception)
+                assert db.execute("SELECT 平台编号, 金额 FROM orders").fetchone()[:] == ("P1", "")
+            db.execute(f"UPDATE {stage} SET 平台编号='P1'")
+            assert apply(["订单号"])["overwrittenRows"] == 1
+            assert db.execute("SELECT 金额 FROM orders").fetchone()[0] == "20"
+
+
+def test_merge_shop_http() -> None:
+    """The browser's direct and preview paths must converge on the same guarded staging plan."""
+    import dashboard_server
+    from import_job_runtime import merge_recovery_ready
+    from workspace_registry import resolve_workspace_store
+    from workspace_snapshot import list_workspace_snapshots
+    from workspace_snapshot_artifacts import load_verified_snapshot
+
+    scope = DEFAULT_USER_WORKSPACE_KEY, DEFAULT_WORKSPACE_KEY
+    with tempfile.TemporaryDirectory(prefix="abcd-merge-shop-", dir=TMP_ROOT) as temporary:
+        project = Path(temporary)
+        database = project / "main.sqlite"
+        with temporary_dashboard_server(project, database) as base:
+            def upload(name, row):
+                path = project / f"{name}.csv"
+                path.write_text(f"店铺,单号,金额,备注\n{row}\n", encoding="utf-8")
+                return request_import_upload(base, path, 15, request_key=f"shop-upload-{name}")["upload"]["uploadToken"]
+
+            def settle(key, expected):
+                result = wait_import_job(base, key, {"preview-ready", "succeeded", "failed", "preview-stale"}, 20)
+                assert result["job"]["status"] == expected, result
+                if expected == "succeeded":
+                    result = wait_import_postprocess(base, key, 20)
+                return result
+
+            def plan(name, token, execution="preview", rule="overwrite", keys=("单号",), expected="preview-ready"):
+                spec = {"requestKey": f"shop-{name}", "uploadToken": token, "execution": execution,
+                        "action": "merge", "tableKey": table, "uniqueFields": list(keys), "conflictRule": rule}
+                job = request_json(base, "/api/import-jobs", spec, 15)["job"]
+                return settle(job["jobKey"], expected)
+
+            def commit(job):
+                return request_json_error(base, f"/api/import-jobs/{job['jobKey']}/commit",
+                                          {"planDigest": job["planDigest"]}, 15)
+
+            def rows(connection):
+                return [tuple(row) for row in connection.execute(
+                    f'SELECT "店铺","单号","金额","备注" FROM {quote_identifier(table)} ORDER BY "id"'
+                ).fetchall()]
+
+            created = request_json(base, "/api/import-jobs", {
+                "requestKey": "shop-seed", "uploadToken": upload("seed", "甲店,001,100,"),
+                "action": "create", "execution": "direct",
+            }, 15)
+            table = settle(created["job"]["jobKey"], "succeeded")["importResult"]["tableKey"]
+            _, store = resolve_workspace_store(project, database, scope[1], expected_user_workspace_key=scope[0])
+            incoming = upload("incoming", "乙店,001,250,乙店备注")
+            with store.connect(read_only=True, purpose="merge-original") as connection:
+                original = rows(connection)
+            assert len(original) == 1 and original[0][:3] == ("甲店", "001", "100")
+            for execution, rule in (("direct", "overwrite"), ("preview", "fillEmpty")):
+                paused = plan(execution, incoming, execution, rule)
+                job = paused["job"]
+                merge = paused["preview"]["customRulePreview"]["mergePlan"]
+                assert paused["preview"]["requiresChoice"] and job["uploadToken"] == incoming
+                assert merge["willAbort"] and not merge["recoveryRequired"] and not paused.get("importResult")
+                check = merge["review"]["shopCheck"]
+                assert check["blocked"] and check["suggestedFields"] == ["店铺", "单号"]
+                assert (check["collisionGroups"], check["affectedFileRows"], check["affectedTargetRows"]) == (1, 1, 1)
+                assert "乙店备注" not in json.dumps(paused, ensure_ascii=False)
+                sample = request_get_json(base, f"/api/import-jobs/{job['jobKey']}?mergeReview={job['planDigest']}", 15)
+                assert sample["rows"][0]["changes"] == [{"field": "店铺", "before": "甲店", "after": "乙店"}]
+                status, refused = commit(job)
+                assert status == 409 and refused["code"] == "IMPORT_MERGE_SHOP_CONFLICT" and not refused["committed"], refused
+                assert plan(execution, incoming, execution, rule)["job"]["planDigest"] == job["planDigest"]
+            with store.connect(read_only=True, purpose="merge-blocked") as connection:
+                assert rows(connection) == original
+            with patch("import_job_plan.stage_import_job_upload", side_effect=AssertionError("parsed file twice")):
+                safe = plan("composite", incoming, keys=("店铺", "单号"))
+                job = safe["job"]
+                assert not safe["preview"]["customRulePreview"]["mergePlan"]["recoveryRequired"]
+                assert commit(job)[0] == 202
+                inserted = settle(job["jobKey"], "succeeded")
+                assert inserted["importResult"]["insertedRows"] == 1 and not inserted.get("recoverySnapshot")
+            with store.connect(read_only=True, purpose="merge-composite") as connection:
+                both = rows(connection)
+            assert both == [*original, ("乙店", "001", "250", "乙店备注")], both
+            same = upload("same", "甲店,001,400,已补齐")
+            keys = ("店铺", "单号")
+            fill = plan("fill", same, rule="fillEmpty", keys=keys)["job"]
+            assert list_workspace_snapshots(project, database, *scope) == []
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                for status, receipt in executor.map(commit, (fill, fill)):
+                    assert status in (200, 202), receipt
+            done = settle(fill["jobKey"], "succeeded")
+            snapshot = done["recoverySnapshot"]
+            assert snapshot["status"] == "ready" and snapshot["reason"] == "before-import-merge"
+            assert merge_recovery_ready(fill, snapshot)
+            assert not merge_recovery_ready(fill, snapshot, request_key="another-merge-in-the-same-workspace")
+            for field, other in (("userWorkspaceKey", "other"), ("sourceWorkspaceKey", "other"),
+                                 ("status", "invalid"), ("manifestSha256", ""), ("reason", "before-connector-merge")):
+                assert not merge_recovery_ready(fill, {**snapshot, field: other})
+            replayed = commit(fill)[1]["job"]
+            assert replayed["status"] == "succeeded" and replayed["result"]["recoverySnapshot"] == snapshot
+            assert request_get_json(base, f"/api/import-jobs/{fill['jobKey']}", 15)["recoverySnapshot"] == snapshot
+            no_changes = plan("unchanged", same, "direct", "fillEmpty", keys, expected="succeeded")
+            assert not no_changes.get("recoverySnapshot") and no_changes["importResult"]["updatedRows"] == 0
+            stale = plan("stale", upload("race", "甲店,001,400,新备注"), keys=keys)["job"]
+            schedule = dashboard_server.schedule_persistent_import_job
+
+            def change_after_confirmation(*args, **kwargs):
+                # The HTTP handler has committed the user's confirmation. A competing
+                # writer wins the workspace lock just before the worker starts.
+                with store.connect(purpose="merge-race") as other:
+                    other.execute(f"UPDATE {quote_identifier(table)} SET 金额='101' WHERE 店铺='甲店'")
+                    other.commit()
+                return schedule(*args, **kwargs)
+
+            with patch.object(dashboard_server, "schedule_persistent_import_job", new=change_after_confirmation):
+                status, accepted = commit(stale)
+                assert status == 202 and accepted["job"]["status"] == "committing", accepted
+            settle(stale["jobKey"], "preview-stale")
+            assert len(list_workspace_snapshots(project, database, *scope)) == 1
+            _, path, digest = load_verified_snapshot(project, *scope, snapshot["snapshotKey"])
+            assert digest == snapshot["manifestSha256"]
+            with closing(load_duckdb(ROOT).connect(str(path), read_only=True)) as before:
+                assert rows(before) == both
+            with workspace_database(store.descriptor, read_only=True, purpose="merge-verified", project_root=ROOT) as connection:
+                assert rows(connection) == [("甲店", "001", "101", "已补齐"), both[1]]
+                events = list_audit_events(connection, user_workspace_key=scope[0], workspace_key=scope[1])
+                relevant = [event for event in events if event["requestKey"] in
+                            {"shop-direct", "shop-preview", "shop-stale", "shop-fill"}]
+                assert len(relevant) == 1 and relevant[0]["requestKey"] == "shop-fill", relevant
+                assert relevant[0]["details"]["recoverySnapshotKey"] == snapshot["snapshotKey"]
+                assert relevant[0]["details"]["recoverySnapshotDigest"] == digest
+            corrected = plan("correction", upload("correction", "甲店,001,150,更正"), "direct", keys=keys, expected="succeeded")
+            assert corrected["importResult"]["overwrittenRows"] == 1 and corrected["importResult"]["insertedRows"] == 0
+            assert corrected["recoverySnapshot"]["snapshotKey"] != snapshot["snapshotKey"]
+            with store.connect(read_only=True, purpose="merge-corrected") as connection:
+                assert rows(connection) == [("甲店", "001", "150", "更正"), both[1]]
 
 
 def test_persistent_import_runtime_contracts() -> None:
@@ -2960,7 +3527,7 @@ def test_persistent_import_runtime_contracts() -> None:
             _, fill_plan, _ = preview_staged_merge_plan(merge_connection, stage, "target", ["k"], "fillEmpty")
             filled = merge_staged_table(
                 merge_connection, "target", "fill-empty.csv", stage,
-                operation="merge", unique_fields=["k"], conflict_rule="fillEmpty",
+                operation="merge", unique_fields=["k"], conflict_rule="fillEmpty", merge_recovery_ready=True,
             )
             fill_counts = {
                 "updatedRows": 1, "skippedRows": 1, "insertedRows": 0,
@@ -4238,9 +4805,14 @@ def test_workspace_operation_lock_http_timeout() -> None:
                         "code": "WORKSPACE_OPERATION_LOCK_TIMEOUT",
                         "error": "等待该工作区的写入生命周期锁超时",
                     }
-                assert request("/api/operations/blocked-query") == (
-                    200, {"operation": None, "pendingRegistration": True},
-                )
+                status, result = request("/api/operations/blocked-query")
+                assert status == 200 and not result.get("pendingRegistration")
+                receipt = result["operation"]
+                assert receipt["status"] == "timed-out" and receipt["error"]["code"] == "OPERATION_TIMED_OUT"
+                assert receipt["message"] == body["error"] and receipt["error"]["retryable"]
+                assert not receipt["startedAt"] and receipt["durationMs"] == 0
+                assert receipt["queueMs"] == receipt["totalMs"] >= 49
+                assert request("/api/operations/blocked-query/cancel", "POST", payload=b'{}')[1]["operation"] == receipt
                 assert request("/api/dashboard-data")[0] == 200
 
             fallback_key = create_workspace(
@@ -5024,6 +5596,16 @@ def test_persistent_import_http_lifecycle() -> float:
                     and rule_preview["mergePlan"]["insertedRows"] == 1,
                     f"staged merge preview changed its public projection: {revision_preview}",
                 )
+                assert "two-scans" not in json.dumps(preview_revision_ready)
+                review_path = f"/api/import-jobs/{preview_revision_ready['job']['jobKey']}?mergeReview="
+                assert raw_request(base_url, "GET", review_path + "wrong")[0] == 409
+                assert revision_calls == [target_table_key], "Polls and rejected reads must not rehash the target"
+                review_url = review_path + preview_revision_ready["job"]["planDigest"]
+                status, sample = raw_request(base_url, "GET", review_url)
+                assert status == 200 and sample["rows"][0]["changes"] == [
+                    {"field": "value", "before": None, "after": "two-scans"}
+                ], sample
+                assert revision_calls == [target_table_key] * 2, "Opening the sample must verify the target once"
                 preview_revision_commit = json.dumps({"planDigest": preview_revision_ready["job"]["planDigest"]}).encode()
                 status, preview_revision_committed = raw_request(
                     base_url,
@@ -5040,9 +5622,10 @@ def test_persistent_import_http_lifecycle() -> float:
                 )
                 assert_true(preview_revision_done["job"]["status"] == "succeeded", f"preview revision import failed: {preview_revision_done}")
                 wait_postprocess(base_url, preview_revision_job["job"]["jobKey"])
+                assert raw_request(base_url, "GET", review_url)[0] == 409
                 assert_true(
-                    revision_calls == [target_table_key, target_table_key],
-                    f"preview plus worker-held commit must hash target revision twice: {revision_calls}",
+                    revision_calls == [target_table_key] * 3,
+                    f"preview, explicit sample and worker-held commit must each hash the target once: {revision_calls}",
                 )
             finally:
                 import_dashboard_data_module.table_import_revision = original_table_revision
@@ -5145,6 +5728,27 @@ def test_persistent_import_http_lifecycle() -> float:
                     "duplicate" not in warning_text and "constraint" not in warning_text,
                     f"terminal refresh exposed duplicate metadata: {terminal_response.get('warnings')}",
                 )
+            # Roll back after the payload was assembled. The original import
+            # remains committed, but this refresh cannot supply dashboard data.
+            open_db = dashboard_server.open_connection
+
+            @contextmanager
+            def rolled_back_refresh(**options):
+                with open_db(**options) as db:
+                    yield db
+                    raise RuntimeError("synthetic terminal refresh rollback")
+
+            def rollback_after_build(**options):
+                if options.get("purpose") == "import-terminal-refresh":
+                    return rolled_back_refresh(**options)
+                return open_db(**options)
+
+            with patch.object(dashboard_server, "open_connection", rollback_after_build):
+                status, receipt = raw_request(base_url, "GET", f"/api/import-jobs/{preview_key}")
+            assert status == 200 and receipt["committed"] and receipt["job"]["status"] == "succeeded"
+            assert receipt["audit"] == succeeded["audit"] and "dashboardData" not in receipt
+            assert "synthetic terminal refresh rollback" in str(receipt.get("warnings"))
+
             with runtime_store.connect(read_only=True, purpose="regression-terminal-refresh") as verification:
                 duplicate_profiles = verification.execute(
                     'SELECT "数据表键", "字段名", COUNT(*) '
@@ -5474,6 +6078,7 @@ def test_persistent_import_http_lifecycle() -> float:
                 and merged["importResult"]["overwrittenRows"] == 1,
                 f"merge result must match preview semantics: {merged['importResult']}",
             )
+            assert merged["recoverySnapshot"]["reason"] == "before-import-merge"
             replaced = upload_and_run_mode("replace", b"key,value\nR,replaced\n")
             assert_true(replaced["importResult"]["importedRows"] == 1, "replace must import exactly one row")
             assert_true(bool(replaced.get("recoverySnapshot")), "replace must return its durable recovery snapshot")
@@ -6620,7 +7225,7 @@ def test_server_integration_contract() -> None:
     ]
     assert_true(
         "with serialized_workspace_web_agent_lifecycle(" in terminal_get
-        and terminal_get.index("job = read_scoped_job()", terminal_get.index("with serialized_workspace_web_agent_lifecycle("))
+        and terminal_get.index("job = read_scoped_job(connection)", terminal_get.index("with serialized_workspace_web_agent_lifecycle("))
         < terminal_get.index('response["dashboardData"] = build_payload(connection)'),
         "successful import GET must re-read the scoped job before terminal payload refresh",
     )
@@ -6746,6 +7351,7 @@ if __name__ == "__main__":
     test_table_query_batch()
     test_calculated_expression_dependencies()
     test_json_response_transport()
+    test_temporary_server_drains_requests()
     test_workspace_native_json_payload()
     test_table_query_unsupported_wire_value()
     test_benchmark_temporary_project()
@@ -6760,6 +7366,11 @@ if __name__ == "__main__":
     test_query_receipt_and_targeted_import_invalidation()
     test_connector_configuration_static_refresh()
     test_first_import_batch_http_transitions()
+    test_merge_review()
+    test_bounded_import_digests()
+    test_merge_shop_identity()
+    test_merge_shop_http()
+    test_import_update_batches()
     test_persistent_import_runtime_contracts()
     test_import_runtime_point_queries_use_index()
     test_import_upload_legacy_stage_backfill()

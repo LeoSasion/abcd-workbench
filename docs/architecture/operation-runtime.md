@@ -85,7 +85,9 @@ queued -> running -> succeeded
 
 - `succeeded/failed/canceled/timed-out` 是不可逆终态。
 - 重复取消返回当前回执；不会把已完成任务改为失败。
-- 排队任务可以直接取消。
+- 排队任务可以直接取消。同步 HTTP 读取由[请求队列](../../read_queue.py)按已认证主体、角色和双层工作区登记。等待工作区锁和用户工作区生命周期期间检查取消与剩余预算。取得锁后再核对权限、作用域和数据路径。超时或已取消的排队请求不进入业务查询。批量聚合逐项保留回执。若工作区锁先于读取预算超时，HTTP 仍返回 `503 WORKSPACE_OPERATION_LOCK_TIMEOUT`，按原号可查到 `timed-out`，执行耗时为零。
+- 同一用户工作区的不同沙盒中，表查询和经营复盘可共享用户级读锁。每个沙盒仍独占自身的操作锁。用户级写锁独占，写请求排队后停止接纳新的共享读取，避免归档和恢复长期等待。
+- 查询或取消请求可能先于操作登记到达。尚无回执时的 `pendingRegistration` 只表示待登记，`cancelAccepted` 只表示已接收取消请求。没有对应终态时不能推定任务已取消。
 - 运行中任务先进入 `canceling`。在不可安全中断的最小写入临界区内，只记录取消请求，
   等待受控提交或回滚完成。
 - Scheduler 统一计算截止时间。Backend 可以有更短的进程或网络等待，但最终必须映射
@@ -108,6 +110,10 @@ schema, operationKey, userWorkspaceKey, workspaceKey, scope, kind, status,
 stage, progress, message, queuedAt, startedAt, finishedAt, durationMs,
 timeoutSeconds, requestId, cancelRequested, cancelable, error, result
 ```
+
+同步查询的内存回执另含 `queueMs` 和 `totalMs`。从登记开始至启动执行的时间为排队时间，`durationMs` 记录执行时间，总耗时到终态或当前采样时刻为止。未启动就取消或超时的读取，执行耗时为零。这些时间不含送达、首次身份核对和网络回传。
+
+持久化 WebAgent 任务从入队时间计算超时。新记录的时间戳保留微秒，避免因整秒取整而提前判定超时。已有整秒时间戳仍按原值读取。
 
 示例：
 

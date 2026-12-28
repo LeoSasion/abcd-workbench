@@ -4,7 +4,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
-from typing import Iterator
+from typing import Callable, Iterator
 
 from process_file_lock import exclusive_file_lock
 from workspace_paths import WORKSPACES_DIRECTORY_NAME, WORKSPACE_KEY_PATTERN, path_is_symlink_or_junction
@@ -63,6 +63,7 @@ def workspace_operation_lifecycle(
     workspace_key: str,
     *,
     timeout_seconds: float = 120.0,
+    check_wait: Callable[[], None] | None = None,
 ) -> Iterator[None]:
     """Serialize writes to one workspace across threads and processes.
 
@@ -80,8 +81,16 @@ def workspace_operation_lifecycle(
     timeout_seconds = max(0.0, timeout_seconds)
     deadline = monotonic() + timeout_seconds
     timeout_error = WorkspaceOperationLockTimeout("等待该工作区的写入生命周期锁超时")
-    if not local_lock.acquire(timeout=timeout_seconds):
-        raise timeout_error
+    if check_wait is None:
+        if not local_lock.acquire(timeout=timeout_seconds):
+            raise timeout_error
+    else:
+        while True:
+            check_wait()
+            if local_lock.acquire(timeout=max(0, min(0.05, deadline - monotonic()))):
+                break
+            if monotonic() >= deadline:
+                raise timeout_error
     try:
         if identity in state:
             state[identity] += 1
@@ -98,6 +107,7 @@ def workspace_operation_lifecycle(
                 stream,
                 timeout_seconds=max(0.0, deadline - monotonic()),
                 timeout_error=timeout_error,
+                check_wait=check_wait,
             ),
         ):
             state[identity] = 1

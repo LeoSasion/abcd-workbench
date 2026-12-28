@@ -791,6 +791,9 @@ def temporary_dashboard_server(
         dashboard_server.TABLE_QUERY_CACHE.clear()
         dashboard_server.OPERATION_REGISTRY.clear()
         server = dashboard_server.DashboardHttpServer(("127.0.0.1", 0), QuietDashboardHandler)
+        # server_close() must join request handlers before we restore the roots
+        # and release the fixture. A closed browser can leave a write lock in use.
+        server.daemon_threads = False
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         yield f"http://127.0.0.1:{server.server_port}"

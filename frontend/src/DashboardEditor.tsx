@@ -1,5 +1,5 @@
 import { useStudio } from './InterfaceMode';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties, type Dispatch, type SetStateAction } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction } from 'react';
 import Button from './Button';
 import Select from '@douyinfe/semi-ui/lib/es/select';
 import {
@@ -14,6 +14,7 @@ import { GridLayout, type EventCallback, type Layout } from 'react-grid-layout';
 import { noCompactor, transformStrategy } from 'react-grid-layout/core';
 import { WidgetCard } from './DashboardWidgetCard';
 import { dashboardDataRevision } from './dashboardMetricValue';
+import { useDashboardSources } from './dashboardSourceVersions';
 import { DashboardLayoutSelectionToolbar } from './DashboardLayoutSelectionToolbar';
 import {
   DashboardCanvasHeader,
@@ -50,8 +51,11 @@ import type {
   DashboardPageConfig,
   DashboardWidget,
   NavigationModule,
+  TableQueryResult,
   TableViewConfig,
 } from './types';
+
+const DRAG_THRESHOLD = 4;
 
 function sameGridCell(a: Layout[number], b?: Layout[number]) {
   return b && a.i === b.i && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
@@ -130,7 +134,18 @@ export function DashboardEditor({
   const setEffectiveEditMode = useCallback((value: boolean) => setEditMode(readOnly ? false : value), [readOnly, setEditMode]);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>(studio && effectiveEditMode && selectedWidgetId ? 'properties' : 'components');
   const selectedWidget = widgets.find((widget) => widget.id === selectedWidgetId);
-  const dataRevision = useMemo(() => dashboardDataRevision(payload, refreshRevision), [payload, refreshRevision]);
+  // Requerying a stale preview must not discard unsaved dashboard edits.
+  const [retry, setRetry] = useState(0);
+  const refreshQueries = useCallback(() => setRetry(n => n + 1), []);
+  const sourceGuard = useDashboardSources(refreshQueries);
+  const selectedConflict = sourceGuard.blocked.has(selectedWidgetId);
+  const dataRevision = useMemo(() => JSON.stringify([activeDashboardKey, dashboardDataRevision(payload, refreshRevision), retry]),
+    [activeDashboardKey, payload, refreshRevision, retry]);
+  const previewKey = JSON.stringify([dataRevision, selectedWidget, filters]);
+  const [preview, setPreview] = useState<{ key: string; result?: TableQueryResult | null }>();
+  const reportPreview = useCallback((result?: TableQueryResult | null) => {
+    setPreview({ key: previewKey, result });
+  }, [previewKey]);
   const tableModules = payload.config.navigation.filter(isWorkspaceTableModule);
   const tableModuleSignature = tableModules.map((module) => `${module.tableKey}:${module.name}`).join('|');
   const widgetSourceKeys = [...new Set(widgets.flatMap((widget) => getDashboardWidgetSourceSummary(payload, widget).tableKeys)
@@ -153,8 +168,11 @@ export function DashboardEditor({
     drilldown, setDrilldown, openWidgetDrilldown, setFieldFilter, clearFieldFilter, applyChartCrossFilter,
   } = useDashboardEditorController({
     payload, dataRevision, widgets, exportWidget: selectedWidget, filters, setFilters, layout, setLayout, editMode: effectiveEditMode,
+    cardPreview: preview?.key === previewKey ? preview.result : undefined, refreshQueries, selectedConflict,
     setEditMode: setEffectiveEditMode, addWidget,
   });
+  const drillConflict = !!drilldown && sourceGuard.blocked.has(drilldown.widget.id);
+  useEffect(() => { if (drillConflict) setDrilldown(null); }, [drillConflict, setDrilldown]);
   const gridPositionStrategy = useMemo(
     () => ({
       ...transformStrategy,
@@ -206,8 +224,15 @@ export function DashboardEditor({
     [effectiveLayout],
   );
   const [gridRevision, setGridRevision] = useState(0);
-  const onLayoutCommit: EventCallback = (next, start, end) => {
-    if (!start || !end || !sameGridCell(start, end)) return commitGridLayout(next);
+  const dragOrigin = useRef<{ x: number; y: number } | null>(null);
+  const onLayoutCommit: EventCallback = (next, start, end, _, event) => {
+    // At a grid edge RGL clips outward deltas, then counts the full return trip as a move.
+    const origin = dragOrigin.current;
+    dragOrigin.current = null;
+    const point = event instanceof MouseEvent ? event
+      : typeof TouchEvent !== 'undefined' && event instanceof TouchEvent ? event.changedTouches[0] : null;
+    const returned = origin && point && Math.hypot(point.clientX - origin.x, point.clientY - origin.y) < DRAG_THRESHOLD;
+    if (!returned && (!start || !end || !sameGridCell(start, end))) return commitGridLayout(next);
     // RGL keeps displaced neighbours even when the dragged card returns to its original cell.
     if (next.some(item => !sameGridCell(item, effectiveLayoutByWidgetId.get(item.i)))) {
       setGridRevision(value => value + 1);
@@ -264,7 +289,7 @@ export function DashboardEditor({
         exportingDashboard={dashboardExportRequest.active}
         exportActionLabel={retryCount && selectedSourceSummary.exportTableKey
           ? '未取得行数，重试核对“' + selectedSourceSummary.exportName + '”' : selectedSourceSummary.exportActionLabel}
-        exportUnavailableReason={selectedSourceSummary.exportUnavailableReason ?? countReason}
+        exportUnavailableReason={selectedConflict ? '同源数据版本不一致，请重新核对看板' : selectedSourceSummary.exportUnavailableReason ?? countReason}
         onChangeCanvasWidthMode={setCanvasWidthMode}
         onOpenFilter={() => openPanel('filter')}
         onRefresh={refreshDashboard}
@@ -330,7 +355,10 @@ export function DashboardEditor({
                 onAutoArrange={autoArrangeLayout}
               />
             )}
-            <div className="dashboard-grid-stage" ref={gridStageRef}>
+            <div className="dashboard-grid-stage" ref={gridStageRef} onPointerDownCapture={event => {
+              if (event.isPrimary) dragOrigin.current = event.target instanceof Element && event.target.closest('.widget-card')
+                ? { x: event.clientX, y: event.clientY } : null;
+            }}>
               {widgets.length ? (
                 <GridLayout
                   key={gridRevision}
@@ -340,7 +368,7 @@ export function DashboardEditor({
                   autoSize
                   compactor={noCompactor}
                   gridConfig={{ cols: DASHBOARD_GRID_COLUMNS, rowHeight: 36, margin: [12, 12], containerPadding: [0, 0], maxRows: Infinity }}
-                  dragConfig={{ enabled: effectiveEditMode, bounded: true, handle: '.widget-card', cancel: '.semi-button, button, input, textarea, select', threshold: 4 }}
+                  dragConfig={{ enabled: effectiveEditMode, bounded: true, handle: '.widget-card', cancel: '.semi-button, button, input, textarea, select', threshold: DRAG_THRESHOLD }}
                   resizeConfig={{ enabled: effectiveEditMode, handles: ['se'] }}
                   positionStrategy={gridPositionStrategy}
                   style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'top left' }}
@@ -364,6 +392,8 @@ export function DashboardEditor({
                         <WidgetCard
                           key={dataRevision}
                           widget={widget}
+                          sourceGuard={sourceGuard}
+                          onPreview={widget.id === selectedWidgetId ? reportPreview : undefined}
                           payload={payload}
                           themeRevision={themeRevision}
                           selected={effectiveEditMode && isWidgetSelected(widget.id)}
@@ -555,7 +585,7 @@ export function DashboardEditor({
           />
         )}
       </div>
-      {drilldown && (
+      {drilldown && !drillConflict && (
         <Suspense fallback={null}>
           <LazyDashboardDrilldownPanel
             drilldown={drilldown}
@@ -563,6 +593,7 @@ export function DashboardEditor({
             payload={payload}
             filters={filters}
             onClose={() => setDrilldown(null)}
+            onRefreshSource={refreshQueries}
             onSaveDrilldownView={onSaveDrilldownView}
             readOnly={readOnly}
           />

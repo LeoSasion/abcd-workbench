@@ -2425,6 +2425,41 @@ def _verify_cli_import_and_connector_contracts(temp_parent: Path, storage_engine
         assert dict(direct_replay["audit"])["replayed"] is True
         assert dict(direct_replay["importResult"])["afterRows"] == 2
 
+        shops = project / f"{prefix}-shops.csv"
+        shops.write_text("店铺标记,订单号,金额,备注\n甲店,001,100,\n", encoding="utf-8-sig")
+        initial = run_cli("import-file", str(shops), "--request-key", f"{prefix}-shops")
+        shop_table = str(initial["importResult"]["tableKey"])
+        shops.write_text("店铺标记,订单号,金额,备注\n乙店,001,250,样本\n", encoding="utf-8-sig")
+        single = [str(shops), "--mode", "merge", "--table", shop_table, "--unique-field", "订单号"]
+        _, paused, _ = _run_scoped_cli(
+            project, workspace_key, "import-file", *single, "--conflict-rule", "fillEmpty",
+            "--request-key", f"{prefix}-cross-store", expect_success=False,
+        )
+        assert paused["code"] == "IMPORT_MERGE_SHOP_CONFLICT" and not paused["committed"]
+        assert paused["shopCheck"]["suggestedFields"] == ["店铺标记", "订单号"]
+        assert "乙店" not in str(paused)
+        progress, = run_cli("list-import-jobs", "--persistent-job", paused["jobKey"])["importJobs"]
+        assert progress["status"] == "preview-ready" and progress["nextStep"] == "preview-again"
+        blocked = run_cli("preview-import", *single, "--conflict-rule", "overwrite",
+                          "--request-key", f"{prefix}-shops-preview")
+        assert blocked["customRulePreview"]["mergePlan"]["willAbort"]
+        for outside in (sibling_workspace, foreign_workspace):
+            _, other_scope, _ = _run_scoped_cli(
+                project, str(outside["key"]), "import-file", "--preview-job", blocked["jobKey"],
+                "--plan-digest", blocked["planDigest"], "--request-key", f"{prefix}-outside-merge",
+                expect_success=False,
+            )
+            assert not other_scope.get("committed") and "shopCheck" not in other_scope and "乙店" not in str(other_scope)
+        _, denied, _ = _run_scoped_cli(
+            project, workspace_key, "import-file", "--preview-job", blocked["jobKey"],
+            "--plan-digest", blocked["planDigest"], "--request-key", f"{prefix}-shops-confirm",
+            expect_success=False,
+        )
+        assert denied["code"] == "IMPORT_MERGE_SHOP_CONFLICT" and not denied["committed"]
+        with active_store.connect(read_only=True, purpose="regression-cli-merge-paused") as readback:
+            original, = readback.execute(f'SELECT 店铺标记,订单号,金额,备注 FROM "{shop_table}"').fetchall()
+            assert list(original)[:3] == ["甲店", "001", "100"] and not original[3]
+
         tamper_path = project / f"{prefix}-stage-tamper.csv"
         tamper_path.write_text("record_key,value\nA,999\nC,3\n", encoding="utf-8")
         tamper_preview = run_cli(
@@ -2500,6 +2535,17 @@ def _verify_cli_import_and_connector_contracts(temp_parent: Path, storage_engine
         assert committed_result["afterRows"] == 3
         assert committed_result["insertedRows"] == 1
         assert committed_result["overwrittenRows"] == 1
+        assert preview_commit["recoverySnapshot"]["status"] == "ready"
+        assert preview_commit["recoverySnapshot"]["reason"] == "before-import-merge"
+        assert preview_commit["recoverySnapshot"]["userWorkspaceKey"] == DEFAULT_USER_WORKSPACE_KEY
+        assert preview_commit["recoverySnapshot"]["sourceWorkspaceKey"] == workspace_key
+        replay_args = ["import-file", "--preview-job", preview["jobKey"], "--plan-digest", preview["planDigest"]]
+        replay_merge = run_cli(*replay_args, "--request-key", f"{prefix}-preview-commit")
+        assert replay_merge["recoverySnapshot"] == preview_commit["recoverySnapshot"] and replay_merge["audit"]["replayed"]
+        _, duplicate_commit, _ = _run_scoped_cli(
+            project, workspace_key, *replay_args, "--request-key", f"{prefix}-different-commit", expect_success=False,
+        )
+        assert duplicate_commit["code"] == "IMPORT_ALREADY_COMMITTED" and duplicate_commit["committed"]
         settled, = run_cli("list-import-jobs", "--persistent-job", str(preview["jobKey"]))["importJobs"]
         assert settled["status"] == "succeeded" and settled["terminal"] is True
         assert settled["nextStep"] == "inspect-result" and not settled["postprocessPending"]
@@ -2659,13 +2705,41 @@ def _verify_cli_import_and_connector_contracts(temp_parent: Path, storage_engine
         )
         assert dict(dict(connector_append["connectorSync"])["importResult"])["afterRows"] == 3
         save_connector("merge", connector_merge_path, table_key=connector_table_key)
-        connector_merge, _ = sync_connector(
+        connector_merge, connector_merge_replay = sync_connector(
             "merge",
             remove_source_before_replay=connector_merge_path,
         )
         merge_result = dict(dict(connector_merge["connectorSync"])["importResult"])
         assert merge_result["afterRows"] == 4
         assert merge_result["insertedRows"] == 1 and merge_result["overwrittenRows"] == 1
+        assert connector_merge["recoverySnapshot"]["reason"] == "before-connector-merge"
+        assert connector_merge_replay["recoverySnapshot"] == connector_merge["recoverySnapshot"]
+        assert connector_merge["recoverySnapshot"]["userWorkspaceKey"] == DEFAULT_USER_WORKSPACE_KEY
+        assert connector_merge["recoverySnapshot"]["sourceWorkspaceKey"] == workspace_key
+        store_file = connector_scope_root / "shops.csv"
+        store_file.write_bytes(shops.read_bytes())
+        store_connector = f"file_{storage_engine}_shops"
+        for single_key in (True, False):
+            run_cli(
+                "save-connector", "--id", store_connector, "--name", "shops",
+                "--type", "file", "--status", "active", "--endpoint", str(store_file),
+                "--import-mode", "merge", "--table", shop_table,
+                "--unique-field", "订单号", *([] if single_key else ["--unique-field", "店铺标记"]),
+                "--conflict-rule", "fillEmpty", "--request-key", f"{prefix}-shop-connector-save-{single_key}",
+            )
+            _, sync, _ = _run_scoped_cli(
+                project, workspace_key, "sync-connector", store_connector, "--yes",
+                "--request-key", f"{prefix}-shop-connector-run-{single_key}", expect_success=not single_key,
+            )
+            assert not sync.get("recoverySnapshot")
+            if single_key:
+                assert sync["code"] == "IMPORT_MERGE_SHOP_CONFLICT" and not sync["committed"], sync
+            else:
+                assert sync["connectorSync"]["importResult"]["insertedRows"] == 1
+        with active_store.connect(read_only=True, purpose="regression-cli-connector-shops") as readback:
+            assert [tuple(row) for row in readback.execute(
+                f'SELECT 店铺标记,订单号,金额 FROM "{shop_table}" ORDER BY id'
+            ).fetchall()] == [("甲店", "001", "100"), ("乙店", "001", "250")]
         save_connector("replace", connector_replace_path, table_key=connector_table_key)
         connector_replace, connector_replace_replay = sync_connector(
             "replace",

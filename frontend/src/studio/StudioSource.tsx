@@ -4,7 +4,7 @@ import { IconArrowRight, IconFilter, IconSaveStroked, IconSearch } from '@douyin
 import { fieldSemanticRoleLabel, sourceRole } from '../fieldSemantics';
 import { getFieldConfigMap, getFieldLabel } from '../tableFieldModel';
 import { dashboardDataRevision } from '../dashboardMetricValue';
-import { useTableQueryResult } from '../useTableQueryResult';
+import { usePaginatedTableQuery } from '../useTableQueryResult';
 import { OperationFeedback } from '../OperationFeedback';
 import type { DashboardDataPayload, NavigationModule } from '../types';
 import { emptyPreview, pageSize, sourcePreviewRequest, sourcePreviewView, type SourcePreview } from './sourcePreview';
@@ -17,7 +17,7 @@ export default function StudioSource({ payload, module, readOnly, preview, setPr
   payload: DashboardDataPayload; module: NavigationModule; readOnly: boolean;
 }) {
   const { tableKey } = module;
-  const { selected, input, search, gap, page, sort } = preview;
+  const { selected, input, search, gap, sort } = preview;
   function change(patch: Partial<SourcePreview>) { setPreview({ ...preview, ...patch }); }
   const columns = payload.tableColumns[tableKey] ?? [];
   const config = useMemo(() => getFieldConfigMap(payload, tableKey), [payload, tableKey]);
@@ -26,14 +26,14 @@ export default function StudioSource({ payload, module, readOnly, preview, setPr
   const semantic = payload.config.fieldSemantics?.find(item => item.tableKey === tableKey && item.field === active);
   const revision = useMemo(() => dashboardDataRevision(payload), [payload]);
   const request = sourcePreviewRequest(tableKey, columns, preview);
-  const query = useTableQueryResult(payload, request, revision);
+  const { query, pageIndex: page, setPageIndex } = usePaginatedTableQuery(payload, request, [tableKey], revision, pageSize);
   const result = !request || query.hasPreviousResult || query.loading || query.status !== 'succeeded' ? null : query.result;
   const pages = Math.max(1, Math.ceil((result?.filteredRows ?? 0) / pageSize));
   const pending = input.trim() !== search;
   const confirmed = pending ? null : result;
   const hasCriteria = Boolean(input || search || gap || sort);
   function toggleGap(field: string) {
-    change({ page: 0, gap: gap === field ? '' : field });
+    change({ gap: gap === field ? '' : field });
   }
   function changeField(name: string) {
     change({ selected: name });
@@ -47,18 +47,18 @@ export default function StudioSource({ payload, module, readOnly, preview, setPr
     <div className="su-split">
       <section className="su-records" aria-label="原始数据预览">
         <div className="su-tools">
-          <form onSubmit={e => { e.preventDefault(); change({ search: input.trim(), page: 0 }); }}>
+          <form onSubmit={e => { e.preventDefault(); change({ search: input.trim() }); }}>
             <label className="su-search" title="搜索全表可查询字段，含附加字段">
               <IconSearch aria-hidden="true" />
               <input type="search" value={input} aria-label="搜索原始数据" placeholder="全表搜索，回车查询"
-                onChange={e => change(e.target.value ? { input: e.target.value } : { input: '', search: '', page: 0 })} />
+                onChange={e => change(e.target.value ? { input: e.target.value } : { input: '', search: '' })} />
             </label>
             <button type="submit" className="su-button">查询</button>
           </form>
           <select aria-label="按所选字段排序" title={sort ? label(sort.field) : '按选中列排序'}
             value={sort && sort.field !== active ? 'other' : sort?.direction ?? ''} onChange={e => {
               const direction = e.target.value;
-              change({ sort: direction === 'asc' || direction === 'desc' ? { field: active, direction } : undefined, page: 0 });
+              change({ sort: direction === 'asc' || direction === 'desc' ? { field: active, direction } : undefined });
             }}>
             <option value="">默认顺序</option>
             {sort && sort.field !== active && <option disabled value="other">{label(sort.field)} · {sort.direction === 'asc' ? '升序' : '降序'}</option>}
@@ -66,7 +66,7 @@ export default function StudioSource({ payload, module, readOnly, preview, setPr
           </select>
           <div className="su-source-actions">
             <SourcePreviewExport key={JSON.stringify([revision, search, gap, page, sort, pending])}
-              name={module.name} request={request} result={confirmed} onChanged={query.retry} />
+              payload={payload} name={module.name} request={request} result={confirmed} onChanged={query.restart} />
             {!readOnly && <Button icon={<IconSaveStroked aria-hidden="true" />} theme="solid"
               onClick={savePreview} disabled={!confirmed}>保存为视图</Button>}
           </div>
@@ -76,7 +76,7 @@ export default function StudioSource({ payload, module, readOnly, preview, setPr
           {gap && <button type="button" className="su-chip" onClick={() => toggleGap(gap)} title={label(gap)}
             aria-label={'清除' + label(gap) + '为空'}>{label(gap)}为空 ×</button>}
           {search && <button type="button" className="su-chip" title={search} aria-label="清除已应用的搜索"
-            onClick={() => change({ input: pending ? input : '', search: '', page: 0 })}>搜索「{search}」 ×</button>}
+            onClick={() => change({ input: pending ? input : '', search: '' })}>搜索「{search}」 ×</button>}
           {pending && <span role="status">搜索词尚未应用，请回车查询</span>}
           {!request && <span role="alert">字段已变化，请清空条件后重新选择</span>}
           <button type="button" className="su-button" onClick={() => setPreview({ ...emptyPreview, selected, tab: 'rows' })}>重置</button>
@@ -102,9 +102,9 @@ export default function StudioSource({ payload, module, readOnly, preview, setPr
             ? (page * pageSize + 1).toLocaleString() + '–' + (page * pageSize + result.rows.length).toLocaleString() + ' / ' + result.filteredRows.toLocaleString() + ' 行'
             : '当前页无记录' : query.loading ? '正在查询…' : '暂无结果'}
         </span>
-          {page > 0 && <Button disabled={query.loading} onClick={() => change({ page: 0 })}>首页</Button>}
-          <Button disabled={!page || query.loading} onClick={() => change({ page: page - 1 })}>上一页</Button>
-          {result && page >= pages ? '页码已变化' : (page + 1) + ' / ' + (result ? pages : '—')}<Button disabled={!result || page + 1 >= pages} onClick={() => change({ page: page + 1 })}>下一页</Button>
+          {page > 0 && <Button disabled={!result} onClick={() => setPageIndex(0)}>首页</Button>}
+          <Button disabled={!page || !result} onClick={() => setPageIndex(page - 1)}>上一页</Button>
+          {page + 1} / {result ? pages : '—'}<Button disabled={!result || page + 1 >= pages} onClick={() => setPageIndex(page + 1)}>下一页</Button>
         </div>
       </section>
       <aside className="su-profile">

@@ -5,6 +5,7 @@ import { getRelationshipValidationState, getSourceAssets } from './metadataImpac
 import type { DashboardDataPayload, ModuleImportResult, NavigationModule, TableViewConfig } from './types';
 
 export type ImportNavigation = {
+  openImportReview: (tableKeys: string[]) => void;
   openImportFollowUpTable: (module: NavigationModule, panel?: 'tableFields') => void;
   openImportFollowUpRelationships: (module: NavigationModule) => void;
   createPivotViewFromSource: (module: NavigationModule) => void;
@@ -47,6 +48,9 @@ export default function ImportAnalysis({
         </span>}
       </div>
       <div className="job-followup-actions">
+        <Button theme="solid" size="small" onClick={() => open(() => navigation.openImportReview(tables.map(table => table.tableKey)))}>
+          进入日常复盘
+        </Button>
         <Button size="small" onClick={() => open(() => navigation.openImportFollowUpTable(module, readOnly ? undefined : 'tableFields'))}>
           {readOnly ? '查看数据源' : '检查字段'}
         </Button>

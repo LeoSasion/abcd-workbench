@@ -1,3 +1,13 @@
+.csv-handoff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 10px;
+  color: var(--bi-muted-strong);
+  font-size: 12px;
+}
 .operation-feedback {
   display: flex;
   align-items: center;

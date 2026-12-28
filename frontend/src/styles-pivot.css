@@ -56,6 +56,8 @@
 .pivot-control-label > span { color: var(--bi-muted); font-size: 11px; font-weight: 650; }
 .pivot-control-grid .semi-select,
 .pivot-control-label .semi-input-wrapper { width: 100%; }
+.pivot-value-basis { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; color: var(--bi-muted-strong); font-size: 12px; overflow-wrap: anywhere; }
+.pivot-table-shell > .pivot-value-basis { padding: 4px 10px; background: var(--bi-panel); }
 
 .pivot-switch-row { min-height: 54px; margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--bi-border-soft); }
 .pivot-switch-row > span { min-width: 0; display: grid; gap: 3px; }

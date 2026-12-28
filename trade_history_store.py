@@ -1,5 +1,5 @@
 """Scoped semantic indexes for trade review. Never registered as raw sales sources."""
-from sqlite_helpers import table_exists
+from sqlite_helpers import table_columns, table_exists
 
 BATCHES = "经营核对历史批次"
 LINES = "经营核对历史订单"
@@ -7,7 +7,7 @@ ALIASES = "经营核对主播别名"
 BOUND = "user_key=? AND workspace_key=? AND orders_key=?"
 ALIAS_BOUND = BOUND + " AND funds_key=?"
 EMPTY_POOL = """SELECT NULL::VARCHAR shop,NULL::VARCHAR parent_id,NULL::VARCHAR line_id,
-    NULL::VARCHAR product,NULL::VARCHAR sku,NULL::DATE placed,NULL::VARCHAR batch WHERE FALSE"""
+    NULL::VARCHAR product,NULL::VARCHAR sku,NULL::DATE placed,NULL::TIMESTAMP submitted_at,NULL::VARCHAR batch WHERE FALSE"""
 EMPTY_ALIASES = """SELECT NULL::VARCHAR shop,NULL::VARCHAR hid,NULL::VARCHAR chosen,
     NULL::VARCHAR signature WHERE FALSE"""
 
@@ -22,7 +22,9 @@ def scope(db):
 def pool(db, orders_key):
     if not table_exists(db, BATCHES):
         return EMPTY_POOL, ()
-    return f"""SELECT shop,parent_id,line_id,product,sku,placed,batch
+    # Older supplements retained only a date. Reads must never invent a clock time or migrate a snapshot.
+    clock = "submitted_at" if "submitted_at" in table_columns(db, LINES) else "NULL::TIMESTAMP AS submitted_at"
+    return f"""SELECT shop,parent_id,line_id,product,sku,placed,{clock},batch
         FROM "{LINES}" JOIN "{BATCHES}" USING(user_key,workspace_key,orders_key,batch)
         WHERE {BOUND} AND active""", (*scope(db), orders_key)
 
@@ -43,8 +45,10 @@ def ensure_history(db):
     db.execute(f"""CREATE TABLE IF NOT EXISTS "{LINES}" (
         user_key VARCHAR,workspace_key VARCHAR,orders_key VARCHAR,batch VARCHAR,
         shop VARCHAR NOT NULL,parent_id VARCHAR NOT NULL,line_id VARCHAR NOT NULL,
-        product VARCHAR NOT NULL,sku VARCHAR,placed DATE,
+        product VARCHAR NOT NULL,sku VARCHAR,placed DATE,submitted_at TIMESTAMP,
         PRIMARY KEY(user_key,workspace_key,orders_key,batch,shop,line_id))""")
+    if "submitted_at" not in table_columns(db, LINES):
+        db.execute(f'ALTER TABLE "{LINES}" ADD COLUMN submitted_at TIMESTAMP')
 
 
 def ensure_aliases(db):

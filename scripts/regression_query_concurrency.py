@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 from dashboard_server import DashboardHttpServer
 from operation_runtime import OperationCanceled, OperationRegistry, OperationTimedOut
 from query_admission import QueryAdmission, QueryOverloaded
+from lib.read_queue_checks import check_http_read_queue
 
 
 def wait_for(predicate, timeout=5):
@@ -303,4 +304,5 @@ if __name__ == '__main__':
     result = test_admission()
     test_identical_queries()
     test_http_bound()
-    print(json.dumps({"ok": True, **result, "httpOverload": "503 and recovered"}))
+    print(json.dumps({"ok": True, **result, "httpOverload": "503 and recovered",
+                      "readQueue": check_http_read_queue()}))

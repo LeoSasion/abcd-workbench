@@ -24,7 +24,8 @@ function Breakdown({ row }: { row: ShopRow }) {
       <strong>{label}　{signedQty(delta)}</strong>
       <span>前期 {display(previous)}　→　本期 {display(actual)}</span>
     </div>)}
-    <p>{row.reason && row.reason + '，不计降幅。'}
+    <p>{row.currentDays != null && `交易天数　前期 ${row.priorDays} 天，本期 ${row.currentDays} 天。`}
+      {row.reason && row.reason + '，不计降幅。'}
       {change == null ? '请核对该店铺两期的出库、售后记录及绑定表。'
         : sold == null || returns == null ? '缺少销售或退货明细，暂不能拆分变化。'
         : '退货影响为前期退货量减本期退货量，退货增加会抵减净销量。'}</p>

@@ -26,6 +26,7 @@ PRODUCT_METADATA_TABLES = frozenset({
     "字段画像缓存",
     "字段等价工作台",
     "服装经营复盘方案",
+    "经营复盘方案历史",
     "经营复盘跟进",
     SEMANTIC_FIELD_TABLE,
     "导入任务日志",

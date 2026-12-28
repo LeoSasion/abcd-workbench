@@ -1,9 +1,12 @@
 import type { ReviewReport } from '../apparelApi';
+import { reviewGap } from '../apparelResults';
 
 export function SalesBridge({ report }: { report: ReviewReport }) {
   const a = report.previous.metrics;
   const b = report.metrics;
-  if (report.review.partial || !report.review.hasActivity || !report.review.previousHasActivity || a.netSalesAmount == null || b.netSalesAmount == null
+  const gap = reviewGap(report.review);
+  if (gap) return <p>{gap}，暂不分解净销售额变化。</p>;
+  if (!report.review.hasActivity || !report.review.previousHasActivity || a.netSalesAmount == null || b.netSalesAmount == null
     || a.grossSalesAmount == null || b.grossSalesAmount == null || a.refundAmount == null || b.refundAmount == null) {
     return <p>两期销售或退款数据不完整，暂不分解净销售额变化。</p>;
   }
@@ -18,8 +21,9 @@ export function SalesBridge({ report }: { report: ReviewReport }) {
   const amounts = [start, sales, end - middle, end];
   const bases = [0, start, middle, 0];
   const labels = ['前期净销售额', '销售变化', '退款影响', '本期净销售额'];
-  return <section className="su-bridge"><strong>净销售额变化 · 元</strong>
-    <svg role="img" aria-label="净销售额变化分解" viewBox="0 0 720 170">
+  const { currency = '原币' } = report.definition.units;
+  return <section className="su-bridge"><strong>净销售额变化 · {currency}</strong>
+    <svg role="img" aria-label={'净销售额变化分解 · ' + currency} viewBox="0 0 720 170">
       <path d={'M0 ' + y(0) + 'h720'} stroke="currentColor" opacity=".25" />
       {amounts.map((value, i) => {
         const change = i === 1 || i === 2;

@@ -54,6 +54,7 @@ export function JobsWorkspace({
       if (jobTableFilter !== 'all' && job.tableKey !== jobTableFilter) return false;
       if (!keyword) return true;
       const haystack = [
+        job.jobKey,
         job.filename,
         job.tableName,
         job.tableKey,
@@ -143,7 +144,7 @@ export function JobsWorkspace({
           onChange={setJobSearch}
           showClear
           prefix="搜索"
-          placeholder="文件、表名、错误原因"
+          placeholder="任务号、文件、表名、错误原因"
         />
         <Button
           disabled={!filterDirty}

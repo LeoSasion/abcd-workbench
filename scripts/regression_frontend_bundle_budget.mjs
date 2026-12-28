@@ -28,13 +28,19 @@ const budgets = {
   // 复现核对和跟进分块均按需加载，主包限额不变。
   // 双口径驾驶舱与方法预演随日常复盘加载，主入口预算保持不变。
   // 两套界面共用视图草稿恢复和过期查询保护，锁定依赖下实测约 3134 / 903 KiB。
-  totalRawKB: Number(process.env.BI_BUNDLE_TOTAL_RAW_KB || 3140),
-  totalGzipKB: Number(process.env.BI_BUNDLE_TOTAL_GZIP_KB || 903.5),
+  // 订单和售后临时复盘、合并差异及多文件更新均由功能面板按需加载，另限新增分块。
+  // 变化分解和按对象复盘分别随 DailyReview 和 ReviewFollowup 加载，主包上限保持不变。
+  // P7 历史、回查、计划核对及执行登记分块单独限制。实测约 3235 / 949.2 KiB，主包限额不变。
+  // P8 续做、查原任务、结案查询和交接说明按需加载。主包上限保持不变。
+  // P9 覆盖核对随批次面板加载，交接包按下载请求加载。入口上限保持不变。
+  // P10 双版合计约 3288.1 / 973.5 KiB。补单核对和交接包延迟载入，首屏上限不变。
+  totalRawKB: Number(process.env.BI_BUNDLE_TOTAL_RAW_KB || 3290),
+  totalGzipKB: Number(process.env.BI_BUNDLE_TOTAL_GZIP_KB || 974.5),
   largestAssetRawKB: Number(process.env.BI_BUNDLE_LARGEST_ASSET_RAW_KB || 700),
   // 普通保存和管理动作的版本校验在主包，冲突选择留在按需弹窗。
   appJsRawKB: Number(process.env.BI_BUNDLE_APP_JS_RAW_KB || 131.25),
   workspaceSwitcherRawKB: Number(process.env.BI_BUNDLE_WORKSPACE_SWITCHER_RAW_KB || 25),
-  workspaceRecoveryPanelRawKB: Number(process.env.BI_BUNDLE_WORKSPACE_RECOVERY_PANEL_RAW_KB || 12),
+  workspaceRecoveryPanelRawKB: Number(process.env.BI_BUNDLE_WORKSPACE_RECOVERY_PANEL_RAW_KB || 13.25),
   workspaceRecoveryCssRawKB: Number(process.env.BI_BUNDLE_WORKSPACE_RECOVERY_CSS_RAW_KB || 5),
   workspaceAccessRecoveryRawKB: Number(process.env.BI_BUNDLE_WORKSPACE_ACCESS_RECOVERY_RAW_KB || 3.25),
   tabKeyboardNavigationRawKB: Number(process.env.BI_BUNDLE_TAB_KEYBOARD_NAVIGATION_RAW_KB || 0.85),
@@ -49,7 +55,7 @@ const budgets = {
   // Lazy batch flow includes grouped confirmation and the per-file fallback.
   batchImportFlowRawKB: Number(process.env.BI_BUNDLE_BATCH_IMPORT_FLOW_RAW_KB || 24.75),
   importTaskReceiptRawKB: Number(process.env.BI_BUNDLE_IMPORT_TASK_RECEIPT_RAW_KB || 8.5),
-  importStylesRawKB: Number(process.env.BI_BUNDLE_IMPORT_STYLES_RAW_KB || 13.5),
+  importStylesRawKB: Number(process.env.BI_BUNDLE_IMPORT_STYLES_RAW_KB || 14.125),
   dashboardFilterPanelRawKB: Number(process.env.BI_BUNDLE_DASHBOARD_FILTER_PANEL_RAW_KB || 12.25),
   formulaManagementPanelRawKB: Number(process.env.BI_BUNDLE_FORMULA_MANAGEMENT_PANEL_RAW_KB || 27),
   dashboardEditorRawKB: Number(process.env.BI_BUNDLE_DASHBOARD_EDITOR_RAW_KB || 82),
@@ -59,7 +65,7 @@ const budgets = {
   appCssRawKB: Number(process.env.BI_BUNDLE_APP_CSS_RAW_KB || 473),
   lazyWorkspaceRawKB: Number(process.env.BI_BUNDLE_LAZY_WORKSPACE_RAW_KB || 72),
   viewWorkspaceRawKB: Number(process.env.BI_BUNDLE_VIEW_WORKSPACE_RAW_KB || 43.5),
-  pivotQueryRawKB: Number(process.env.BI_BUNDLE_PIVOT_QUERY_RAW_KB || 4.75),
+  pivotQueryRawKB: Number(process.env.BI_BUNDLE_PIVOT_QUERY_RAW_KB || 7),
   echartsRawKB: Number(process.env.BI_BUNDLE_ECHARTS_RAW_KB || 600),
   echartsAdvancedRawKB: Number(process.env.BI_BUNDLE_ECHARTS_ADVANCED_RAW_KB || 120),
   semiCssRawKB: Number(process.env.BI_BUNDLE_SEMI_CSS_RAW_KB || 180),
@@ -180,18 +186,24 @@ const lazyWorkspaceChunks = ['SourceWorkspace', 'ViewWorkspace', 'JobsWorkspace'
 const checks = [
   // Cap each new on-demand feature independently of the existing entry budgets.
   ...[['TemplateCoverage', 'js', 4.75], ['TemplateCoverage', 'css', 1.25],
-    ['ReviewFollowup', 'js', 7.625], ['ReviewFollowup', 'css', 0.75],
-    ['TradeReview', 'js', 11.75], ['TradeReview', 'css', 2.625],
-    ['TradeSupport', 'js', 15], ['TradeSupport', 'css', 2],
+    ['ReviewArchive', 'js', 4.375], ['ReviewPlanChanges', 'js', 7.875], ['ReviewReceipts', 'js', 1.75],
+    ['reviewRecoveryApi', 'js', 2.125], ['ReviewFollowup', 'js', 30.5], ['ReviewFollowup', 'css', 1.5],
+    ['ReviewEvidence', 'js', 11.125], ['ReviewEvidence', 'css', 1.25], ['reviewActions', 'js', 5.5],
+    ['ReviewClosed', 'js', 4.25], ['ReviewLookup', 'js', 4.375], ['CsvHandoff', 'js', 0.75],
+    ['DailyWorkbench', 'js', 11.875], ['styles-daily-workbench', 'css', 2.625],
+    ['TradeReview', 'js', 11.25], ['TradeLedger', 'js', 2.5], ['TradeReview', 'css', 2.625],
+    ['TradeSupport', 'js', 14.875], ['TradeSupport', 'css', 2],
     ['ApparelReport', 'js', 15.125], ['ApparelReport', 'css', 4], ['DashboardVersionHistory', 'js', 6],
     ['RelationshipWidgetSettings', 'js', 6.25], ['RelationshipWidgetSettings', 'css', 1.625],
     ['StudioMatch', 'js', 6.25], ['StudioSource', 'js', 7.5], ['StudioSource', 'css', 3.5], ['skin', 'css', 19.375],
     ['SourceWorkspace', 'js', 30], ['SourceWorkspace', 'css', 18.5], ['SourceCheckResults', 'js', 6.5],
     ['ViewFormDialog', 'js', 6], ['ViewFormDialog', 'css', 0.75],
-    ['WorkflowWorkspace', 'js', 8.5], ['StudioWorkflow', 'js', 7], ['StudioWorkflow', 'css', 4.875], ['pivotViewSource', 'js', 3.125],
-    ['ShopReviewDialog', 'js', 8], ['ShopReviewDialog', 'css', 3.125],
-    ['DailyReview', 'js', 31.625], ['DailyReview', 'css', 1.25], ['AppDialogLayer', 'js', 31.5], ['AppDialogLayer', 'css', 2],
-    ['ImportAnalysis', 'js', 2.5], ['ImportMergePreview', 'js', 4.5]]
+    ['WorkflowWorkspace', 'js', 10.625], ['StudioWorkflow', 'js', 7], ['StudioWorkflow', 'css', 4.875], ['pivotViewSource', 'js', 3.125],
+    ['ShopReviewDialog', 'js', 8.25], ['ShopReviewDialog', 'css', 3.125],
+    ['DailyReview', 'js', 39.25], ['DailyReview', 'css', 2], ['AppDialogLayer', 'js', 31.5], ['AppDialogLayer', 'css', 2],
+    ['MultiUpdatePanel', 'js', 13.75], ['styles-multi-update', 'css', 1.75], ['ImportUpdateBatches', 'js', 11],
+    ['csvPackage', 'js', 2.75],
+    ['ImportAnalysis', 'js', 2.5], ['ImportMergePreview', 'js', 9.5]]
     .map(([name, ext, budgetKB]) => {
       const asset = findAsset(assets, (file) => file.startsWith(`assets/${name}-`) && file.endsWith(`.${ext}`));
       return { name: `${name}.${ext}`, actualKB: (asset?.rawBytes ?? Infinity) / KB, budgetKB };

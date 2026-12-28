@@ -388,7 +388,7 @@ for (const [functionName, args, route] of [
   ['saveCalculatedFormula', [table, formula], '/api/calculated-fields/' + table],
   ['saveMetricFormula', [table, formula], '/api/metric-formulas/' + table],
   ['deleteCalculatedFormula', [table, 'calculated-field'], '/api/calculated-fields/' + table],
-  ['deleteMetricFormula', [table, 'metric-field'], '/api/metric-formulas/' + table],
+  ['deleteMetricFormula', [table, { metricKey: 'metric-field', metricRevision: 'v1' }], '/api/metric-formulas/' + table],
 ]) {
   await formulaApi[functionName](...args, options);
   const request = seenRequests.at(-1);
@@ -410,6 +410,7 @@ async function checkMetricScope() {
   const React = require('react');
   const { renderToStaticMarkup } = require('react-dom/server');
   const cells = [], requests = [];
+  let failure = null;
   let cursor = 0;
   const hooks = {
     ...React, useMemo: fn => fn(), useEffect() {}, useRef: current => ({ current }),
@@ -430,6 +431,7 @@ async function checkMetricScope() {
     ['./workspaceClient', { getWorkspaceRequestScope: () => ({ userWorkspaceKey: 'user-main', workspaceKey: 'main' }), isCurrentWorkspaceRequestScope: () => true, getPayloadRequestScopeKey: () => 'user-main:main' }],
     ['./apiClient', { postJson: async (url, body) => {
       requests.push([url, JSON.parse(JSON.stringify(body))]);
+      if (failure) throw failure;
       return { formulaPreview: body };
     } }],
   ]);
@@ -455,7 +457,8 @@ async function checkMetricScope() {
     { field: '状态', operator: 'equals', value: '成交' },
     { field: '金额', operator: 'gt', value: 0, enabled: false },
   ];
-  const metric = { tableKey: 'sales', metricType: 'formula', metricKey: 'm', name: '收入', formulaText: 'SUM([金额])', timeField: '支付日期', filters };
+  const metric = { tableKey: 'sales', metricType: 'formula', metricKey: 'm', metricRevision: 'original',
+    name: '收入', formulaText: 'SUM([金额])', timeField: '支付日期', filters, format: { type: 'number', digits: 3 } };
   const data = {
     config: { navigation: [{ type: 'table', tableKey: 'sales' }], metricDefinitions: [metric] },
     tableColumns: { sales: ['下单日期', '支付日期', '状态', '金额'] },
@@ -499,9 +502,12 @@ async function checkMetricScope() {
       assert.ok(result.includes('整体结果　' + shown) && result.includes('<td>10</td>'), result);
     }
     await invoke(dialog().props.onSubmit);
-    const [saveUrl, { metric: saved }] = requests.shift();
+    const [saveUrl, { metric: saved, expectedMetricRevision }] = requests.shift();
     assert.equal(saveUrl, '/api/metric-formulas/sales');
     assert.equal(saved.metricKey, mode === 'edit' ? 'm' : undefined);
+    assert.equal(expectedMetricRevision, mode === 'edit' ? 'original' : undefined);
+    assert(!('metricRevision' in saved));
+    assert.deepEqual(saved.format, mode === 'create' ? {} : metric.format);
     assert.deepEqual({ preview: preview.filters, save: saved.filters, timeField: saved.timeField },
       { preview: expected, save: expected, timeField: mode === 'create' ? '' : '支付日期' });
     assert.equal(saved.formulaText, 'AVG([金额])');
@@ -511,6 +517,35 @@ async function checkMetricScope() {
       assert.match(html, /状态 等于 成交/);
     } else assert.doesNotMatch(html, /保存时保留原有口径/);
   }
+  panel().find(node => node.type === 'metrics').props.onOpen('edit', metric);
+  dialog().props.onChange({ name: '另一页草稿', formulaText: 'MAX([金额])' });
+  data.config.metricDefinitions = [{ ...metric, metricRevision: 'latest', filters: [] }];
+  await invoke(dialog().props.onPreview);
+  requests.shift();
+  const { ApiResponseError } = load('./apiErrors');
+  failure = new ApiResponseError('指标已在其他页面修改。', 'METRIC_EDIT_CONFLICT', null, 409, false);
+  await invoke(dialog().props.onSubmit);
+  const [, refused] = requests.shift();
+  assert.equal(refused.expectedMetricRevision, 'original', 'A background refresh must not rebase an open editor.');
+  assert.deepEqual(refused.metric.filters, filters);
+  assert.equal(dialog().props.editor.formulaText, 'MAX([金额])');
+  assert.match(renderToStaticMarkup(dialog()), /指标已在其他页面修改。.*当前草稿.*改为副本/);
+  failure = null;
+  await invoke(dialog().props.onSubmit);
+  assert.equal(requests.length, 0, 'The conflicted draft cannot overwrite the latest definition.');
+  flatten(dialog().props.conflict).find(node => node.props.children === '改为副本').props.onClick();
+  assert.equal(dialog().props.preview, null);
+  assert.equal(dialog().props.editor.name, '另一页草稿 副本');
+  await invoke(dialog().props.onPreview);
+  requests.shift();
+  await invoke(dialog().props.onSubmit);
+  const [, copy] = requests.shift();
+  assert(!('expectedMetricRevision' in copy) && !('metricKey' in copy.metric));
+  assert.deepEqual(copy.metric.filters, filters);
+  assert.equal(copy.metric.timeField, '支付日期');
+  assert.equal(copy.metric.formulaText, 'MAX([金额])');
+  await invoke(() => panel().find(node => node.type === 'metrics').props.onRemove(data.config.metricDefinitions[0]));
+  assert.deepEqual(requests.shift()[1], { action: 'delete', metricKey: 'm', expectedMetricRevision: 'latest' });
 }
 try { await checkMetricScope(); } catch (error) {
   findings.push({ rule: 'formula-preserved-scope', detail: error.stack || String(error) });

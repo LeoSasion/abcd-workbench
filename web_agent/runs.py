@@ -92,7 +92,9 @@ class WebAgentRunCanceled(RuntimeError):
 
 
 def now_text() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    # Deadlines are measured from the persisted creation time, including queueing.
+    # Dropping fractional seconds can consume almost a second before dispatch.
+    return datetime.now().isoformat(timespec="microseconds")
 
 
 def _scope_key(value: Any, label: str) -> str:
@@ -454,6 +456,11 @@ def _row_to_event(row: sqlite3.Row) -> dict[str, Any]:
 
 def get_run(connection: sqlite3.Connection, run_key: str) -> dict[str, Any] | None:
     ensure_web_agent_run_tables(connection)
+    return _read_run(connection, run_key)
+
+
+def _read_run(connection: sqlite3.Connection, run_key: str) -> dict[str, Any] | None:
+    """Read back a row after the caller has prepared this connection's schema."""
     row = connection.execute(
         f"SELECT * FROM {quote_identifier(RUN_TABLE)} WHERE \"运行键\" = ?",
         (str(run_key),),
@@ -663,7 +670,7 @@ def create_run(
         if existing:
             return existing, False
     normalized_run_key = str(run_key or "").strip() or f"run_{uuid.uuid4().hex}"
-    if get_run(connection, normalized_run_key):
+    if _read_run(connection, normalized_run_key):
         raise WebAgentRunError("RUN_KEY_CONFLICT", "运行键已存在")
     created_at = timestamp or now_text()
     connection.execute(
@@ -694,7 +701,7 @@ def create_run(
         message="任务已进入队列",
         timestamp=created_at,
     )
-    return get_run(connection, normalized_run_key) or {}, True
+    return _read_run(connection, normalized_run_key) or {}, True
 
 
 def _append_event_locked(
@@ -774,14 +781,14 @@ def mark_running(connection: sqlite3.Connection, run_key: str, *, stage: str = "
             (RUN_RUNNING, timestamp, timestamp, run_key, RUN_QUEUED),
         )
         if cursor.rowcount != 1:
-            current = get_run(connection, run_key)
+            current = _read_run(connection, run_key)
             if not current:
                 raise WebAgentRunError("RUN_NOT_FOUND", "未找到任务", status=404)
             if current["status"] == RUN_CANCELING or current.get("cancelRequested"):
                 raise WebAgentRunCanceled("任务已取消")
             raise WebAgentRunError("RUN_STATE_INVALID", "只有排队中的任务可以开始")
         _append_event_locked(connection, run_key, event_type="started", stage=stage, progress=1, message=message, timestamp=timestamp)
-    return get_run(connection, run_key) or {}
+    return _read_run(connection, run_key) or {}
 
 
 def finish_run(
@@ -808,7 +815,7 @@ def finish_run(
             (RUN_SUCCEEDED, encode_compact_stored_json(dict(result or {})), message, timestamp, timestamp, run_key),
         )
         _append_event_locked(connection, run_key, event_type="succeeded", stage=current["stage"], progress=100, message=message, timestamp=timestamp)
-    return get_run(connection, run_key) or {}
+    return _read_run(connection, run_key) or {}
 
 
 def fail_run(
@@ -850,7 +857,7 @@ def fail_run(
             connection, run_key, event_type=status, level="error", stage=current["stage"],
             progress=current["progress"], message=message, data=error, timestamp=timestamp,
         )
-    return get_run(connection, run_key) or {}
+    return _read_run(connection, run_key) or {}
 
 
 def _canceled_workflow_result(current: Mapping[str, Any]) -> str | None:
@@ -931,7 +938,7 @@ def _persist_cancel_transition(
             level="warning", stage=current["stage"], progress=current["progress"],
             message=message, timestamp=timestamp,
         )
-    return get_run(connection, run_key) or {}
+    return _read_run(connection, run_key) or {}
 
 
 def list_scoped_runs(
@@ -1063,7 +1070,7 @@ def update_run_result(
     result: Mapping[str, Any],
 ) -> dict[str, Any]:
     ensure_web_agent_run_tables(connection)
-    current = get_run(connection, run_key)
+    current = _read_run(connection, run_key)
     if not current:
         raise WebAgentRunError("RUN_NOT_FOUND", "未找到任务", status=404)
     with connection:
@@ -1071,12 +1078,12 @@ def update_run_result(
             f"UPDATE {quote_identifier(RUN_TABLE)} SET \"结果JSON\" = ?, \"更新时间\" = ? WHERE \"运行键\" = ?",
             (encode_compact_stored_json(dict(result)), now_text(), run_key),
         )
-    return get_run(connection, run_key) or {}
+    return _read_run(connection, run_key) or {}
 
 
 def list_events(connection: sqlite3.Connection, run_key: str, *, after_sequence: int = 0, limit: int = 500) -> list[dict[str, Any]]:
     ensure_web_agent_run_tables(connection)
-    if not get_run(connection, run_key):
+    if not _read_run(connection, run_key):
         raise WebAgentRunError("RUN_NOT_FOUND", "未找到任务", status=404)
     rows = connection.execute(
         f"""
@@ -1278,7 +1285,11 @@ def _serialized_workspace_write(method):
     @wraps(method)
     def locked(self, *args, **kwargs):
         with self._write_lifecycle():
-            return method(self, *args, **kwargs)
+            result = method(self, *args, **kwargs)
+        if isinstance(result, dict) and result.get("status") in TERMINAL_RUN_STATUSES:
+            with self._settled:
+                self._settled.notify_all()
+        return result
 
     return locked
 
@@ -1306,6 +1317,7 @@ class WebAgentRunStore:
         # workspace lifecycle still provides the wider cross-process write
         # boundary; this lock only closes the local open/use/close race.
         self._connection_lock = threading.RLock()
+        self._settled = threading.Condition(self._connection_lock)
 
     @contextmanager
     def _connection_scope(self):
@@ -1324,21 +1336,27 @@ class WebAgentRunStore:
         ):
             raise OperationNotFound(f"未找到当前工作区内的操作：{spec.operation_key}")
 
+    def _read_workspace_run(self, connection: WorkspaceDatabaseConnection, operation_key: str) -> dict[str, Any]:
+        row = connection.execute(
+            f'''SELECT * FROM {quote_identifier(RUN_TABLE)}
+            WHERE "运行键" = ? AND "用户工作区键" = ? AND "工作区键" = ?''',
+            (str(operation_key), self.user_workspace_key, self.workspace_key),
+        ).fetchone()
+        if not row:
+            raise OperationNotFound(f"未找到当前工作区内的操作：{operation_key}")
+        return _row_to_run(row)
+
     @contextmanager
     def _scoped_run_connection(self, operation_key: str):
         with self._connection_scope() as connection:
-            run = get_run(connection, operation_key)
-            if (
-                not run
-                or run.get("userWorkspaceKey") != self.user_workspace_key
-                or run.get("workspaceKey") != self.workspace_key
-            ):
-                raise OperationNotFound(f"未找到当前工作区内的操作：{operation_key}")
-            yield connection, run
+            ensure_web_agent_run_tables(connection)
+            yield connection, self._read_workspace_run(connection, operation_key)
 
     def _run(self, operation_key: str) -> dict[str, Any]:
-        with self._scoped_run_connection(operation_key) as (_, run):
-            return run
+        # submit/context already prepared the schema. Re-read the live scoped row
+        # for every probe, without running migrations on a cancellation poll.
+        with self._connection_scope() as connection:
+            return self._read_workspace_run(connection, operation_key)
 
     @_serialized_workspace_write
     def submit(self, task_spec: TaskSpec | Mapping[str, Any]) -> tuple["WebAgentRunOperationContext", bool]:
@@ -1456,7 +1474,7 @@ class WebAgentRunStore:
                 message=message,
                 data=data,
             )
-            return _operation_receipt(get_run(connection, operation_key) or {})
+            return _operation_receipt(self._read_workspace_run(connection, operation_key))
 
     @_serialized_workspace_write
     def succeed(
@@ -1482,7 +1500,6 @@ class WebAgentRunStore:
             status = RUN_TIMED_OUT if isinstance(error, OperationTimedOut) else RUN_FAILED
             code = str(getattr(error, "code", "RUN_EXECUTION_FAILED"))
             default_retryable = status == RUN_TIMED_OUT or code == "RUN_EXECUTION_FAILED"
-            current = get_run(connection, operation_key) or {}
             if result:
                 update_run_result(connection, operation_key, result)
             return _operation_receipt(fail_run(
@@ -1494,7 +1511,7 @@ class WebAgentRunStore:
                 requires_review=bool(getattr(error, "requires_review", False)),
                 details=getattr(error, "details", {}),
                 status=status,
-            ) if current else {})
+            ))
 
     @_serialized_workspace_write
     def cancel(self, operation_key: str, *, update_workflow: bool = False) -> dict[str, Any]:
@@ -1579,16 +1596,21 @@ class WebAgentRunOperationContext:
 
     def wait(self, timeout: float | None = None) -> dict[str, Any]:
         deadline = None if timeout is None else time.monotonic() + max(0, float(timeout))
-        while True:
-            receipt = self.public()
-            if receipt["status"] in TERMINAL_RUN_STATUSES:
-                return receipt
-            if deadline is not None and time.monotonic() >= deadline:
-                raise OperationTimedOut(
-                    "等待任务完成超时",
-                    details={"operationKey": self.operation_key, "waitTimeoutSeconds": timeout},
-                )
-            time.sleep(0.03)
+        # Read and subscribe under the same lock. Wait releases it, so a poller
+        # cannot keep reopening DuckDB ahead of the worker trying to settle.
+        with self.store._settled:
+            while True:
+                receipt = self.public()
+                if receipt["status"] in TERMINAL_RUN_STATUSES:
+                    return receipt
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    raise OperationTimedOut(
+                        "等待任务完成超时",
+                        details={"operationKey": self.operation_key, "waitTimeoutSeconds": timeout},
+                    )
+                # Other stores and processes update the same database without notifying this one.
+                self.store._settled.wait(0.5 if remaining is None else min(0.5, remaining))
 
     def check_canceled(self) -> None:
         _check_run_canceled(self.store._run(self.operation_key))

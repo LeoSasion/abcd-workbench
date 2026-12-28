@@ -53,8 +53,9 @@ import {
   uniqueFieldNames,
 } from "./tableFieldModel";
 import { createFilterRule, getDefaultFilterOperatorForField, isFilterFieldDateLike } from "./tableFilterModel";
-import { useTableQueryResult } from "./useTableQueryResult";
+import { useTableQueryResult, type ReportPreview } from "./useTableQueryResult";
 import { useNearViewport } from './useNearViewport';
+import { useSourceConflict, type DashboardSources } from './dashboardSourceVersions';
 import { getViewColumns, getViewFilters, getViewSearch, getViewSearchScope, getViewSort } from "./viewModel";
 import type {
   DashboardDataPayload,
@@ -67,6 +68,7 @@ import type {
 } from "./types";
 
 export type WidgetCardProps = {
+  sourceGuard?: DashboardSources;
   widget: DashboardWidget;
   payload: DashboardDataPayload;
   themeRevision: number;
@@ -76,16 +78,17 @@ export type WidgetCardProps = {
   onSelect: WidgetSelectionHandler;
   onDuplicate: (widget: DashboardWidget) => void;
   onRemove: (widget: DashboardWidget) => void;
-  onCrossFilter: (widget: DashboardWidget, field: string, value: string, bounds?: DashboardFilterRule[]) => void;
+  onCrossFilter: (widget: DashboardWidget, field: string, value: string, bounds?: DashboardFilterRule[], sourceVersion?: string) => void;
   onSetFieldFilter: (widget: DashboardWidget, field: string, operator: DashboardFilterOperator, value: string, message?: string, activeFilterId?: string) => void;
   onClearFilter: (widget: DashboardWidget, field: string, activeFilterId?: string) => void;
   onOpenView?: (view: TableViewConfig) => void;
-  onDrillDown: (widget: DashboardWidget, pointFilters?: DashboardFilterRule[]) => void;
+  onPreview?: ReportPreview;
+  onDrillDown: (widget: DashboardWidget, pointFilters?: DashboardFilterRule[], sourceVersion?: string) => void;
 };
 
 export function WidgetCard(props: WidgetCardProps) {
   const { widget } = props;
-  const { ref, ready } = useNearViewport(props.editMode || widget.type === 'text');
+  const { ref, ready } = useNearViewport(props.editMode || widget.type === 'text' || !!props.onPreview);
   if (!ready) return (
     <article ref={ref} className={getWidgetCardClassName(widget, props)} data-deferred>
       <WidgetCardHead {...props} subtitle={widget.subtitle ?? ''} />
@@ -101,6 +104,7 @@ export function WidgetCard(props: WidgetCardProps) {
 }
 
 function TableWidgetCard({
+  sourceGuard,
   widget,
   payload,
   themeRevision,
@@ -114,6 +118,7 @@ function TableWidgetCard({
   onSetFieldFilter,
   onClearFilter,
   onDrillDown,
+  onPreview,
   onOpenView,
 }: WidgetCardProps) {
   const widgetView = getWidgetView(payload, widget);
@@ -214,7 +219,8 @@ function TableWidgetCard({
         ...queryBase,
         mode: 'detail',
         ...(source.metricKey && { metricKey: source.metricKey }),
-        columns: visibleColumns,
+        columns: viewColumns,
+        previewColumns: visibleColumns,
         sort: viewSort,
         limit: tableRowLimit,
         offset: 0,
@@ -309,9 +315,9 @@ function TableWidgetCard({
         capabilityNumber(chartCapability, widget.type === 'heatmap' ? 'maxCells' : 'maxCategories', 500),
       ),
     };
-  }, [chartCapability, columns, customMetricFormulaActive, customMetricFormulaName, effectiveFilters, inferredDimension, inferredMeasure, inferredSecondaryDimension, inferredSecondaryMeasure, selectedMetric?.name, slicerActiveFilter, slicerRangeSupported, source.metricKey, tableRowLimit, viewSearch, viewSort, searchScope, visibleColumns, widget, widgetTableKey]);
+  }, [chartCapability, columns, customMetricFormulaActive, customMetricFormulaName, effectiveFilters, inferredDimension, inferredMeasure, inferredSecondaryDimension, inferredSecondaryMeasure, selectedMetric?.name, slicerActiveFilter, slicerRangeSupported, source.metricKey, tableRowLimit, viewSearch, viewSort, searchScope, viewColumns, visibleColumns, widget, widgetTableKey]);
   const invalidSource = source.kind === 'invalid';
-  const tableQuery = useTableQueryResult(payload, invalidSource ? null : tableQueryRequest, JSON.stringify([widget.type, widget.viewKey]));
+  const tableQuery = useTableQueryResult(payload, invalidSource ? null : tableQueryRequest, JSON.stringify([widget.type, widget.viewKey]), onPreview);
   const initialQueryPending = !invalidSource && Boolean(tableQueryRequest) && !tableQuery.result && !tableQuery.error
     && (tableQuery.status === 'idle' || tableQuery.loading);
   const sqlAggregateResult = tableQuery.result?.mode === 'aggregate' ? tableQuery.result : null;
@@ -446,7 +452,7 @@ function TableWidgetCard({
       const bin = chartRows.find((item) => item.name === value);
       if (!numeric || bin?.rangeStart === undefined || bin.rangeEnd === undefined) return;
       onCrossFilter(widget, numeric, value,
-        histogramFilters(numeric, bin.rangeStart, bin.rangeEnd, bin === chartRows[chartRows.length - 1]));
+        histogramFilters(numeric, bin.rangeStart, bin.rangeEnd, bin === chartRows[chartRows.length - 1]), sqlAggregateResult?.sourceVersion);
       return;
     }
     if (!dimension) return;
@@ -456,7 +462,7 @@ function TableWidgetCard({
     onCrossFilter(widget, dimension, primary, series === undefined ? undefined : [
       rule(dimension, primary),
       rule(secondaryDimension, series === blankCategoryLabel(sqlAggregateResult?.rows, querySecondaryGroupName) ? '' : series),
-    ]);
+    ], sqlAggregateResult?.sourceVersion);
   }, [blank, sqlAggregateResult, querySecondaryGroupName, chartRows, dimension, secondaryDimension, numeric, onCrossFilter, widget]);
   const chartInteractive = Boolean(chartInteractiveField && sqlAggregateResult && !tableQuery.hasPreviousResult
     && tableQuery.status === 'succeeded' && (widget.crossFilter !== false || widget.drillDown !== false));
@@ -466,6 +472,13 @@ function TableWidgetCard({
     <Chart option={option} ariaLabel={widget.title} interactive={chartInteractive} onPointClick={chartPointClick} />
   ) : sqlAggregateResult ? <Empty title={omittedValues ? '指标值为空，无法绘图' : '当前范围无数据'} />
     : <Empty title="缺少可绘制字段" description="请配置维度和指标" />;
+  const conflict = useSourceConflict(sourceGuard, widget.id, tableQuery.result);
+  if (conflict) return (
+    <article className={widgetClassName} {...widgetInteractionProps}>
+      <WidgetCardHead {...cardHeadProps} subtitle={sourceLabel} />
+      {conflict}
+    </article>
+  );
   if (invalidSource) {
     return (
       <article className={widgetClassName} {...widgetInteractionProps}>
@@ -510,7 +523,7 @@ function TableWidgetCard({
               title={drilldownWidgetActionLabel}
               onClick={(event) => {
                 event.stopPropagation();
-                onDrillDown(widget);
+                onDrillDown(widget, undefined, sqlAggregateResult?.sourceVersion);
               }}
             >
               {formatCompactNumber(rowCount)} 行

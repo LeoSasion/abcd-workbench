@@ -8,7 +8,7 @@ import { IconFilter, IconPlus } from '@douyinfe/semi-icons';
 import { findTableModule, inferDimensionColumns } from './dashboardModel';
 import { getDashboardFilterImpactedWidgets, getDashboardWidgetTableKeys } from './dashboardWidgetModel';
 import { dashboardDataRevision } from './dashboardMetricValue';
-import { exportDetailCsv } from './detailCsvExport';
+import { detailExportRange, exportDetailCsv } from './detailCsvExport';
 import { DashboardFilterRuleEditor } from './DashboardFilterRuleEditor';
 import { createRollingFilter, rollingRange, supportsDayRange, type RollingDays } from './dashboardRollingDates';
 import { ExportOperationFeedback, QueryOperationFeedback } from './OperationFeedback';
@@ -31,11 +31,9 @@ import type {
   TableQueryRequest,
 } from './types';
 import { useOperationRequest } from './useOperationRequest';
-import {
-  DEFAULT_TABLE_QUERY_PAGE_SIZE,
-  TABLE_QUERY_EXPORT_LIMIT,
-  useTableQueryResult,
-} from './useTableQueryResult';
+import { useCsvDelivery } from './CsvHandoff';
+import { usePaginatedTableQuery } from './useTableQueryResult';
+import { TablePaginationControls } from './TablePaginationControls';
 
 const SOURCE_PREVIEW_COLUMN_LIMIT = 12;
 
@@ -92,7 +90,7 @@ export function DashboardFilterPanel({
   const [tableFilters, setTableFilters] = useState<DashboardFilterRule[]>([]);
   const activeFilters = scope === 'table' ? tableFilters : filters;
   const setActiveFilters = scope === 'table' ? setTableFilters : setFilters;
-  const exportRequest = useOperationRequest('source-export');
+  const exportRequest = useCsvDelivery(useOperationRequest('source-export'));
   useEffect(() => {
     setTableFilters([]);
   }, [tableKey]);
@@ -142,14 +140,16 @@ export function DashboardFilterPanel({
   const invalidVisibleFilters = activeFilters.filter(invalidReason);
   const blocked = invalidVisibleFilters.some(f => f.enabled);
   const request: TableQueryRequest | null = scope === 'table' && !blocked && tableKey && visibleSourcePreviewColumns.length ? {
-    mode: 'detail', tableKey, columns: visibleSourcePreviewColumns,
+    mode: 'detail', tableKey, columns: sourcePreviewColumns,
     filters: tableFilters.filter(f => f.enabled),
-    sort: [], search: '', limit: DEFAULT_TABLE_QUERY_PAGE_SIZE, offset: 0,
+    sort: [], search: '',
   } : null;
   const revision = useMemo(() => scope === 'table' ? dashboardDataRevision(payload) : '', [scope, payload]);
-  const sourceQuery = useTableQueryResult(payload, request, revision);
-  useEffect(() => exportRequest.abandon, [exportRequest.abandon, revision, tableKey, tableFilters, blocked]);
+  const { query: sourceQuery, pageIndex, pageSize, setPageIndex, setPageSize } = usePaginatedTableQuery(
+    payload, request && { ...request, previewColumns: visibleSourcePreviewColumns }, [tableKey], revision);
   const preview = sourceQuery.status === 'succeeded' && !sourceQuery.hasPreviousResult ? sourceQuery.result : null;
+  useEffect(() => exportRequest.abandon, [exportRequest.abandon, revision, tableKey, tableFilters, blocked, preview?.queryVersion]);
+  const range = detailExportRange(preview?.filteredRows, '导出 CSV');
 
   const updateFilter = (id: string, patch: Partial<DashboardFilterRule>) => {
     if ('value' in patch) patch = { ...patch, rollingDays: undefined };
@@ -214,9 +214,8 @@ export function DashboardFilterPanel({
       fileName: `${tableModule?.name ?? tableKey}_数据`,
       success: (count) => `已导出 ${count} 行、${sourcePreviewColumns.length} 个字段`,
       failure: '导出数据源失败',
-      truncated: `；结果超过 ${TABLE_QUERY_EXPORT_LIMIT} 行，仅导出前 ${TABLE_QUERY_EXPORT_LIMIT} 行`,
     }, preview);
-    if (outcome === 'stale') sourceQuery.retry();
+    if (outcome === 'stale') sourceQuery.restart();
   }
 
   return (
@@ -349,7 +348,7 @@ export function DashboardFilterPanel({
             <div>
               <strong>数据预览</strong>
               <span>
-                显示前 {DEFAULT_TABLE_QUERY_PAGE_SIZE} 行、前 {visibleSourcePreviewColumns.length} 个字段；
+                每页 {pageSize} 行、前 {visibleSourcePreviewColumns.length} 个字段；
                 导出包含全部 {sourcePreviewColumns.length} 个字段
               </span>
             </div>
@@ -357,15 +356,18 @@ export function DashboardFilterPanel({
               <Button
                 theme="solid"
                 loading={exportRequest.active}
+                title={range.title}
                 disabled={!preview?.filteredRows}
                 onClick={() => void exportSourceRows()}
               >
-                导出 CSV
+                {range.label}
               </Button>
             </div>
           </div>
           <QueryOperationFeedback query={sourceQuery} compact />
           <ExportOperationFeedback request={exportRequest} onRetry={exportSourceRows} compact />
+          {preview && preview.filteredRows > 0 && <TablePaginationControls pageIndex={pageIndex} pageSize={pageSize}
+            filteredRows={preview.filteredRows} onPageIndexChange={setPageIndex} onPageSizeChange={setPageSize} />}
           {sourceQuery.loading && !sourceQuery.result ? (
             <div className="filter-empty loading-feedback"><strong>正在加载数据预览…</strong></div>
           ) : preview?.rows.length ? (

@@ -76,13 +76,19 @@ export async function saveMetricFormula(
   metric: Partial<MetricDefinitionConfig> & { name: string; formulaText: string },
   options: ScopedRequestOptions = {},
 ): Promise<DashboardDataPayload & { savedMetricFormula?: MetricDefinitionConfig }> {
-  return postJson(`/api/metric-formulas/${encodeURIComponent(tableKey)}`, { action: 'upsert', metric }, options);
+  const { metricRevision, ...definition } = metric;
+  const expectedMetricRevision = metric.metricKey ? metricRevision ?? '' : undefined;
+  return postJson(`/api/metric-formulas/${encodeURIComponent(tableKey)}`, {
+    action: 'upsert', metric: definition, expectedMetricRevision,
+  }, options);
 }
 
 export async function deleteMetricFormula(
   tableKey: string,
-  metricKey: string,
+  metric: Pick<MetricDefinitionConfig, 'metricKey' | 'metricRevision'>,
   options: ScopedRequestOptions = {},
 ): Promise<DashboardDataPayload & { deletedMetricFormula?: string; references?: string[] }> {
-  return postJson(`/api/metric-formulas/${encodeURIComponent(tableKey)}`, { action: 'delete', metricKey }, options);
+  return postJson(`/api/metric-formulas/${encodeURIComponent(tableKey)}`, {
+    action: 'delete', metricKey: metric.metricKey, expectedMetricRevision: metric.metricRevision ?? '',
+  }, options);
 }

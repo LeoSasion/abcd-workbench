@@ -4,6 +4,7 @@ import time
 from field_equivalence_actions import signed_review
 from field_equivalence_store import digest
 from grouped_import import validate_token
+from review_evidence import source_version
 import trade_aliases
 import trade_evidence
 import trade_history
@@ -18,12 +19,38 @@ def check_scope(db, scope):
         raise ValueError("工作区已变更，请重新选择")
 
 
-def list_evidence(db, scope, body, op, *, export=False):
+class ReviewChanged(ValueError):
+    code = "TRADE_REVIEW_CHANGED"
+
+    def __init__(self, reason="原表、历史依据或核对版本已变化"):
+        super().__init__(reason + "，请重新核对后再继续")
+
+
+def report_version(db, selection, actor, op):
+    return digest(["trade-report-v1", store.scope(db), actor, selection,
+                   source_version(db, selection, op.check_canceled, full_trade=True)])
+
+
+def _reviewed_tables(db, body, actor, op, section):
+    selection = body["selection"]
+    try:
+        tables = trade._tables(db, selection)
+    except ValueError as exc:
+        raise ReviewChanged(str(exc)) from exc
+    if reason := trade.paused_sections(db, selection).get(section):
+        raise ReviewChanged(reason)
+    expected = body.get("reportVersion")
+    if not isinstance(expected, str) or len(expected) != 64 or expected != report_version(db, selection, actor, op):
+        raise ReviewChanged()
+    return tables
+
+
+def list_evidence(db, scope, body, op, *, actor, export=False):
     check_scope(db, scope)
-    if not isinstance(body, dict) or set(body) != {"selection", "kind", "filters"}:
+    if not isinstance(body, dict) or set(body) - {"reportVersion"} != {"selection", "kind", "filters"}:
         raise ValueError("请指定要查看的清单与三张原表")
     selection, kind, options = body["selection"], body["kind"], body["filters"]
-    tables = trade._tables(db, selection)
+    tables = _reviewed_tables(db, body, actor, op, "hosts" if kind == "aliases" else "history")
     op.check_canceled()
     op.progress("querying", 15, "正在按店铺核对原始记录")
     if kind == "gaps":
@@ -41,7 +68,7 @@ def validate(body, *, apply):
     keys = {"selection", "intent"}
     if apply:
         keys.update({"confirm", "requestKey", "token"})
-    if not isinstance(body, dict) or set(body) != keys:
+    if not isinstance(body, dict) or set(body) - {"reportVersion"} != keys:
         raise ValueError("需要明确的原表与核对操作")
     intent = body["intent"]
     action = intent.get("action") if isinstance(intent, dict) else None
@@ -61,8 +88,7 @@ def decide(db, root, scope, actor, body, op, *, apply=False):
     if not actor[0] or actor[1] not in ("editor", "owner"):
         raise ValueError("当前角色不能维护经营核对")
     selection, intent = body["selection"], body["intent"]
-    tables = trade._tables(db, selection)
-    version = store.revision(db, selection["orders"])
+    tables = _reviewed_tables(db, body, actor, op, "hosts" if action == "alias" else "history")
     op.check_canceled()
     if action == "alias":
         op.progress("querying", 30, "核实同店主播原名和已有映射")
@@ -70,7 +96,7 @@ def decide(db, root, scope, actor, body, op, *, apply=False):
     else:
         impact, evidence, execute = trade_history.plan(db, root, selection, tables, intent, op)
     op.check_canceled()
-    stamp = digest(["trade-v1", scope, selection, intent, version, evidence, impact])
+    stamp = digest(["trade-v2", scope, selection, intent, body["reportVersion"], evidence, impact])
     if not apply:
         expiry = int(time.time()) + 900
         token = f"{expiry}.{signed_review(stamp, actor, expiry)}" if impact["canApply"] else ""

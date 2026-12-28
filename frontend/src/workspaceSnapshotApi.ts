@@ -23,6 +23,7 @@ export type WorkspaceSnapshotInfo = {
   sizeBytes: number;
   sha256: string;
   manifestSha256: string;
+  reviewCounts?: { tables: number; versions: number; pending: number; closed: number; samples: number };
   error?: string;
 };
 
@@ -50,6 +51,7 @@ function parseSnapshot(value: unknown): WorkspaceSnapshotInfo {
   const database = isObject(value.database) ? value.database : {};
   const reason = String(value.reason || 'manual');
   const sourceWorkspaceKey = String(value.sourceWorkspaceKey || scope.workspaceKey || '');
+  const counts = value.reviewCounts;
   return {
     snapshotKey: String(value.snapshotKey || ''),
     status: snapshotStatus(value.status),
@@ -63,6 +65,9 @@ function parseSnapshot(value: unknown): WorkspaceSnapshotInfo {
     sizeBytes: Number(value.sizeBytes ?? database.sizeBytes ?? 0) || 0,
     sha256: String(value.sha256 || database.sha256 || ''),
     manifestSha256: String(value.manifestSha256 || ''),
+    ...(isObject(counts) && ['tables','versions','pending','closed','samples'].every(k =>
+      typeof counts[k] === 'number' && Number.isSafeInteger(counts[k]) && counts[k] >= 0)
+      ? { reviewCounts: counts as WorkspaceSnapshotInfo['reviewCounts'] } : {}),
     error: value.error ? String(value.error) : undefined,
   };
 }
@@ -94,7 +99,7 @@ export async function createWorkspaceSnapshot(
 
 export async function verifyWorkspaceSnapshot(
   snapshotKey: string,
-  payload: { sourceWorkspaceKey: string },
+  payload: { sourceWorkspaceKey: string; reviewCounts?: boolean },
   options: ScopedRequestOptions = {},
 ): Promise<WorkspaceSnapshotInfo> {
   const response = await postJson<unknown>(

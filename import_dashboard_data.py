@@ -17,6 +17,15 @@ except ModuleNotFoundError:
 
 from deterministic_json import compact_sorted_json, sha256_compact_sorted_json
 from import_job_schema import IMPORT_STAGING_TABLE_PATTERN
+from import_merge_review import (
+    all_empty_key_sql as _all_empty_key_sql,
+    fillable_column_sql as _fillable_column_sql,
+    join_unique_key_sql as _join_unique_key_sql,
+    merge_review_summary,
+    normalized_column_sql as _normalized_column_sql,
+    shop_conflict_message,
+    shop_key_advice,
+)
 from bi_metadata import (
     ensure_asset_metadata_columns,
     infer_metric_definitions,
@@ -1393,29 +1402,6 @@ def sanitize_unique_fields(fields: list[str], columns: list[str], allow_empty: b
     return normalized
 
 
-def _normalized_column_sql(alias: str, field: str) -> str:
-    return f"COALESCE(TRIM(CAST({alias}.{quote_identifier(field)} AS TEXT)), '')"
-
-
-def _fillable_column_sql(column: str) -> str:
-    return (
-        f"{_normalized_column_sql('t', column)} = '' "
-        f"AND {_normalized_column_sql('s', column)} <> ''"
-    )
-
-
-def _all_empty_key_sql(alias: str, unique_fields: list[str]) -> str:
-    return " AND ".join(f"{_normalized_column_sql(alias, field)} = ''" for field in unique_fields)
-
-
-def _join_unique_key_sql(left_alias: str, right_alias: str, unique_fields: list[str]) -> str:
-    equals = " AND ".join(
-        f"{_normalized_column_sql(left_alias, field)} = {_normalized_column_sql(right_alias, field)}"
-        for field in unique_fields
-    )
-    return f"({equals}) AND NOT ({_all_empty_key_sql(right_alias, unique_fields)})"
-
-
 def staged_unique_key_quality(
     connection: sqlite3.Connection,
     staging_table: str,
@@ -1459,32 +1445,69 @@ def staged_unique_key_quality(
     }
 
 
+# Grouping an ordered string_agg over an entire import retains all sorted
+# values until the query finishes. Batch whole chunks without changing the
+# chunk size, row order or any digest already stored in a sealed plan.
+_DIGEST_CHUNKS_PER_QUERY = 128
+
+
+def import_digest_chunks(
+    connection: WorkspaceDatabaseConnection,
+    table_name: str,
+    columns: list[str],
+    chunk_rows: int,
+    *,
+    staging_rows: int | None = None,
+) -> list[tuple[int, int, str]]:
+    """Read sealed v1 chunks on the caller's snapshot, ordered by the first column."""
+    table = quote_identifier(table_name)
+    key = quote_identifier(columns[0])
+    batch_rows = chunk_rows * _DIGEST_CHUNKS_PER_QUERY
+    if staging_rows is None:
+        # A target's physical IDs can have gaps. Find chunk-aligned bounds
+        # using just the key, before sorting and hashing any wide rows.
+        windows = connection.execute(f"""
+            SELECT MIN(k), MAX(k), COUNT(*) FROM (
+                SELECT {key} AS k, (ROW_NUMBER() OVER (ORDER BY {key}) - 1) // {batch_rows} AS batch
+                FROM {table}
+            ) GROUP BY batch ORDER BY batch
+        """).fetchall()
+        ordinal = f"ROW_NUMBER() OVER (ORDER BY {key})"
+    else:
+        # The caller verified that staging row numbers are exactly 1..N.
+        windows = []
+        for low in range(1, staging_rows + 1, batch_rows):
+            high = min(low + batch_rows - 1, staging_rows)
+            windows.append((low, high, high - low + 1))
+        ordinal = key
+
+    packed = ", ".join(f"{quote_identifier(c)} := {quote_identifier(c)}" for c in columns)
+    chunks = []
+    for low, high, expected in windows:
+        offset = len(chunks) if staging_rows is None else 0
+        rows = connection.execute(f"""
+            WITH row_digests AS (
+                SELECT {ordinal} AS pos, sha256(to_json(struct_pack({packed}))) AS h
+                FROM {table} WHERE {key} BETWEEN ? AND ?
+            )
+            SELECT (pos - 1) // {chunk_rows} AS part, COUNT(*),
+                   sha256(string_agg(h, '' ORDER BY pos))
+            FROM row_digests GROUP BY 1 ORDER BY 1
+        """, (low, high)).fetchall()
+        if sum(row[1] for row in rows) != expected:
+            raise ImportValidationError("导入摘要的行序或记录数已变化，请重新预演。")
+        chunks.extend((offset + row[0], row[1], row[2]) for row in rows)
+    return chunks
+
+
 def _duckdb_table_import_revision(
     connection: Any,
     table_name: str,
     selected: list[str],
 ) -> str:
     ordered_columns = ["id", *selected]
-    packed_fields = ", ".join(
-        f"{quote_identifier(column)} := {quote_identifier(column)}"
-        for column in ordered_columns
-    )
     table = quote_identifier(table_name)
-    chunks = connection.execute(
-        f"""
-        WITH row_digests AS (
-            SELECT ROW_NUMBER() OVER (ORDER BY {quote_identifier('id')}) AS __row_number,
-                   sha256(to_json(struct_pack({packed_fields}))) AS __row_digest
-            FROM {table}
-        )
-        SELECT CAST((__row_number - 1) // {TABLE_IMPORT_REVISION_CHUNK_ROWS} AS BIGINT) AS __chunk_number,
-               COUNT(*) AS __row_count,
-               sha256(string_agg(__row_digest, '' ORDER BY __row_number)) AS __chunk_digest
-        FROM row_digests
-        GROUP BY 1
-        ORDER BY 1
-        """
-    ).fetchall()
+    chunks = import_digest_chunks(connection, table_name, ordered_columns, TABLE_IMPORT_REVISION_CHUNK_ROWS)
     schema_rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
     schema_by_name = {
         str(row[1]): {
@@ -1530,10 +1553,11 @@ def table_import_revision(connection: Any, table_name: str, columns: list[str] |
     active_connection = require_duckdb_import_connection(connection, writable=False)
     if not table_name:
         return "new-table"
-    if not table_exists(active_connection, table_name):
-        raise ImportValidationError("未找到要导入的数据表。", {"tableKey": table_name})
-    selected = columns or table_data_columns(active_connection, table_name)
-    return _duckdb_table_import_revision(active_connection, table_name, selected)
+    with active_connection.consistent_read():
+        if not table_exists(active_connection, table_name):
+            raise ImportValidationError("未找到要导入的数据表。", {"tableKey": table_name})
+        selected = columns or table_data_columns(active_connection, table_name)
+        return _duckdb_table_import_revision(active_connection, table_name, selected)
 
 
 def _create_deduped_staging(
@@ -1603,10 +1627,16 @@ def preview_staged_merge_plan(
         f"GROUP BY {target_group} HAVING COUNT(*) > 1 LIMIT 1"
     ).fetchone()
     if duplicate_target is not None:
-        raise ImportValidationError(
-            "目标表唯一键存在重复，无法安全覆盖合并。请先修复目标表唯一键。",
-            {"code": "IMPORT_TARGET_KEY_AMBIGUOUS", "tableKey": target_table, "uniqueFields": selected},
-        )
+        details = {"code": "IMPORT_TARGET_KEY_AMBIGUOUS", "tableKey": target_table, "uniqueFields": selected}
+        message = "目标表唯一键存在重复，无法安全覆盖合并。"
+        advice = shop_key_advice(connection, staging_table, target_table, expected, selected)
+        if advice:
+            details["shopCheck"] = advice
+        if advice and advice["suggestedFields"]:
+            message += f"可按“{' ＋ '.join(advice['suggestedFields'])}”重新预演。"
+        else:
+            message += "请先修复目标表唯一键。"
+        raise ImportValidationError(message, details)
     owns_dedup_table = not prepared_dedup_table
     if prepared_dedup_table and not re.fullmatch(r"__abcd_import_dedup_[0-9a-f]{20}", prepared_dedup_table):
         raise ImportValidationError("导入去重临时表标识无效。")
@@ -1618,25 +1648,21 @@ def preview_staged_merge_plan(
             cleanup.enter_context(_temporary_import_table(connection, dedup_table))
         deduped_rows = int(connection.execute(f"SELECT COUNT(*) FROM temp.{quote_identifier(dedup_table)}").fetchone()[0])
         before_rows = int(connection.execute(f"SELECT COUNT(*) FROM {quote_identifier(target_table)}").fetchone()[0])
-        join_sql = _join_unique_key_sql("t", "s", selected)
-        matched_rows = int(connection.execute(
-            f"SELECT COUNT(*) FROM temp.{quote_identifier(dedup_table)} s "
-            f"JOIN {quote_identifier(target_table)} t ON {join_sql}"
-        ).fetchone()[0])
+        matched_rows, changed_rows, review = merge_review_summary(
+            connection, staging_table, dedup_table, target_table, expected, selected, normalized_rule,
+            duplicate_rows=quality["duplicateRowsInFile"], preview=compute_target_revision,
+        )
+        blocked = bool(review and (review["shopCheck"] or {}).get("blocked"))
         inserted_rows = max(0, deduped_rows - matched_rows)
         updated_rows = 0
         overwritten_rows = 0
-        will_abort = normalized_rule == "abort" and (
+        will_abort = blocked or normalized_rule == "abort" and (
             quality["duplicateRowsInFile"] > 0 or matched_rows > 0
         )
         if normalized_rule == "overwrite" and not will_abort:
             overwritten_rows = matched_rows
         elif normalized_rule == "fillEmpty" and not will_abort:
-            fillable = " OR ".join(f"({_fillable_column_sql(column)})" for column in expected)
-            updated_rows = int(connection.execute(
-                f"SELECT COUNT(*) FROM temp.{quote_identifier(dedup_table)} s "
-                f"JOIN {quote_identifier(target_table)} t ON {join_sql} WHERE {fillable}"
-            ).fetchone()[0])
+            updated_rows = changed_rows
         skipped_rows = (
             quality["totalRows"]
             if will_abort
@@ -1651,7 +1677,7 @@ def preview_staged_merge_plan(
             "afterRows": after_rows,
             "importedRows": quality["totalRows"],
             "dedupedRows": deduped_rows,
-            "insertedRows": inserted_rows,
+            "insertedRows": 0 if will_abort else inserted_rows,
             "overwrittenRows": overwritten_rows,
             "updatedRows": updated_rows,
             "skippedRows": skipped_rows,
@@ -1659,10 +1685,13 @@ def preview_staged_merge_plan(
             "emptyKeyRows": quality["emptyKeyRows"],
             "existingConflictRows": matched_rows,
             "willAbort": will_abort,
+            "recoveryRequired": not will_abort and normalized_rule in {"overwrite", "fillEmpty"} and changed_rows > 0,
         }
+        if review is not None:
+            plan["review"] = review
         target_revision = (
             table_import_revision(connection, target_table, expected)
-            if compute_target_revision
+            if compute_target_revision or (blocked and owns_dedup_table)
             else "locked-direct"
         )
         return quality, plan, target_revision
@@ -1740,7 +1769,7 @@ def build_staged_import_preview(
         "headers": columns,
         "matches": matches,
         "customRulePreview": custom_rule_preview,
-        "requiresChoice": bool(schema_change),
+        "requiresChoice": bool(schema_change or (action == "merge" and merge_plan["willAbort"])),
     }
     if schema_change:
         preview["schemaChange"] = schema_change
@@ -2018,6 +2047,7 @@ def merge_staged_table(
     conflict_rule: str = "",
     operation_context: OperationContext | None = None,
     confirm_replace_schema: bool = False,
+    merge_recovery_ready: bool = False,
 ) -> dict:
     require_duckdb_import_connection(connection, writable=True)
     assert_generic_import_target_writable(table_key)
@@ -2079,17 +2109,29 @@ def merge_staged_table(
                 prepared_dedup_table=dedup_table,
             )
             if plan["willAbort"]:
+                check = (plan.get("review") or {}).get("shopCheck")
+                if check and check.get("blocked"):
+                    raise ImportValidationError(
+                        shop_conflict_message(check),
+                        {"code": "IMPORT_MERGE_SHOP_CONFLICT", "tableKey": table_key,
+                         "uniqueFields": selected_fields, "conflictRule": selected_rule, "shopCheck": check},
+                    )
                 raise ImportValidationError(
                     "检测到重复唯一键，已按策略终止导入。",
                     {"duplicateRowsInFile": plan["duplicateRowsInFile"],
                      "existingConflictRows": plan["existingConflictRows"],
                      "emptyKeyRows": plan["emptyKeyRows"]},
                 )
+            if plan["recoveryRequired"] and not merge_recovery_ready:
+                raise ImportValidationError(
+                    "合并将修改已有记录，未核实写入前恢复点。请重新预演。",
+                    {"code": "WORKSPACE_SNAPSHOT_REQUIRED", "tableKey": table_key},
+                )
             join_sql = _join_unique_key_sql("t", "s", selected_fields)
             existing_rows = int(plan["existingConflictRows"])
             duplicate_rows = int(plan["duplicateRowsInFile"])
             empty_rows = int(plan["emptyKeyRows"])
-            if selected_rule == "overwrite":
+            if selected_rule == "overwrite" and plan["recoveryRequired"]:
                 assignments = ", ".join(
                     f"{quote_identifier(column)} = s.{quote_identifier(column)}"
                     for column in expected
@@ -2098,8 +2140,7 @@ def merge_staged_table(
                     f"UPDATE {quote_identifier(table_key)} AS t SET {assignments} "
                     f"FROM temp.{quote_identifier(dedup_table)} AS s WHERE {join_sql}"
                 )
-                overwritten_rows = existing_rows
-            elif selected_rule == "fillEmpty":
+            elif selected_rule == "fillEmpty" and plan["recoveryRequired"]:
                 assignments = [
                     f"{quote_identifier(column)} = CASE WHEN {_fillable_column_sql(column)} "
                     f"THEN s.{quote_identifier(column)} ELSE t.{quote_identifier(column)} END"
@@ -2110,6 +2151,7 @@ def merge_staged_table(
                     f"FROM temp.{quote_identifier(dedup_table)} AS s WHERE {join_sql}"
                 )
                 updated_rows = int(plan["updatedRows"])
+            overwritten_rows = int(plan["overwrittenRows"])
             not_exists = (
                 f"NOT EXISTS (SELECT 1 FROM {quote_identifier(table_key)} t WHERE "
                 f"{_join_unique_key_sql('t', 's', selected_fields)})"
@@ -2178,6 +2220,7 @@ def execute_staged_import(
     request_key: str = "",
     include_recommendations: bool = True,
     confirm_replace_schema: bool = False,
+    merge_recovery_ready: bool = False,
 ) -> dict:
     columns = staging_columns(connection, staging_table)
     total_rows = int(connection.execute(f"SELECT COUNT(*) FROM {quote_identifier(staging_table)}").fetchone()[0])
@@ -2204,6 +2247,7 @@ def execute_staged_import(
             conflict_rule=conflict_rule,
             operation_context=operation_context,
             confirm_replace_schema=confirm_replace_schema,
+            merge_recovery_ready=merge_recovery_ready,
         )
         # Profiles are derived data.  A write can also change calculated fields
         # in other tables, so invalidate the workspace cache and let users

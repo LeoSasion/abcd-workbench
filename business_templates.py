@@ -19,7 +19,7 @@ from relationship_tools import (RELATIONSHIP_REFERENCE_TABLES, build_relationshi
                                 relationship_contract_error, relationship_validation_issues)
 from sqlite_helpers import quote_identifier, table_columns, table_exists
 from table_query_tools import detail_field_sources
-from trade_reconciliation import LINK, settlement_hits
+from trade_reconciliation import LINK, settlement_hits, settlement_link
 from workspace_database import duckdb_identifier_key
 from workspace_schema import (
     CALCULATED_FIELD_TABLE,
@@ -380,10 +380,13 @@ def plan(db, source, intent, *, target=None):
                     or rule["fieldMappings"] != [dict(leftField="商品ID", rightField="商品ID")]
                     or rule["relationFilters"] or rule["preAggregation"] or rule["joinType"] != "left"
                     or metrics["joinedRows"] <= metrics["leftRows"]
-                    or not all(a in raw[left] and b in raw[right] for a,b in LINK)):
+                    or not all(a in raw[left] and b in raw[right] for a,b in LINK[1:])):
                 continue
             name = "资金 → 售后 · 交易核验"
-            fields = [dict(leftField=a, rightField=b) for a,b in LINK]
+            fields = [dict(leftField=a, rightField=b) for a,b in settlement_link(raw[left], raw[right])]
+            if not fields:
+                note("关系", name, "店铺编号或平台字段不足以建立唯一关系", alternative=True)
+                continue
             if any(x["name"] == name or (x["leftTableKey"] == left and x["rightTableKey"] == right
                    and x["fieldMappings"] == fields) for x in target["relations"] + relations):
                 note("关系", name, "目标已存在核验关系或同名关系", alternative=True, kept=True)
@@ -394,7 +397,7 @@ def plan(db, source, intent, *, target=None):
                     or metrics["joinedRows"] != metrics["leftRows"]
                     or metrics["matchedLeftRows"] != settlement_hits(db, left, right)):
                 reason = "没有安全命中，或存在重复售后单及无效交易键"
-            note("关系", name, reason, "店铺、售后单、主订单、子订单、商品五项一致。多笔流水对应同一售后，退款须按单核算。",
+            note("关系", name, reason, "、".join(p["leftField"] for p in fields) + " 一致。多笔流水对应同一售后，退款须按单核算。",
                  rows=metrics["leftRows"], hits=metrics["matchedLeftRows"], joined=metrics["joinedRows"], partial=True, alternative=True)
             if reason:
                 continue

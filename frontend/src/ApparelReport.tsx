@@ -117,9 +117,10 @@ export function ApparelSources({ match, busy, hint, onSelect, onImport }: {
   onSelect: (key: string, value: string) => void; onImport?: () => void;
 }) {
   const { inputs, bindings, ready, count, duplicates } = match;
+  const incomplete = inputs.some(i => !i.choices.length);
   return <>
     <div className="apparel-heading"><strong>数据表 · 已选 {count}/{inputs.length}</strong>
-      <small>{hint ?? '只有一个符合字段要求的表时自动选中'}</small></div>
+      <small>{hint ?? (inputs.some(i => !i.selected && i.choices.length) ? '请按原始字段核对选表' : '首次仅自动选择唯一符合要求的表')}</small></div>
     <div className="apparel-inputs">{inputs.map(({ key, name, fields, choices, closest, selected, stale }) =>
       <div key={key}>
         <label>{name}
@@ -127,17 +128,22 @@ export function ApparelSources({ match, busy, hint, onSelect, onImport }: {
             aria-invalid={stale || duplicates.has(bindings[key])}
             onChange={e => onSelect(key, e.target.value)}>
             <option value="">{choices.length ? '请选择数据表' : '缺少符合条件的表'}</option>
-            {choices.map(t => <option key={t.key} value={t.key}>{t.name}</option>)}
+            {choices.map(t => <option key={t.key} value={t.key}>{t.name}
+              {choices.some(other => other.key !== t.key && other.name === t.name) ? ' · ' + t.key : ''}</option>)}
           </select>
         </label>
         {stale && <small>上次选择的表已不可用，请重新核对。</small>}
         {duplicates.has(bindings[key]) && <small>该表重复使用，请改选。</small>}
         {!choices.length && <details><summary>{closest ? `最接近的表还缺 ${closest.missing.length} 列` : '查看所需字段'}</summary>
-          {closest && <p>「{closest.name}」缺少 {closest.missing.join('、')}</p>}必需字段　{fields.join('、')}</details>}
+          {closest && <p>「{closest.name}」缺少 {closest.missing.join('、')}</p>}必需字段　{fields.join('、').replace('店铺标记','店铺编号或标记')}</details>}
       </div>)}
     </div>
-    {!ready && <div className="apparel-alert" role="status">每项需分别选择不同的表。
-      {inputs.some(i => !i.choices.length) && (onImport
+    {!ready && <div className="apparel-alert" role="status">
+      {duplicates.size ? '同一张表不能重复使用，请为重复的项目改选其他表。'
+        : incomplete ? '缺少必需列。请核对原表，确认含义后补充或更正文件。'
+          : inputs.some(i => i.stale) ? '原选择已失效，请按原表字段重新选表。'
+            : '请核对表名和来源，手动选择要使用的表。'}
+      {incomplete && (onImport
         ? <Button disabled={busy} size="small" onClick={onImport}>导入缺少的数据表</Button> : '缺表时请联系有编辑权限的成员。')}
     </div>}
   </>;

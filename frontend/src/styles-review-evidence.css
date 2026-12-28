@@ -1,0 +1,20 @@
+.app-modal.review-evidence {
+  width: min(940px, 94%); max-width: 94%; font-variant-numeric: tabular-nums;
+}
+.review-evidence .app-modal-body, .review-evidence .evidence-result {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content;
+  gap: 12px; overflow-wrap: anywhere; line-height: 1.55;
+}
+.review-evidence p, .review-evidence figure { margin: 0; }
+.review-evidence summary { cursor: pointer; }
+.review-evidence .apparel-breakdown { max-height: min(420px, 37vh); }
+.review-evidence .apparel-breakdown td { max-width: 215px; white-space: normal; overflow-wrap: anywhere; }
+.review-evidence td button + button { margin-inline-start: 6px; }
+.review-evidence small { color: var(--bi-muted); font-size: 12px; }
+.review-evidence th small, .review-evidence td small { display: block; }
+.review-evidence figure { background: var(--bi-panel); padding: 10px 14px; border-radius: 8px; }
+.review-evidence figcaption, .review-evidence figure > small {
+  display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.review-evidence svg[role=img] { display: block; width: 100%; height: 94px; margin-block: 4px; }
+html[data-bi-theme-mode="dark"] .review-evidence .semi-button-light { --bi-accent-deep: var(--bi-dark-readable-accent); }

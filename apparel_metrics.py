@@ -173,6 +173,10 @@ def _require_seven_tables(bindings):
         raise ValueError("请完整绑定七张经营分析表")
 
 
+def _projection(table, fields):
+    return f"SELECT {', '.join(map(_column, fields))} FROM main.{quote_identifier(table)}"
+
+
 def _sources(connection, bindings, periods):
     """Validate the export once, keeping each period's exclusions separate."""
     _require_seven_tables(bindings)
@@ -182,7 +186,7 @@ def _sources(connection, bindings, periods):
         label = ROLE_LABELS[role]
         unit_columns = sorted(fields[role] & {"currency", "unit", "qty_unit", "tax_basis", "tax_included"})
         projected = dict.fromkeys([*required, *unit_columns])
-        source = f"SELECT {', '.join(map(_column, projected))} FROM main.{quote_identifier(bindings[role])}"
+        source = _projection(bindings[role], projected)
         sources.append(f"{role} AS ({source})")
         errors = _field_errors(role, projected)
         checks = ["COUNT(*)", f"COUNT(DISTINCT {required[0]})"]
@@ -232,12 +236,15 @@ sales AS (
     FROM salesOutboundItem i JOIN salesOutboundHeader h USING (io_id)
     WHERE h.type = '销售出库'
 ),
-refunds AS (
-    SELECT i.outer_oi_id, i.sku_id, h.shop_id, h.modified AS returned_on,
-           MIN(i.qty) AS min_line_qty, SUM(i.qty) AS qty, SUM(i.actual_refund) AS amount, COUNT(*) AS lines
+return_lines AS (
+    SELECT i.*, h.shop_id, h.modified AS returned_on, h.status
     FROM aftersalesItem i JOIN aftersalesHeader h USING (as_id)
     WHERE h.status = 'Confirmed' AND h.type = '退货退款' AND i.actual_refund > 0
-    GROUP BY i.outer_oi_id, i.sku_id, h.shop_id, h.modified
+),
+refunds AS (
+    SELECT outer_oi_id, sku_id, shop_id, returned_on,
+           MIN(qty) AS min_line_qty, SUM(qty) AS qty, SUM(actual_refund) AS amount, COUNT(*) AS lines
+    FROM return_lines GROUP BY outer_oi_id, sku_id, shop_id, returned_on
 )"""
 
 

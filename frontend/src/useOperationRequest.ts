@@ -73,7 +73,7 @@ export function useOperationRequest(kind: string, { localCancelOnly = false } = 
       status,
       receipt: receipt ?? current.receipt,
       error,
-      elapsedMs: receipt?.durationMs ?? current.elapsedMs,
+      elapsedMs: receipt?.totalMs ?? receipt?.durationMs ?? current.elapsedMs,
       outcomeUnknown: false,
       recoveredAfterUnknown,
     }));
@@ -136,26 +136,26 @@ export function useOperationRequest(kind: string, { localCancelOnly = false } = 
     const lease = activeLease;
     if (!lease || !latest.isCurrent(lease)) return null;
     setState((current) => ({ ...current, status: 'canceling', error: '' }));
+    const { operationKey, userWorkspaceKey, workspaceKey } = lease;
+    const local = localCancelOnly || !operationKey || !userWorkspaceKey || !workspaceKey;
     let receipt: OperationReceipt | null;
     try {
-      receipt = !localCancelOnly && lease.operationKey && lease.userWorkspaceKey && lease.workspaceKey
-        ? await cancelOperationAndWait(lease.operationKey, {
-          userWorkspaceKey: lease.userWorkspaceKey,
-          workspaceKey: lease.workspaceKey,
-        })
+      receipt = !local
+        ? await cancelOperationAndWait(operationKey, { userWorkspaceKey, workspaceKey })
         : null;
     } catch (error) {
       if (!latest.isCurrent(lease)) return null;
       setState((current) => ({
         ...current,
         status: 'running',
-        error: error instanceof Error ? `取消未确认：${error.message}` : '取消未确认，操作仍在运行',
+        error: error instanceof Error ? `取消未确认：${error.message}` : '取消未确认，仍在等待服务端结果',
       }));
       return null;
     }
     if (!latest.isCurrent(lease)) return null;
     if (!receipt || isUnsuccessfulTerminalOperationStatus(receipt.status)) {
-      publishSettlement(receipt?.status ?? 'canceled', receipt, receipt?.status === 'failed' ? '' : '本次结果未应用');
+      publishSettlement(receipt?.status ?? (local ? 'stopped-locally' : 'cancel-accepted'), receipt,
+        receipt?.status === 'failed' ? '' : '本次结果未应用');
       latest.finish(lease);
       lease.controller.abort();
     } else {
@@ -207,7 +207,7 @@ export function useOperationRequest(kind: string, { localCancelOnly = false } = 
           ...current,
           status: receipt.status === 'succeeded' ? 'running' : current.status === 'canceling' ? 'canceling' : receipt.status,
           receipt,
-          elapsedMs: receipt.durationMs,
+          elapsedMs: receipt.totalMs ?? receipt.durationMs,
         }));
       } catch {
         if (!currentLease()) return;

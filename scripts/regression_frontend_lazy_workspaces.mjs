@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { compileTypeScriptFixture, createHookFixture } from './lib/typescript_fixture.mjs';
+import { checkMultiUpdate } from './lib/multi_update_checks.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
@@ -221,6 +222,12 @@ try {
   findings.push({ rule: 'connector-import-lazy-runtime', detail: String(error) });
 }
 
+try {
+  await checkMultiUpdate(ts, projectRoot);
+} catch (error) {
+  findings.push({ rule: 'multi-update-runtime', detail: error.stack || String(error) });
+}
+
 for (const contract of [
   ['error-boundary', boundaryText.includes('getDerivedStateFromError') && boundaryText.includes('componentDidCatch')],
   ['reload-recovery', boundaryText.includes('window.location.reload()')],
@@ -233,7 +240,7 @@ for (const contract of [
 
 console.log(JSON.stringify({
   ok: findings.length === 0,
-  checked: ['frontend/src/App.tsx', 'frontend/src/appLazyModules.tsx', 'frontend/src/AppNavigationRail.tsx', 'frontend/src/WorkspaceLoadBoundary.tsx', 'frontend/src/WorkspaceSwitcher.tsx', 'frontend/src/TableImportPanel.tsx'],
+  checked: ['frontend/src/App.tsx', 'frontend/src/appLazyModules.tsx', 'frontend/src/AppNavigationRail.tsx', 'frontend/src/WorkspaceLoadBoundary.tsx', 'frontend/src/WorkspaceSwitcher.tsx', 'frontend/src/TableImportPanel.tsx', 'frontend/src/MultiUpdatePanel.tsx'],
   lazyWorkspaces: workspaces.map((workspace) => workspace.module),
   findings,
 }, null, 2));

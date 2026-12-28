@@ -606,6 +606,23 @@ assert_retired_context_cannot_target_reused_key()
 assert_retired_thread_cancel_cannot_stop_replacement()
 
 
+def assert_timeout_before_start() -> None:
+    registry = OperationRegistry()
+    queued, _ = registry.submit(TaskSpec.create(
+        operation_key="expired-before-start", kind="echo", timeout_seconds=10,
+        user_workspace_key="user-a", workspace_key="sandbox-a", **SUBJECT,
+    ))
+    with patch("operation_runtime.time.monotonic", return_value=time.monotonic() + 12):
+        receipt = queued.start()
+        assert receipt["status"] == RUN_TIMED_OUT
+        assert not receipt["startedAt"] and receipt["durationMs"] == 0
+        assert receipt["queueMs"] == receipt["totalMs"] >= 10_000
+        assert [event["type"] for event in queued.events()] == ["queued", RUN_TIMED_OUT]
+
+
+assert_timeout_before_start()
+
+
 def assert_success_checks_cancellation_at_settlement() -> None:
     registry = OperationRegistry()
     scope = "user-a", "sandbox-a"
@@ -703,6 +720,29 @@ with tempfile.TemporaryDirectory(prefix="abcd-operation-runtime-") as temp_dir:
         assert inline_created and inline["status"] == RUN_SUCCEEDED
         assert inline["result"] == {"echo": {"value": 7}}
 
+        # Immediate dispatch must use the context from the selected store. A
+        # queued task with the same local key must not run as a side effect.
+        same_key = dict(
+            operation_key="operation_same_key",
+            user_workspace_key="user-a",
+            workspace_key="sandbox-a",
+            kind="operation-echo",
+            timeout_seconds=10,
+            backend_policy="inline",
+            **SUBJECT,
+        )
+        pending, _ = operation_scheduler.memory_store.submit(TaskSpec.create(
+            **same_key, payload={"value": 12}, persistence_policy="memory",
+        ))
+        durable, created = operation_scheduler.submit(TaskSpec.create(
+            **same_key, persistence_policy="durable",
+            payload={"_agentRun": {"sessionKey": "session_operation", "workflowKey": "wf_same_key"}, "value": 13},
+        ), dispatch=True)
+        assert created and durable["status"] == RUN_SUCCEEDED and durable["result"]["echo"]["value"] == 13
+        assert pending.public()["status"] == "queued"
+        resumed = operation_scheduler.dispatch(*pending.identity, **SUBJECT)
+        assert resumed["status"] == RUN_SUCCEEDED and resumed["result"]["echo"]["value"] == 12
+
         threaded, threaded_created = operation_scheduler.submit(TaskSpec.create(
             operation_key="operation_thread",
             user_workspace_key="user-a",
@@ -740,7 +780,9 @@ with tempfile.TemporaryDirectory(prefix="abcd-operation-runtime-") as temp_dir:
         process_result = operation_scheduler.wait(
             "user-a", "sandbox-a", "operation_process_echo", timeout=5, **SUBJECT,
         )
-        assert process_result["status"] == RUN_SUCCEEDED
+        assert process_result["status"] == RUN_SUCCEEDED, {
+            key: process_result.get(key) for key in ("status", "stage", "queuedAt", "startedAt", "finishedAt", "timeoutSeconds")
+        }
         assert process_result["result"]["echo"]["value"] == 11
 
         operation_scheduler.submit(TaskSpec.create(

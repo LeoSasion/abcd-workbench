@@ -365,7 +365,7 @@ async function assertOperationCancelLifecycle() {
     { status: 'failed', visible: 'failed', live: false },
     { status: 'succeeded', visible: 'running', live: true },
     { status: 'canceling', visible: 'canceling', live: true },
-    { status: null, visible: 'canceled', live: false },
+    { status: null, visible: 'cancel-accepted', live: false },
     { status: failure, visible: 'running', live: true },
   ];
   function settle(attempt, operationKey, status) {
@@ -419,7 +419,7 @@ async function assertOperationCancelLifecycle() {
     assert.deepEqual(confirmations[1].request, [replacement.operationKey, switchedScope]);
     confirmations[1].resolve(null);
     await replacementCancel;
-    assert.equal(render().status, 'canceled');
+    assert.equal(render().status, 'cancel-accepted');
   }
 
   for (const status of ['running', 'canceling', 'succeeded']) {
@@ -444,7 +444,7 @@ async function assertOperationCancelLifecycle() {
   assert.equal(await local.render().cancel(), null);
   assert.equal(lease.controller.signal.aborted, true);
   assert.deepEqual(local.confirmations, []);
-  assert.equal(local.render().status, 'canceled');
+  assert.equal(local.render().status, 'stopped-locally');
 
   const timing = createOperationCancelHarness();
   const old = timing.render().begin();
@@ -690,7 +690,7 @@ requirePattern(
 );
 requirePattern(
   operationHookSection,
-  /status: 'canceling'[\s\S]*?await cancelOperationAndWait\(lease\.operationKey[\s\S]*?isUnsuccessfulTerminalOperationStatus\(receipt\.status\)[\s\S]*?fetchOperationReceipt/,
+  /status: 'canceling'[\s\S]*?await cancelOperationAndWait\(operationKey, \{ userWorkspaceKey, workspaceKey \}\)[\s\S]*?isUnsuccessfulTerminalOperationStatus\(receipt\.status\)[\s\S]*?fetchOperationReceipt/,
   'operation-hook-confirmed-cancel-missing',
   'The shared operation hook should wait for server confirmation before reporting cancellation.',
 );
@@ -721,12 +721,31 @@ function assertExportFeedbackOwner() {
   const [cancelButton, retryButton] = queue.props.children[1].props.children;
   assert.equal(cancelButton.props['aria-label'], '取消操作');
   assert.ok(!retryButton);
+  for (const [status, receipt, error, expected] of [
+    ['stopped-locally', null, '', /仅停止本地等待.*服务端状态未确认/],
+    ['cancel-accepted', null, '', /已接受取消请求.*尚未收到操作登记回执/],
+    ['canceling', { cancelRequested: true }, '', /已接受取消，等待确认/],
+    ['running', { status: 'succeeded' }, '', /已完成，正在接收结果/],
+    ['running', null, '取消未确认', /取消未确认/],
+    ['canceled', { totalMs: 500, queueMs: 430, durationMs: 70 }, '', /排队.*430.*执行.*70.*共.*500/],
+  ]) {
+    const feedback = OperationFeedback({ ...props, status, receipt, error });
+    const copy = JSON.stringify(feedback.props.children[0]);
+    assert.match(copy, expected);
+    if (status !== 'canceled') assert.doesNotMatch(copy, /操作已取消/);
+  }
   const review = OperationFeedback({ ...props, status: 'failed', receipt: {
     error: { requiresReview: true, retryable: true },
   } });
   assert.equal(review.props.role, 'alert');
   assert.ok(review.props.children[1].props.children.every((node) => !node), 'review takes precedence over retry');
   assert.equal(review.props.children[0].props.children[0].props.children, '执行结果待核对');
+  const outdated = OperationFeedback({ ...props, status: 'failed', receipt: {
+    error: { code: 'QUERY_VERSION_CHANGED' },
+  } });
+  const advice = outdated.props.children[0].props.children[1].props.children;
+  assert.match(advice, /原结果已过期.*核对/);
+  assert.doesNotMatch(advice, /可直接重试/);
   assert.deepEqual(props, {
     status: request.status, receipt: request.receipt, elapsedMs: request.elapsedMs, error: request.error,
     onCancel: request.cancel, onRetry, compact: true,
@@ -979,6 +998,10 @@ function testDashboardMetricResults() {
   for (query of [failure, { ...result(5), hasPreviousResult: true }, { status: 'running' }, result(0, 0)]) {
     assert.equal(sourceExport().disabled, true, 'source export requires a current, successful preview');
   }
+  query = result(5, 10001);
+  sourceExport();
+  assert.equal(buttons['仅导出前 10,000 行'].title, '共匹配 10,001 行，仅导出前 10,000 行');
+  delete buttons['仅导出前 10,000 行'];
   query = result(5);
   assert.equal(sourceExport().disabled, false);
   const beforeReplace = requests.at(-1).revision;
@@ -1144,12 +1167,15 @@ function testDashboardMetricResults() {
   assert.deepEqual(searchTerms, ['shop 12']);
   assert.equal(search, 'A');
   assert.equal(filters[0].field, 'store');
-  query = { status: 'succeeded', result: { mode: 'detail', rows: [], filteredRows: 7, totalRows: 100, filters: [metricFilter, ...filters] } };
+  const sourceVersion = 'a'.repeat(64), queryVersion = 'b'.repeat(64);
+  query = { status: 'succeeded', result: { mode: 'detail', sourceVersion, queryVersion, rangeVersion:'c'.repeat(64),
+    rows: [], filteredRows: 7, totalRows: 100, filters: [metricFilter, ...filters] } };
   let linked;
   const props = { payload, filters: [filter], dataRevision: 'refresh-2', setFilters: update => { linked = update([])[0]; } };
   let controller, view;
   function Controller() {
-    controller = useDashboardEditorController({ ...props, widgets: [selected], exportWidget: selected, layout: [] });
+    controller = useDashboardEditorController({ ...props, widgets: [selected], exportWidget: selected, layout: [],
+      cardPreview: selected.type === 'table' ? query.result : { mode: 'aggregate', sourceVersion }, refreshQueries: assert.fail });
     return null;
   }
   renderToStaticMarkup(React.createElement(Controller));
@@ -1157,6 +1183,10 @@ function testDashboardMetricResults() {
   assert.deepEqual([controller.retryCount, controller.hasColumns], [false, true]);
   const count = requests.at(-1);
   assert.equal(count.revision, props.dataRevision);
+  assert.equal(count.request.expectedSourceVersion, sourceVersion);
+  assert.deepEqual(count.request.previewColumns, ['amount']);
+  assert.deepEqual(count.request.columns, ['amount', 'store']);
+  assert.deepEqual(count.request.sort, [sort]);
   assert.equal(count.request.metricKey, 'saved');
   assert.deepEqual(count.request.filters, filters);
   const { buildPivotCellFilters } = load('./pivotModel');
@@ -1179,17 +1209,17 @@ function testDashboardMetricResults() {
   }
   void controller.exportFilteredRows();
   const showDetail = () => renderToStaticMarkup(React.createElement(DashboardDrilldownPanel, {
-    ...props, drilldown: { widget: selected }, onSaveDrilldownView: (_, config) => { view = config; },
+    ...props, drilldown: { widget: selected, sourceVersion }, onSaveDrilldownView: (_, config) => { view = config; },
   }));
   showDetail();
   const page = requests.at(-1);
   assert.equal(page.revision, props.dataRevision);
   assert.deepEqual(page.request, {
-    mode: 'detail', tableKey: 'sales', metricKey: 'saved', columns: ['amount', 'store'], filters,
+    mode: 'detail', tableKey: 'sales', metricKey: 'saved', columns: ['amount', 'store'], filters, expectedSourceVersion: sourceVersion,
     search, searchTerms, searchColumns: ['store', 'amount'], sort: [sort], offset: 0, limit: 50,
   });
   void buttons['导出明细'].onClick();
-  assert.deepEqual(exports, Array(2).fill({ ...page.request, limit: 10000 }));
+  assert.deepEqual(exports, Array(2).fill({ ...page.request, expectedQueryVersion: queryVersion, limit: 10000 }));
   buttons['保存为视图'].onClick();
   assert.equal(view.filters[0].value, '["",10]');
   assert.equal(view.filters[1].field, 'store');
@@ -1197,14 +1227,23 @@ function testDashboardMetricResults() {
   assert.equal(view.search, search);
   assert.deepEqual(view.searchTerms, searchTerms);
   assert.deepEqual(view.searchColumns, page.request.searchColumns);
+  const smallResult = query;
+  query = { ...query, result: { ...query.result, filteredRows: 10002, totalRows: 20000 } };
+  renderToStaticMarkup(React.createElement(Controller));
+  assert.match(controller.exportSummary.exportActionLabel, /^仅导出前 10,000 行.*10002/);
+  showDetail();
+  assert.equal(buttons['仅导出前 10,000 行'].title, '共匹配 10,002 行，仅导出前 10,000 行');
+  query = smallResult;
   for (const viewKey of ['view', undefined]) {
     selected = restore({ chartType: 'table', config: { ...config, viewKey } });
     render(selected, [filter]);
     const detail = requests.at(-1).request;
     assert.equal(detail.mode, 'detail');
     assert.equal(detail.metricKey, 'saved', 'the detail card needs the metric definition filters');
+    const beforeCount = requests.length;
     renderToStaticMarkup(React.createElement(Controller));
-    assert.equal(requests.at(-1).request.metricKey, 'saved', 'table export count must use the same metric');
+    assert.equal(requests.length, beforeCount, 'a table reuses the visible preview instead of independently recounting');
+    assert.equal(controller.exportFilteredCount, 7);
     showDetail();
     assert.equal(requests.at(-1).request.metricKey, 'saved', 'table drilldown must use the same metric');
     const confirmed = query;
@@ -1374,22 +1413,34 @@ async function testTableQueryRefresh() {
   new Function('require', 'exports', ts.transpileModule(hookSection, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText)(name => deps[name], exports);
-  const preview = { tableKey: 'sales', filteredRows: 1, totalRows: 5, rows: [{}] };
+  const preview = { tableKey: 'sales', mode: 'detail', sourceVersion: 'a'.repeat(64), queryVersion: 'b'.repeat(64), rangeVersion: 'd'.repeat(64),
+    filteredRows: 1, totalRows: 5, columns: ['price'], rows: [{ price: 10 }] };
   assert(exports.matchesExportPreview(preview, preview));
+  assert(!exports.matchesExportPreview({}, {}), 'a missing version is never evidence of agreement');
   const priced = { ...preview, columns: ['price'], filteredRows: 3, offset: 1, rows: [{ price: 10 }, { price: 10 }] };
   const prices = (...values) => ({ ...priced, offset: 0, columns: ['id', 'price'], rows: values.map((price, id) => ({ id, price })) });
-  assert(exports.matchesExportPreview(priced, prices(10, 10, 20)), 'extra columns and a different order are allowed');
+  assert(exports.matchesExportPreview(priced, prices(20, 10, 10)), 'a narrow preview must agree at the original page offset');
+  assert(!exports.matchesExportPreview(priced, prices(10, 10, 20)), 'same values in a different order are stale');
   assert(!exports.matchesExportPreview(priced, prices(20, 10, 999)), 'each previewed occurrence must still be present');
   assert(!exports.matchesExportPreview(prices(10, 20, 30), prices(10, 20, 999)));
   assert(exports.matchesExportPreview({ ...priced, filteredRows: 10001, offset: 10000, rows: [{ price: 9 }] },
     { ...priced, filteredRows: 10001, offset: 0, rows: Array(10000).fill({ price: 1 }) }));
-  for (const patch of [{ tableKey: 'other' }, { filteredRows: 0 }, { totalRows: 6 }, { rows: [] }]) {
+  for (const size of [9999, 10000, 10001]) {
+    const verified = { ...preview, filteredRows: size, totalRows: size };
+    const delivered = { ...verified, rows: Array(Math.min(size, 10000)).fill({ price: 10 }) };
+    assert(exports.matchesExportPreview(verified, delivered));
+    assert(!exports.matchesExportPreview(verified, { ...delivered, queryVersion: 'c'.repeat(64) }));
+    assert(!exports.matchesExportPreview(verified, { ...delivered, sourceVersion: 'c'.repeat(64) }));
+    assert(!exports.matchesExportPreview(verified, { ...delivered, rows: [{ price: 99 }, ...delivered.rows.slice(1)] }));
+  }
+  for (const patch of [{ tableKey: 'other' }, { mode: 'aggregate' }, { filteredRows: 0 }, { totalRows: 6 }, { rows: [] },
+    { queryVersion: undefined }, { sourceVersion: undefined }, { rangeVersion:undefined }, { rangeVersion:'b'.repeat(64) }]) {
     assert.equal(exports.matchesExportPreview(preview, { ...preview, ...patch }), false);
   }
   assert.match(fs.readFileSync(path.join(projectRoot, 'frontend/src/DashboardFilterPanel.tsx'), 'utf8'),
-    /exportDetailCsv\([\s\S]*?}, preview\);\s*if \(outcome === 'stale'\) sourceQuery\.retry\(\);/);
+    /exportDetailCsv\([\s\S]*?}, preview\);\s*if \(outcome === 'stale'\) sourceQuery\.restart\(\);/);
   assert.match(fs.readFileSync(path.join(projectRoot, 'frontend/src/detailCsvExport.ts'), 'utf8'),
-    /!matchesExportPreview\(preview, tableQuery\)[\s\S]*?return 'stale'[\s\S]*?downloadCsv\(/);
+    /!matchesExportPreview\(preview, tableQuery\)[\s\S]*?return stale\(\)[\s\S]*?downloadCsv\(/);
   function render(revision, tableKey = 'sales', search = '', query = {}) {
     cursor = 0;
     const payload = { workspace: { key: 'main', userWorkspaceKey: 'user-main' }, config: {} };
@@ -1514,8 +1565,8 @@ async function testQueryBatchTransport() {
       { metricFormulaText: 'SUM([amount])', metricFormulaName: '净额' }],
   ]) assert.deepEqual(widgetExpression('tableQueryRequest', { ...planScope, ...extra, widget }, true), { ...queryBase, ...expected });
   assert.equal(widgetExpression('tableQueryRequest', { ...planScope, widget: { type: 'text' } }, true), null);
-  const detail = widgetExpression('tableQueryRequest', { ...planScope, source: {}, widget: { type: 'table' }, visibleColumns: ['amount'], viewSort: [], tableRowLimit: 8 }, true);
-  assert.deepEqual(detail, { mode: 'detail', tableKey: 'fixture', filters: [], search: '', columns: ['amount'], sort: [], limit: 8, offset: 0 });
+  const detail = widgetExpression('tableQueryRequest', { ...planScope, source: {}, widget: { type: 'table' }, visibleColumns: ['amount'], viewColumns: ['amount', 'item'], viewSort: [], tableRowLimit: 8 }, true);
+  assert.deepEqual(detail, { mode: 'detail', tableKey: 'fixture', filters: [], search: '', columns: ['amount', 'item'], previewColumns: ['amount'], sort: [], limit: 8, offset: 0 });
   for (const type of ['metric', 'text', 'table', 'slicer']) {
     assert.deepEqual(widgetExpression('chartRows', { widget: { type } }, true), [], 'non-chart cards must skip chart-row conversion');
     assert.equal(widgetExpression('inferredSecondaryMeasure', { widget: { type } }), '', 'non-scatter cards must skip second-measure inference');
@@ -1571,20 +1622,52 @@ async function testQueryBatchTransport() {
     const { queryTable, analyzeFieldProfiles, analyzeTableDuplicates } = load('./sourceApi');
     const explicitScope = { userWorkspaceKey: 'visible-user', workspaceKey: 'visible-sandbox' };
     const queryRequest = { mode: 'detail', tableKey: 'fixture', limit: 10000, offset: 0, filters: [], sort: [] };
-    const queryResult = { ...queryRequest, rows: [], totalRows: 0, filteredRows: 0 };
-    const receipt = { operationKey: 'view-export', status: 'succeeded' };
+    const queryResult = { ...queryRequest, rows: [], totalRows: 0, filteredRows: 0,
+      sourceVersion: 'a'.repeat(64), queryVersion: 'b'.repeat(64), rangeVersion:'d'.repeat(64), queryReceipt: { requestId: 'view-export' } };
+    const receipt = { operationKey: 'view-export', status: 'succeeded', kind: 'table-query', ...explicitScope };
     const signal = new AbortController().signal;
     transport = async () => json({ tableQuery: queryResult, operation: receipt });
     assert.deepEqual(await queryTable(queryRequest, { operationKey: receipt.operationKey, signal, requestScope: explicitScope }),
       { tableQuery: queryResult, operation: receipt });
     const [exported] = calls;
+    assert.equal(JSON.parse(exported.init.body).versioned, true);
     assert.equal(exported.init.signal, signal);
     const headers = new Headers(exported.init.headers);
     assert.equal(headers.get('X-BI-User-Workspace-Key'), explicitScope.userWorkspaceKey);
     assert.equal(headers.get('X-BI-Workspace-Key'), explicitScope.workspaceKey);
     assert.equal(headers.get('X-BI-Operation-Key'), receipt.operationKey);
+    for (const invalid of [
+      { operation: { ...receipt, workspaceKey: 'other' } }, { operation: { ...receipt, userWorkspaceKey: 'other' } },
+      { operation: { ...receipt, operationKey: 'old' } }, { operation: { ...receipt, status: 'canceled' } },
+      { tableQuery: { ...queryResult, queryReceipt: { requestId: 'old' } } }, { tableQuery: { ...queryResult, tableKey: 'old' } },
+      { tableQuery: { ...queryResult, offset: 50 } },
+    ]) {
+      transport = async () => json({ tableQuery: queryResult, operation: receipt, ...invalid });
+      await assert.rejects(queryTable(queryRequest, { operationKey: receipt.operationKey, requestScope: explicitScope }), /回执不匹配/);
+    }
     const { queryRelationship, previewRelationship, fetchRelationshipValidationHistory } = load('./relationshipApi');
     const relation = { leftTableKey: 'left', rightTableKey: 'right', fieldMappings: [{ leftField: 'id', rightField: 'id' }], joinType: 'left' };
+    const sources = { left: queryResult.sourceVersion, right: 'c'.repeat(64) };
+    const versioned = { ...relation, versioned: true };
+    const relationReply = {
+      relationshipQuery: { ...relation, sourceVersions: sources, queryReceipt: queryResult.queryReceipt },
+      operation: { ...receipt, kind: 'relationship-query' },
+    };
+    const linked = { ...queryResult, externalFields:['refund'], sourceVersions: { fixture:sources.left, right:sources.right } };
+    const { isTableQueryEnvelope } = load('./sourceApi');
+    assert.ok(isTableQueryEnvelope({ tableQuery: linked }));
+    for (const sourceVersions of [undefined, { fixture:sources.left }, { fixture:sources.right,right:sources.left }]) {
+      assert.equal(isTableQueryEnvelope({ tableQuery:{ ...linked, sourceVersions } }),false);
+    }
+    const read = () => queryRelationship(versioned, { signal, operationKey: receipt.operationKey, requestScope: explicitScope });
+    transport = async () => json(relationReply);
+    assert.deepEqual(await read(), relationReply);
+    for (const patch of [
+      { sourceVersions: { left: sources.left } }, { rightTableKey:'other' }, { queryReceipt: { requestId:'late' } },
+    ]) {
+      transport = async () => json({ ...relationReply, relationshipQuery:{ ...relationReply.relationshipQuery,...patch } });
+      await assert.rejects(read(), /跨表来源版本或回执不匹配/);
+    }
     const relationshipMetrics = { leftRows: 1, rightRows: 1, scopedRightRows: 1, preAggregatedRightRows: 1,
       matchedLeftRows: 1, unmatchedLeftRows: 0, joinedRows: 1, matchRate: 1, rowInflationRate: 1 };
     for (const [endpoint, dispatch, body, response, operationKey] of [

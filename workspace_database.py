@@ -345,6 +345,7 @@ class WorkspaceDatabaseConnection:
         self._after_commit_actions: list[Callable[[], None]] = []
         self._duckdb_total_changes = 0
         self._snapshot_columns: dict[str, list[str]] | None = None
+        self.snapshot_cache: dict | None = None
 
     @property
     def read_only(self) -> bool:
@@ -381,11 +382,29 @@ class WorkspaceDatabaseConnection:
             self._transaction_active = True
 
     @contextmanager
+    def consistent_read(self) -> Iterator[None]:
+        """Keep a multi-query read on one snapshot without closing the caller's transaction."""
+        self._require_open()
+        self._ensure_context_transaction()
+        if self.in_transaction:
+            yield
+        elif self.read_only:
+            with self.read_snapshot():
+                yield
+        else:
+            self.execute("BEGIN TRANSACTION")
+            try:
+                yield
+            finally:
+                self.rollback()
+
+    @contextmanager
     def read_snapshot(self, *, preload_columns: bool = False) -> Iterator[None]:
         if not self._read_only or self._transaction_active:
             raise WorkspaceDatabaseUnsupported("只读快照需要空闲的只读连接")
         with self._raw_connection.read_snapshot():
             self._transaction_active = True
+            self.snapshot_cache = {}
             try:
                 if preload_columns:
                     # One catalogue read for multi-table planning, scoped exclusively
@@ -405,6 +424,7 @@ class WorkspaceDatabaseConnection:
                 yield
             finally:
                 self._snapshot_columns = None
+                self.snapshot_cache = None
                 self._transaction_active = False
 
     def _guard_read_only_sql(self, sql: str) -> None:

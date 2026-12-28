@@ -849,6 +849,64 @@ def exercise_engine(engine: str, path: Path) -> dict[str, object]:
         }
 
 
+def exercise_duckdb_close_handoff(root: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from unittest.mock import Mock, patch
+
+    path = root / "closing.duckdb"
+    source = create_database("duckdb", path)
+    other = replace(create_database("duckdb", root / "independent.duckdb"), workspace_key="test-other")
+    duckdb = load_duckdb(ROOT)
+    native = duckdb.connect
+    closing = threading.Event()
+    release = threading.Event()
+    attempted = threading.Event()
+    overlap = threading.Event()
+
+    def observe(database, **options):
+        if database == str(path) and closing.is_set():
+            overlap.set()
+        db = native(database, **options)
+        if database != str(path) or closing.is_set() or release.is_set():
+            return db
+
+        def slow_close():
+            closing.set()
+            try:
+                assert release.wait(10)
+            finally:
+                db.close()
+                closing.clear()
+
+        first = Mock(wraps=db)
+        first.close.side_effect = slow_close
+        return first
+
+    def read(descriptor):
+        if descriptor == source and closing.is_set():
+            attempted.set()
+        with workspace_store(descriptor, project_root=ROOT).connect() as db:
+            return db.execute("SELECT 1").fetchone()[0]
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        # The lock covers native handle changes only, never the query lifetime.
+        with workspace_store(source, project_root=ROOT).connect():
+            assert pool.submit(read, source).result(5) == 1
+        with patch.object(duckdb, "connect", new=observe):
+            try:
+                owner = pool.submit(read, source)
+                assert closing.wait(5)
+                pending = pool.submit(read, source)
+                assert attempted.wait(5)
+                assert pool.submit(read, other).result(5) == 1
+                assert not overlap.wait(0.15), "same-file open raced the pending close"
+            finally:
+                release.set()
+            assert owner.result(5) == pending.result(5) == 1
+            assert not overlap.is_set()
+
+
 def exercise_duckdb_reader_handoff(path: Path) -> None:
     from contextlib import closing
     from types import SimpleNamespace
@@ -2171,6 +2229,7 @@ def main() -> None:
         exercise_table_column_projection(root / "column-projection.duckdb")
         exercise_duckdb_commit_failure(root / "commit-failure.duckdb")
         exercise_duckdb_reader_handoff(root / "reader-handoff.duckdb")
+        exercise_duckdb_close_handoff(root)
         first_import_batches = [
             exercise_first_import_batch_contract("duckdb", root / "first-batch.duckdb"),
         ]

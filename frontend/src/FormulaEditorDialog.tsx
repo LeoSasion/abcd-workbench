@@ -1,7 +1,6 @@
 import Button from './Button';
 import Input from '@douyinfe/semi-ui/lib/es/input';
 import Select from '@douyinfe/semi-ui/lib/es/select';
-
 import { AppDialogFrame } from './AppDialogFrame';
 import { formatFilterRuleSummaryList } from './dashboardFilterPresentation';
 import type { FormulaPreviewResult } from './formulaApi';
@@ -9,7 +8,7 @@ import type { CalculatedFieldConfig, MetricDefinitionConfig } from './types';
 
 export type FormulaEditorScope = 'row' | 'metric';
 export type FormulaEditorMode = 'create' | 'edit' | 'copy';
-export type FormulaTemplateKey = 'manual' | 'signedAmount' | 'arithmetic' | 'conditional' | 'concat' | 'datePart';
+export type FormulaTemplateKey = typeof FORMULA_TEMPLATES[number]['value'];
 export type FormulaEditorDraft = {
   scope: FormulaEditorScope;
   mode: FormulaEditorMode;
@@ -29,17 +28,17 @@ export type FormulaEditorDraft = {
   description: string;
 };
 
-const FORMULA_TEMPLATES: Array<{ label: string; value: FormulaTemplateKey }> = [
+const FORMULA_TEMPLATES = [
   { label: '手写', value: 'manual' },
   { label: '方向金额净额', value: 'signedAmount' },
   { label: '字段加减乘除', value: 'arithmetic' },
   { label: '条件映射', value: 'conditional' },
   { label: '文本拼接', value: 'concat' },
   { label: '日期拆分', value: 'datePart' },
-];
+] as const;
 
 export function FormulaEditorDialog({
-  editor,
+  editor, conflict,
   preview,
   busy,
   sourceColumns,
@@ -52,6 +51,7 @@ export function FormulaEditorDialog({
   onClose,
 }: {
   editor: FormulaEditorDraft;
+  conflict?: React.ReactNode;
   preview: FormulaPreviewResult | null;
   busy: boolean;
   sourceColumns: string[];
@@ -84,12 +84,13 @@ export function FormulaEditorDialog({
       actions={(
         <>
           <Button onClick={onClose} disabled={busy}>取消</Button>
-          <Button theme="solid" loading={busy} disabled={!preview || preview.formulaText !== editor.formulaText.trim()} onClick={onSubmit}>保存公式</Button>
+          <Button theme="solid" loading={busy} disabled={!!conflict || !preview || preview.formulaText !== editor.formulaText.trim()} onClick={onSubmit}>保存公式</Button>
         </>
       )}
     >
         <div className="formula-editor-body">
           <section className="formula-editor-main">
+            {conflict}
             <div className="formula-editor-grid">
               <label><span>{editor.scope === 'row' ? '字段名' : '指标名'}</span><Input autoFocus value={editor.name} onChange={(name) => onChange({ name })} placeholder={editor.scope === 'row' ? '例如 调整后金额' : '例如 转化率'} /></label>
               {editor.scope === 'row'

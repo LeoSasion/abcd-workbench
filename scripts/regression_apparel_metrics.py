@@ -11,7 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import apparel_metrics as apparel
+import apparel_followup
+import apparel_tracking
 import dashboard_server as server
+import decision_review
 from apparel_metrics import REQUIRED_COLUMNS, build_apparel_metrics, build_apparel_review, read_snapshot_dates
 from bi_cli import validate_config
 from scripts.lib.regression_fixtures import create_module_table_from_upload, iter_fastexcel_rows
@@ -421,6 +424,21 @@ def check_review_handler(request, descriptor, manual, selection):
     assert exact["operation"]["workspaceKey"] == descriptor.workspace_key
     assert "operation" not in exact["previous"] and "review" not in exact["previous"]
 
+    evidence = dict(bindings=bindings, evidence=exact["decision"]["evidence"], metric="netSalesAmount")
+    for metric, amount in (("refundAmount", 1200), ("netSalesQty", 81)):
+        trend, status = request({**evidence, "metric": metric, "action": "trend", "days": 30}, "trend-" + metric)
+        assert status == 200 and trend["current"] == amount and trend["prior"] is None, trend
+        assert trend["currentDays"] == 12 and trend["reason"] == "日期覆盖不足" and trend["delta"] is None
+        assert len(trend["points"]) == 30 and trend["points"][-1]["day"] == "2026-06-30"
+    day = dict(**evidence, action="records", period="day", day="2026-06-28", path=[], page=1)
+    page, status = request(day, "return-lines")
+    assert status == 200 and page["total"] == 1 and page["value"] == -420, page
+    assert page["rows"][0]["detail"] == "JST-ASI-005" and page["rows"][0]["original"] == "DOUYIN-OI-0016"
+    assert "rows" not in page["operation"]["result"] and "evidence" not in page["operation"]["result"]
+    assert request({**day, "day": "2026-07-01"}, "future-day")[1] == 400
+    assert request({**day, "day": "2026-05-01"}, "outside-trend")[1] == 400
+    assert request({**day, "path": [None, None, "missing"]}, "not-a-host-source")[1] == 400
+
     # A concurrent update between periods must not leak into the comparison.
     weekly = {**payload, "review": "last7"}
     before, status = request(weekly, "week-before")
@@ -444,6 +462,14 @@ def check_review_handler(request, descriptor, manual, selection):
     assert status == 200 and len(reads) == 2 and reads[0] is reads[1], during
     after, status = request(weekly, "week-after")
     assert status == 200, after
+    assert request(day, "changed-even-if-date-has-no-edit")[1] == 400
+    split = dict(bindings=bindings, evidence=after["decision"]["evidence"], metric="netSalesAmount",
+                 action="split", path=[], page=1)
+    shops, status = request(split, "week-by-shop")
+    assert status == 200 and shops["current"] == after["metrics"]["netSalesAmount"], shops
+    assert all(row["delta"] is None for row in shops["rows"]) and shops["gap"] is None
+    sku, status = request({**split, "path": [shops["rows"][0]["key"]]}, "week-by-sku")
+    assert status == 200 and sku["dimension"] == "商品" and sku["next"] is None
     for original, concurrent, updated in [(before, during, after),
                                           (before["previous"], during["previous"], after["previous"])]:
         assert concurrent["metrics"] == original["metrics"]
@@ -511,7 +537,133 @@ def check_review_dates(db, bindings):
         db.rollback()
 
 
+def check_shop_periods(db, bindings):
+    # Identical totals, different coverage. B covers both weeks and must not
+    # lend its transaction dates to A. The unassigned balance stays visible.
+    for complete in (False, True):
+        db.execute("BEGIN TRANSACTION")
+        db.execute("DELETE FROM test_aftersales_items")
+        db.execute("DELETE FROM test_aftersales_headers")
+        db.execute("CREATE TEMP TABLE one_header AS SELECT * FROM test_outbound_headers WHERE io_id='JST-IO-SALE-001'")
+        db.execute("CREATE TEMP TABLE one_item AS SELECT * FROM test_outbound_items WHERE io_id='JST-IO-SALE-001'")
+        db.execute("DELETE FROM test_outbound_items")
+        db.execute("DELETE FROM test_outbound_headers")
+        for shop in ("A", "B"):
+            amounts = [10] * 7 if shop == "B" else [2, 2, 2, 1, 1, 1, 1] if complete else [None] * 6 + [10]
+            for i, qty in enumerate([10] * 7 + amounts):
+                if qty is None:
+                    continue
+                key, day = shop + str(i), str(date(2026, 6, 17) + timedelta(days=i))
+                db.execute("""INSERT INTO test_outbound_headers SELECT * REPLACE
+                    (? AS io_id, ? AS shop_id, ? AS shop_name, ? AS modified) FROM one_header""", [key, shop, shop, day])
+                db.execute("""INSERT INTO test_outbound_items SELECT * REPLACE
+                    (? AS ioi_id, ? AS io_id, ? AS outer_oi_id, ? AS qty, ? AS amount) FROM one_item""",
+                           [key, key, key, str(qty), str(qty * 120)])
+        def calculate():
+            with patch.object(apparel, "_shanghai_today", return_value=date(2026, 7, 1)):
+                return build_apparel_review(db, bindings, "last7", add_decision_brief=decision_review.apparel_brief)
+
+        report = calculate()
+        card = next(c for c in report["decision"]["cards"] if c["key"] == "netSalesQty")
+        assert card["comparable"] == complete and (card["previous"], card["value"]) == (140, 80)
+        assert card["delta"] == (-60 if complete else None)
+        assert card["breakdown"]["店铺"]["gap"] == (0 if complete else -60)
+        for metric in report["decision"]["cards"]:
+            scope = metric["shopScope"]
+            assert scope["change"] + scope["gap"] == scope["observed"] == metric["value"]-metric["previous"]
+            sku = next(r for r in metric["items"] if r["dimension"] == "商品")
+            assert sku["comparable"] == complete
+            if not complete:
+                assert sku["reason"] == "部分店铺日期覆盖不全"
+        sales = next(c for c in report["decision"]["cards"] if c["key"] == "netSalesAmount")
+        assert (sales["previous"], sales["value"]) == (16800, 9600)
+        assert sales["shopScope"]["gap"] == (0 if complete else -7200)
+        report["tracking"] = apparel_tracking.evaluate(report, {"shopDropPct": 20, "salesDropPct": 20,
+                                                               "dailyNetSales": 2500, "dailyNetQty": 15})
+        total = report["tracking"]["salesAlert"]
+        assert total["triggered"] is (True if complete else None)
+        assert [t["goal"] for t in report["tracking"]["targets"]] == [17500, 105]
+        assert all(t["met"] is (False if complete else None) for t in report["tracking"]["targets"])
+        alerts = report["tracking"]["shopAlerts"]
+        assert alerts["comparable"] == (2 if complete else 1), alerts
+        assert [r["id"] for r in alerts["items"]] == (["A"] if complete else [])
+        rows = {r["id"]: r for r in report["shopComparisons"]}
+        assert rows["B"]["comparable"] and rows["B"]["delta"] == 0
+        a = rows["A"]
+        assert (a["current"], a["prior"], a["currentDays"], a["priorDays"]) == (10, 70, 7 if complete else 1, 7)
+        assert a["comparable"] == complete
+        if complete:
+            assert round(total["dropPct"], 2) == 42.86
+            assert round(alerts["items"][0]["dropPct"], 2) == 85.71 and a["delta"] == -60
+            assert "shopNotice" not in report
+            # Alerts show five stores, but the card only ranks four. Dropping a
+            # ranked entry must not drop the proven baseline from the alert.
+            card["items"] = [r for r in card["items"] if r.get("name") != "A"]
+            offered, = [fields for kind, shop, _, _, fields, _ in apparel_followup._baselines(report)
+                        if kind == "shop" and shop == "A"]
+            assert offered["objectCoverageDigest"] == a["objectCoverageDigest"]
+            # The original seven-table event window is rechecked independently
+            # of rank and the current follow-up date.
+            from review_baselines import recalculate
+            basis = dict(key="alert", kind="shop", shop="A", days=7, clean=True, source="apparel",
+                         shopCoverageDigest=card["shopCoverageDigest"], **offered, **report["analysisWindow"])
+            assert float(recalculate(db, report, [basis])["alert"]) == 10
+            assert not recalculate(db, report, [{**basis, "source": "platform"}])
+            assert not recalculate(db, report, [{**basis, "objectCoverageDigest": "foreign"}])
+        else:
+            assert total["dropPct"] is None and not apparel_followup.candidates(report)
+            assert sales["shopScope"]["previous"] == sales["shopScope"]["current"] == 8400
+            assert sales["shopScope"]["rate"] == 0
+            assert not any(not shop and fields.get("objectType") != "shop"
+                           for _, shop, _, _, fields, _ in apparel_followup._baselines(report))
+            assert a["reason"] == "日期覆盖不全" and a["delta"] is a["rate"] is a["soldChange"] is None
+            assert "待核差额 -60" in report["shopNotice"] and report["shopNotice"] in report["decision"]["issues"]
+            assert not any(shop == "A" for _, shop, *_ in apparel_followup._baselines(report))
+            # Complete B rises in value while the raw aggregate falls. Its quantity drop
+            # reaches the exact shop threshold. Neither change authorizes a global action.
+            db.execute("""UPDATE test_outbound_items SET amount='1320', qty='8'
+                          WHERE io_id IN ('B7','B8','B9','B10','B11','B12','B13')""")
+            opposite = calculate()
+            opposite["tracking"] = apparel_tracking.evaluate(opposite, {"shopDropPct": 20, "salesDropPct": 20})
+            scope = next(c["shopScope"] for c in opposite["decision"]["cards"] if c["key"] == "netSalesAmount")
+            assert scope == dict(previous=8400, current=9240, count=1, excluded=1, change=840, rate=0.1,
+                                 gap=-7200, observed=-6360)
+            assert opposite["tracking"]["salesAlert"]["triggered"] is None
+            alert, = opposite["tracking"]["shopAlerts"]["items"]
+            assert alert["id"] == "B" and alert["dropPct"] == 20
+            assert {shop for _, shop, *_ in apparel_followup._baselines(opposite)} == {"B"}
+            db.execute("""UPDATE test_outbound_items SET amount='0'
+                          WHERE io_id IN ('B0','B1','B2','B3','B4','B5','B6')""")
+            zero = next(c["shopScope"] for c in calculate()["decision"]["cards"] if c["key"] == "netSalesAmount")
+            assert zero["previous"] == 0 and zero["rate"] is None and zero["change"] == 9240
+            assert zero["change"] + zero["gap"] == zero["observed"] == 2040
+        db.rollback()
+
+
 def check_review_activity(db, bindings, expected):
+    check_shop_periods(db, bindings)
+    # June 19 has sales at A and B. June 20 has a return at A. Both dates
+    # have valid transactions, but the observed shops differ.
+    with patch.object(apparel, "_shanghai_today", return_value=date(2026, 6, 21)):
+        report = build_apparel_review(db, bindings, "yesterday", add_decision_brief=decision_review.apparel_brief)
+        assert report["review"]["shopCoverageChanged"] and not report["review"]["partial"]
+        for card in report["decision"]["cards"]:
+            assert card["currentDays"] == card["priorDays"] == card["priorOnlyShops"] == 1
+            assert card["value"] is not None and card["previous"] is not None and card["delta"] is None
+            assert not card["comparable"] and not card["clean"] and not card["adverse"]
+        tracking = report["tracking"] = apparel_tracking.evaluate(
+            report, {"dailyNetSales": 1, "dailyNetQty": 1, "salesDropPct": 1, "shopDropPct": 1})
+        for target in tracking["targets"]:
+            assert target["actual"] == report["metrics"][target["metric"]]
+            assert target["difference"] is target["attainment"] is target["met"] is None
+        alert = tracking["salesAlert"]
+        assert alert["actual"] < 0 < alert["previous"] and alert["triggered"] is alert["dropPct"] is None
+        assert tracking["shopAlerts"]["comparable"] == 0 and not tracking["shopAlerts"]["items"]
+        assert not apparel_followup.candidates(report)
+        baseline = dict(kind="shop", shop="JST-SHOP-A", days=1, recorded="2026-06-18",
+                        unit="原表单位", base="2", clean=True)
+        assert "来源覆盖" in apparel_followup.compare(baseline, report)["outcome"]
+
     with patch.object(apparel, "_shanghai_today", return_value=date(2026, 7, 1)):
         weekly = build_apparel_review(db, bindings, "last7")
         json.dumps(weekly, allow_nan=False)
@@ -566,10 +718,54 @@ def check_review_activity(db, bindings, expected):
         db.rollback()
 
 
+def check_experience(descriptor):
+    from review_experience import summarize
+    table = apparel_followup.TABLE
+    revision = "one"
+    scope = ("apparel-owner", "analysis")
+    with workspace_database(descriptor, project_root=ROOT) as db:
+        apparel_followup.ensure_table(db)
+        def add(key, outcome="改善", owner=scope[0], workspace=scope[1], version=revision, **patch):
+            record = dict(kind="orderLines", source="platform", method="listing", objectType="product",
+                          days=1, unit="单", comparable=True, outcome=outcome, checked="2026-12-01",
+                          objectName="样本名", objectKey="internal-only", base="158673", basisVerified=True)
+            record.update(patch)
+            db.execute(f'INSERT INTO "{table}" VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP,?,CURRENT_TIMESTAMP)',
+                       [owner, workspace, version, str(key), "{}", "2026-11-29", json.dumps(record)])
+        for i in range(8):
+            add(i)
+        add(8, "持平")
+        add(9, "恶化", checked="2026-12-02", objectKey="second-object")
+        add(10, "等待完整期间", comparable=False)
+        add(11, method=None)
+        add(12, method="not-supported")
+        add(13, owner="other")
+        add(14, workspace="other")
+        add(15, version="other")
+        add(16, objectType="host")
+        add(17, days=7)
+        add(18, objectType=None)
+        add(19, objectType=None, kind="shop", method="stock", unit="件", source="apparel")
+        add(20, basisVerified=None)
+        add(21, basisVerified=False)
+        db.commit()
+    with workspace_database(descriptor, read_only=True, project_root=ROOT) as db:
+        records = summarize(db, table, scope, revision, apparel_followup.METHODS)
+        assert len(records) == 5 and sum(x["total"] for x in records) == 17, records
+        assert {x["objectType"] for x in records} == {"all", "product", "host", "shop"}
+        assert records[0] == dict(kind="orderLines", source="platform", method="listing", objectType="product",
+                                  task="调整商品上架时段", unit="单", days=1, total=13, improved=8,
+                                  objects=2, stable=1, worsened=1, unavailable=3, latest="2026-12-02")
+        assert all(x["total"] == x["improved"] + x["stable"] + x["worsened"] + x["unavailable"] for x in records)
+        assert next(x for x in records if x["kind"] == "shop")["objects"] is None
+        assert not summarize(db, table, scope, None, apparel_followup.METHODS)
+
+
 def run_cases(directory):
     baseline = json.loads(FIXTURE.read_text("utf-8"))
     start, end = (baseline["analysisWindow"][key] for key in ("start", "end"))
     descriptor, bindings = make_fixture(directory)
+    check_experience(descriptor)
     check_product_import(directory, baseline)
     with workspace_database(descriptor, read_only=True, purpose="apparel-readonly", project_root=ROOT) as db:
         result = build_apparel_metrics(db, bindings, start, end)

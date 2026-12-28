@@ -1,7 +1,7 @@
 import type { OperationReceiptStatus } from './operationStatus';
 import type { WorkspaceRequestScope } from './workspaceClient';
 
-export type OperationStatus = 'idle' | OperationReceiptStatus;
+export type OperationStatus = 'idle' | 'stopped-locally' | 'cancel-accepted' | OperationReceiptStatus;
 export interface OperationReceipt {
   schema?: 'abcd-operation-receipt/v1' | string;
   operationKey: string;
@@ -16,7 +16,9 @@ export interface OperationReceipt {
   queuedAt?: string;
   startedAt: string;
   finishedAt: string | null;
+  queueMs?: number;
   durationMs: number;
+  totalMs?: number;
   timeoutSeconds: number;
   requestId?: string;
   cancelRequested: boolean;
@@ -218,6 +220,7 @@ export interface FieldSemanticConfig {
 }
 export interface MetricDefinitionConfig {
   metricKey: string;
+  metricRevision?: string;
   name: string;
   tableKey: string;
   tableName: string;
@@ -652,6 +655,26 @@ export interface ImportUniqueKeyProfile {
   duplicateKeyCount: number;
   duplicateRowsInFile: number;
 }
+export interface ImportShopCheck {
+  shopField: string;
+  identityFields?: string[];
+  labelFields?: string[];
+  conflictFields?: string[];
+  conflictingIds?: boolean;
+  platformOnly?: boolean;
+  blocked?: boolean;
+  collisionGroups?: number;
+  affectedFileRows?: number;
+  affectedTargetRows?: number;
+  collisionRows: number | null;
+  fileCollisionGroups: number;
+  targetCollisionGroups: number;
+  missingFileRows: number;
+  missingTargetRows: number;
+  remainingDuplicateRows: number;
+  remainingTargetDuplicates: number;
+  suggestedFields: string[];
+}
 export interface ImportMergePlan {
   operation: 'merge' | string;
   conflictRule: ImportConflictRule | string;
@@ -669,6 +692,12 @@ export interface ImportMergePlan {
   emptyKeyRows: number;
   existingConflictRows?: number;
   willAbort: boolean;
+  recoveryRequired?: boolean;
+  review?: {
+    sampleRows: number[];
+    shopCheck: ImportShopCheck | null;
+    shopIdentity?: { identityFields: string[]; labelFields: string[]; byId: boolean };
+  };
 }
 export interface ModuleImportMatch {
   tableKey: string;
@@ -693,6 +722,12 @@ export interface ModuleImportPreview {
   matches: ModuleImportMatch[];
   customRulePreview?: {
     tableKey: string;
+    beforeRows?: number;
+    afterRows?: number;
+    insertedRows?: number;
+    overwrittenRows?: number;
+    importedRows?: number;
+    skippedRows?: number;
     uniqueFields: string[];
     conflictRule: ImportConflictRule;
     quality?: ImportUniqueKeyProfile | null;
@@ -1257,6 +1292,7 @@ export interface DataRelationshipQueryField {
   field: string;
 }
 export interface DataRelationshipQueryResult {
+  sourceVersions?: Record<string, string>;
   leftTableKey: string;
   rightTableKey: string;
   joinType: DataRelationshipJoinType;
@@ -1339,6 +1375,7 @@ export interface PivotViewValue {
   field: string;
   aggregation: PivotValueAggregation;
   label: string;
+  labelMode?: 'auto' | 'manual';
   valueFormat: DashboardValueFormat;
   decimalPlaces: number;
 }
@@ -1354,6 +1391,9 @@ export interface TableQueryRequest {
   mode?: TableQueryMode;
   tableKey: string;
   columns?: string[];
+  previewColumns?: string[];
+  expectedSourceVersion?: string;
+  expectedQueryVersion?: string;
   filters?: DashboardFilterRule[];
   search?: string;
   searchTerms?: string[];
@@ -1375,8 +1415,13 @@ export interface TableQueryRequest {
   histogram?: { field: string; bins?: number };
 }
 export interface TableQueryResult {
+  sourceVersions?: Record<string, string>;
   mode: TableQueryMode;
   tableKey: string;
+  sourceVersion?: string;
+  queryVersion?: string;
+  rangeVersion?: string;
+  aggregateVersion?: string;
   rows: Array<Record<string, unknown>>;
   totalRows: number;
   filteredRows: number;

@@ -24,6 +24,9 @@ export function isUnsuccessfulTerminalOperationStatus(status: unknown): boolean 
   return phases.get(status) === 'failure';
 }
 
+export const isStoppedQuery = (status: unknown) =>
+  isUnsuccessfulTerminalOperationStatus(status) || status === 'cancel-accepted' || status === 'stopped-locally';
+
 export function isTerminalOperationStatus(status: unknown): boolean {
   const phase = phases.get(status);
   return phase === 'success' || phase === 'failure';

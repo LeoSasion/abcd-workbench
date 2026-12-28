@@ -103,16 +103,6 @@ requirePattern(
   'The manual all-fields analysis button should expose only its visible action label.',
 );
 
-for (const functionName of ['previewRelationship', 'queryRelationship']) {
-  const functionPattern = new RegExp('export\\s+async\\s+function\\s+' + functionName
-    + '\\([\\s\\S]*?options:\\s*ScopedRequestOptions\\s*=\\s*\\{\\}[\\s\\S]*?return postJson\\([^\\n]*?, options(?:,|\\))');
-  requirePattern(
-    relationshipApiText,
-    functionPattern,
-    `${functionName}-missing-abort-signal`,
-    `${functionName} should pass the request signal and both workspace keys to the shared transport.`,
-  );
-}
 requirePattern(apiText, /export (?:\*|\{[^}]*previewRelationship[^}]*queryRelationship[^}]*\}) from '\.\/relationshipApi';/, 'relationship-api-barrel-missing', 'The public API barrel should preserve relationship API imports for compatibility.');
 
 const connectorSection = `${relationshipControllerText}\n${relationshipWorkspaceText}`;
@@ -267,6 +257,42 @@ forbidPattern(fs.readFileSync(path.join(projectRoot, 'analysis_planner.py'), 'ut
 // Execute the graph model with stale candidates that may outlive a save or an in-flight request.
 const require = createRequire(path.join(projectRoot, 'frontend/package.json'));
 const ts = require('typescript');
+// Exercise the actual transport boundary, including the version check after the response.
+{
+  const controller = new AbortController();
+  const requestScope = { userWorkspaceKey: 'owner-test', workspaceKey: 'sandbox-test' };
+  const options = { signal: controller.signal, requestScope, operationKey: 'read-test' };
+  const payload = { leftTableKey: 'left', rightTableKey: 'right' };
+  const operation = { ...requestScope, operationKey: options.operationKey, kind: 'relationship-query', status: 'succeeded' };
+  const versions = { left: 'a'.repeat(64), right: 'b'.repeat(64) };
+  const query = { ...payload, sourceVersions: versions, queryReceipt: { requestId: options.operationKey } };
+  const calls = [];
+  let reply;
+  const api = compileTypeScriptFixture(ts, relationshipApiText, 'relationshipApi.ts')({
+    './apiClient': { async postJson(url, body, received) {
+      calls.push(url);
+      assert.equal(received.signal, controller.signal);
+      assert.deepEqual(received.requestScope, requestScope);
+      assert.equal(received.operationKey, options.operationKey);
+      assert.equal(body.leftTableKey, payload.leftTableKey);
+      assert.equal(body.rightTableKey, payload.rightTableKey);
+      if (url === '/api/relationship-query') assert.equal(body.versioned, true);
+      return reply;
+    } },
+  });
+  reply = { relationshipPreview: {} };
+  assert.equal(await api.previewRelationship(payload, options), reply);
+  const read = () => api.queryRelationship({ ...payload, versioned: true }, options);
+  reply = { relationshipQuery: query, operation };
+  assert.equal(await read(), reply);
+  assert.deepEqual(calls, ['/api/relationship-preview', '/api/relationship-query']);
+  for (const mismatch of [{ workspaceKey: 'another' }, { userWorkspaceKey: 'another' }, { operationKey: 'stale' }]) {
+    reply = { relationshipQuery: query, operation: { ...operation, ...mismatch } };
+    await assert.rejects(read(), /跨表来源版本或回执不匹配/);
+  }
+  reply = { operation, relationshipQuery: { ...query, sourceVersions: { left: versions.left } } };
+  await assert.rejects(read(), /跨表来源版本或回执不匹配/);
+}
 const workspaceNavigation = compileTypeScriptFixture(ts,
   fs.readFileSync(path.join(projectRoot, 'frontend/src/workspaceNavigation.ts'), 'utf8'), 'workspaceNavigation.ts')({});
 function assertTalentRelationshipFieldDraft() {

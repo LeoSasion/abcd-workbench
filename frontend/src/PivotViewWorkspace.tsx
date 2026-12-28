@@ -23,9 +23,10 @@ import { AssetOriginBadge } from './AssetOriginBadge';
 import { DashboardDrilldownPanel } from './DashboardDrilldownPanel';
 import type { DashboardDrilldownState } from './DashboardDrilldownPanel';
 import { DisclosureMenu } from './DisclosureMenu';
-import { downloadCsv } from './fileDownload';
+import { useCsvDelivery } from './CsvHandoff';
+import { useOperationRequest } from './useOperationRequest';
 import { findTableModule, formatCompactNumber } from './dashboardModel';
-import { QueryOperationFeedback } from './OperationFeedback';
+import { ExportOperationFeedback, QueryOperationFeedback } from './OperationFeedback';
 import {
   buildPivotCellFilters,
   getPivotFieldOptions,
@@ -35,6 +36,8 @@ import {
   normalizePivotDefinition,
   pivotAggregationNeedsNumericField,
   pivotFieldIssue,
+  pivotValueBasis,
+  updatePivotValue,
   PIVOT_AGGREGATION_OPTIONS,
   PIVOT_MAX_ROW_FIELDS,
   PIVOT_MAX_VALUES,
@@ -54,7 +57,7 @@ import type {
   TableViewConfig,
 } from './types';
 import { dashboardDataRevision } from './dashboardMetricValue';
-import { pivotExport } from './pivotExport';
+import { exportPivotCsv } from './pivotCsvExport';
 import { usePivotTableData } from './usePivotTableData';
 import { RepairSearchColumns, ViewSearchConditions } from './ViewSearchConditions';
 import type { ViewDrafts } from './viewDrafts';
@@ -113,7 +116,7 @@ export function PivotViewWorkspace({
   onSaveDrilldownView,
 }: PivotViewWorkspaceProps) {
   const { allFields, fieldLabels } = useMemo(() => getPivotFieldPresentation(payload, view.tableKey), [payload, view.tableKey]);
-  const { dimensionFields, measureFields } = useMemo(() => getPivotFieldOptions(payload, view.tableKey), [payload, view.tableKey]);
+  const { dimensionFields, measureFields, suggestedMeasure } = useMemo(() => getPivotFieldOptions(payload, view.tableKey), [payload, view.tableKey]);
   const calculatedFieldConfigs = useMemo(
     () => getCalculatedFieldsForTable(payload, view.tableKey, false),
     [payload, view.tableKey],
@@ -163,11 +166,15 @@ export function PivotViewWorkspace({
     },
   });
   useEffect(() => { setDrilldown(null); }, [draftSignature]);
+  const exportRequest = useCsvDelivery(useOperationRequest('view-export'));
+  const [packaged, setPackaged] = useState(false);
+  useEffect(() => exportRequest.abandon, [exportRequest.abandon, draftSignature, query.result?.queryVersion, view.name]);
   const activeFilterCount = viewFilters.filter((filter) => filter.enabled).length;
   const totalRows = query.result?.totalRows ?? payload.summary.tableCounts[view.tableKey] ?? 0;
   const filteredRows = query.result?.filteredRows ?? 0;
   const tableModule = findTableModule(payload, view.tableKey);
 
+  // 单选在选中时同步更新草稿。等菜单动画结束才更新会让快速保存沿用旧口径。
   function updateDefinition(patch: Partial<PivotViewDefinition>) {
     setDraftDefinition((current) => ({ ...current, ...patch }));
   }
@@ -217,7 +224,7 @@ export function PivotViewWorkspace({
   function updateValue(index: number, patch: Partial<PivotViewValue>) {
     setDraftDefinition((current) => ({
       ...current,
-      values: current.values.map((value, valueIndex) => valueIndex === index ? { ...value, ...patch } : value),
+      values: current.values.map((value, valueIndex) => valueIndex === index ? updatePivotValue(value, patch, fieldLabels) : value),
     }));
   }
 
@@ -225,31 +232,31 @@ export function PivotViewWorkspace({
     const current = draftDefinition.values[index];
     const needsNumericField = pivotAggregationNeedsNumericField(aggregation);
     const fieldOptions = needsNumericField ? measureFields : allFields;
-    const field = aggregation === 'count' ? '' : fieldOptions.includes(current.field) ? current.field : fieldOptions[0] ?? '';
-    if (aggregation !== 'count' && !field) {
+    const field = aggregation === 'count' ? '' : fieldOptions.includes(current.field) ? current.field
+      : needsNumericField ? suggestedMeasure : fieldOptions[0] ?? '';
+    if (aggregation !== 'count' && !fieldOptions.length) {
       Toast.warning(needsNumericField ? '当前数据源没有可聚合的数值字段' : '当前数据源没有可用字段');
       return;
     }
     updateValue(index, {
       aggregation,
       field,
-      label: getPivotValueLabel(aggregation, fieldLabels[field] ?? field),
       decimalPlaces: aggregation.includes('count') ? 0 : current.decimalPlaces || 2,
     });
   }
 
   function addValue() {
-    const numericField = measureFields[0] ?? '';
-    const aggregation: PivotValueAggregation = numericField ? 'sum' : 'count';
+    const aggregation: PivotValueAggregation = measureFields.length ? 'sum' : 'count';
     const nextIndex = draftDefinition.values.length + 1;
     updateDefinition({
       values: [...draftDefinition.values, {
         id: `pivot-value-${nextIndex}-${Date.now()}`,
-        field: numericField,
+        field: suggestedMeasure,
         aggregation,
-        label: getPivotValueLabel(aggregation, fieldLabels[numericField] ?? numericField),
-        valueFormat: numericField ? 'auto' : 'plain',
-        decimalPlaces: numericField ? 2 : 0,
+        label: getPivotValueLabel(aggregation, fieldLabels[suggestedMeasure] ?? suggestedMeasure),
+        labelMode: 'auto',
+        valueFormat: aggregation === 'count' ? 'plain' : 'auto',
+        decimalPlaces: aggregation === 'count' ? 0 : 2,
       }],
     });
   }
@@ -269,18 +276,21 @@ export function PivotViewWorkspace({
     return save();
   }
 
-  function exportPivotResult() {
-    if (!query.matrix.rows.length) {
+  async function exportPivotResult(bundle = packaged) {
+    if (!query.result || !query.mainRequest || !query.matrix.rows.length) {
       Toast.warning('当前没有可导出的透视结果');
       return;
     }
-    const { headers, rows, limited } = pivotExport(draftDefinition, query.matrix, fieldLabels);
-    downloadCsv(`${view.name}_透视结果_${new Date().toISOString().slice(0, 10)}`, headers, rows);
-    Toast.success(`已导出 ${rows.length} 行透视结果${limited ? '，分组达到展示上限，合计沿用完整查询口径' : ''}`);
+    setPackaged(bundle);
+    const outcome = await exportPivotCsv(exportRequest, payload, query.mainRequest, query.result, draftDefinition,
+      query.matrix, fieldLabels, view.name, query.operation?.finishedAt, bundle);
+    if (outcome === 'stale') query.retry();
   }
 
   function openCellDrilldown(row?: Parameters<NonNullable<React.ComponentProps<typeof PivotTable>['onCellClick']>>[0], column?: Parameters<NonNullable<React.ComponentProps<typeof PivotTable>['onCellClick']>>[1]) {
+    if (!query.result?.sourceVersion) return;
     setDrilldown({
+      sourceVersion: query.result.sourceVersion,
       sourceSearch: searchScope.search,
       sourceSearchScope: searchScope,
       widget: {
@@ -362,13 +372,17 @@ export function PivotViewWorkspace({
               <button
                 type="button"
                 className="table-action-button primary"
-                disabled={!query.matrix.rows.length}
+                disabled={exportRequest.active || !query.result || !query.matrix.rows.length}
                 title="导出当前透视矩阵"
-                onClick={exportPivotResult}
+                onClick={() => void exportPivotResult(false)}
               >
                 <IconDownload />
                 <span>导出</span>
               </button>
+              <button type="button" className="table-action-button"
+                disabled={exportRequest.active || !query.result || !query.matrix.rows.length}
+                title="下载当前矩阵、未按显示精度舍入的复算值和交接说明（ZIP）"
+                onClick={() => void exportPivotResult(true)}>下载交接包</button>
             </div>
           </div>
           <ViewSearchConditions scope={searchScope} onChange={setScope} />
@@ -378,6 +392,7 @@ export function PivotViewWorkspace({
               : !readOnly && <Button size="small" onClick={() => { setConfigTab(issue.tab); setConfigOpen(true); }}>检查配置</Button>}
           </div>}
           <QueryOperationFeedback query={query} />
+          <ExportOperationFeedback request={exportRequest} onRetry={() => void exportPivotResult()} />
           {!issue && !query.error && <PivotTable
             definition={draftDefinition}
             matrix={query.matrix}
@@ -392,6 +407,7 @@ export function PivotViewWorkspace({
             payload={payload}
             filters={[]}
             onClose={() => setDrilldown(null)}
+            onRefreshSource={query.retry}
             onSaveDrilldownView={onSaveDrilldownView}
             readOnly={readOnly}
           />
@@ -430,14 +446,14 @@ export function PivotViewWorkspace({
                         value={group.field}
                         className="ui-control-full-width"
                         optionList={dimensionFields.map((field) => ({ label: fieldLabels[field] ?? field, value: field, disabled: usedDimensionFields.includes(field) && field !== group.field }))}
-                        onChange={(value) => updateRowGroup(index, { field: String(value) })}
+                        onSelect={(value) => updateRowGroup(index, { field: String(value) })}
                       />
                       {isPivotTimeField(payload, view.tableKey, group.field) && (
                         <Select
                           value={group.timeGrain ?? ''}
                           className="ui-control-full-width"
                           optionList={[{ label: '原始值', value: '' }, ...PIVOT_TIME_GRAIN_OPTIONS]}
-                          onChange={(value) => updateRowGroup(index, { timeGrain: String(value) as TableQueryGroupField['timeGrain'] || undefined })}
+                          onSelect={(value) => updateRowGroup(index, { timeGrain: String(value) as TableQueryGroupField['timeGrain'] || undefined })}
                         />
                       )}
                     </div>
@@ -455,7 +471,7 @@ export function PivotViewWorkspace({
                     value={draftDefinition.columns[0]?.field ?? ''}
                     className="ui-control-full-width"
                     optionList={[{ label: '不使用列维度', value: '' }, ...dimensionFields.map((field) => ({ label: fieldLabels[field] ?? field, value: field, disabled: draftDefinition.rows.some((group) => group.field === field) }))]}
-                    onChange={(value) => setColumnField(String(value))}
+                    onSelect={(value) => setColumnField(String(value))}
                   />
                 </label>
                 {draftDefinition.columns[0] && isPivotTimeField(payload, view.tableKey, draftDefinition.columns[0].field) && (
@@ -465,7 +481,7 @@ export function PivotViewWorkspace({
                       value={draftDefinition.columns[0].timeGrain ?? ''}
                       className="ui-control-full-width"
                       optionList={[{ label: '原始值', value: '' }, ...PIVOT_TIME_GRAIN_OPTIONS]}
-                      onChange={(value) => updateDefinition({ columns: [{ ...draftDefinition.columns[0], timeGrain: String(value) as TableQueryGroupField['timeGrain'] || undefined }] })}
+                      onSelect={(value) => updateDefinition({ columns: [{ ...draftDefinition.columns[0], timeGrain: String(value) as TableQueryGroupField['timeGrain'] || undefined }] })}
                     />
                   </label>
                 )}
@@ -483,13 +499,20 @@ export function PivotViewWorkspace({
                           <Button size="small" theme="borderless" type="danger" icon={<IconDeleteStroked />} disabled={draftDefinition.values.length <= 1} aria-label="删除值" title="删除" onClick={() => updateDefinition({ values: draftDefinition.values.filter((_, valueIndex) => valueIndex !== index) })} />
                         </div>
                         <div className="pivot-control-grid">
-                          <label><span>汇总方式</span><Select value={value.aggregation} className="ui-control-full-width" optionList={PIVOT_AGGREGATION_OPTIONS.map((option) => ({ ...option, disabled: pivotAggregationNeedsNumericField(option.value) && !measureFields.length }))} onChange={(next) => updateValueAggregation(index, next as PivotValueAggregation)} /></label>
-                          <label><span>字段</span><Select value={value.field} disabled={value.aggregation === 'count'} className="ui-control-full-width" optionList={value.aggregation === 'count' ? [{ label: '全部记录', value: '' }] : selectableFields.map((field) => ({ label: fieldLabels[field] ?? field, value: field }))} onChange={(field) => updateValue(index, { field: String(field) })} /></label>
+                          <label><span>汇总方式</span><Select value={value.aggregation} className="ui-control-full-width" optionList={PIVOT_AGGREGATION_OPTIONS.map((option) => ({ ...option, disabled: pivotAggregationNeedsNumericField(option.value) && !measureFields.length }))} onSelect={(next) => updateValueAggregation(index, next as PivotValueAggregation)} /></label>
+                          <label><span>字段</span><Select placeholder="请选择字段" value={value.aggregation === 'count' ? '' : value.field || undefined} disabled={value.aggregation === 'count'} className="ui-control-full-width" optionList={value.aggregation === 'count' ? [{ label: '全部记录', value: '' }] : selectableFields.map((field) => ({ label: fieldLabels[field] ?? field, value: field }))} onSelect={(field) => updateValue(index, { field: String(field) })} /></label>
                         </div>
-                        <label className="pivot-control-label"><span>名称</span><Input value={value.label} onChange={(label) => updateValue(index, { label })} /></label>
+                        <label className="pivot-control-label"><span>名称</span><Input value={value.label}
+                          onChange={(label) => updateValue(index, { label, labelMode: 'manual' })}
+                          onBlur={() => { if (!value.label.trim()) updateValue(index, { labelMode: 'auto' }); }}
+                        /></label>
+                        <div className="pivot-value-basis">
+                          <span>{pivotValueBasis(value)}</span>
+                          {value.labelMode !== 'auto' && <Button size="small" theme="borderless" onClick={() => updateValue(index, { labelMode: 'auto' })}>恢复自动名称</Button>}
+                        </div>
                         <div className="pivot-control-grid">
-                          <label><span>格式</span><Select value={value.valueFormat} className="ui-control-full-width" optionList={PIVOT_VALUE_FORMAT_OPTIONS} onChange={(format) => updateValue(index, { valueFormat: format as PivotViewValue['valueFormat'] })} /></label>
-                          <label><span>小数位</span><Select value={value.decimalPlaces} className="ui-control-full-width" optionList={[0, 1, 2, 3, 4, 5, 6].map((places) => ({ label: String(places), value: places }))} onChange={(places) => updateValue(index, { decimalPlaces: Number(places) })} /></label>
+                          <label><span>格式</span><Select value={value.valueFormat} className="ui-control-full-width" optionList={PIVOT_VALUE_FORMAT_OPTIONS} onSelect={(format) => updateValue(index, { valueFormat: format as PivotViewValue['valueFormat'] })} /></label>
+                          <label><span>小数位</span><Select value={value.decimalPlaces} className="ui-control-full-width" optionList={[0, 1, 2, 3, 4, 5, 6].map((places) => ({ label: String(places), value: places }))} onSelect={(places) => updateValue(index, { decimalPlaces: Number(places) })} /></label>
                         </div>
                       </div>
                     );
@@ -516,7 +539,7 @@ export function PivotViewWorkspace({
             {configTab === 'display' && (
               <section id="pivot-config-panel-display" className="view-config-section" role="tabpanel" aria-labelledby="pivot-config-tab-display">
                 <div className="view-config-section-head"><strong>显示</strong><span>排序与总计</span></div>
-                <label className="view-config-field"><span>按首个值排序</span><Select value={draftDefinition.sortDirection} className="ui-control-full-width" optionList={[{ label: '从高到低', value: 'desc' }, { label: '从低到高', value: 'asc' }]} onChange={(direction) => updateDefinition({ sortDirection: direction as 'asc' | 'desc' })} /></label>
+                <label className="view-config-field"><span>按首个值排序</span><Select value={draftDefinition.sortDirection} className="ui-control-full-width" optionList={[{ label: '从高到低', value: 'desc' }, { label: '从低到高', value: 'asc' }]} onSelect={(direction) => updateDefinition({ sortDirection: direction as 'asc' | 'desc' })} /></label>
                 <div className="pivot-switch-row"><span><strong>行总计</strong><em>列维度存在时，在右侧显示每行总计</em></span><Switch aria-label="显示行总计" checked={draftDefinition.showRowTotals} disabled={!draftDefinition.columns.length} onChange={(checked) => updateDefinition({ showRowTotals: checked })} /></div>
                 <div className="pivot-switch-row"><span><strong>列总计</strong><em>在矩阵底部显示整体总计</em></span><Switch aria-label="显示列总计" checked={draftDefinition.showColumnTotals} onChange={(checked) => updateDefinition({ showColumnTotals: checked })} /></div>
               </section>

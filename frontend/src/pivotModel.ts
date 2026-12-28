@@ -1,4 +1,4 @@
-import { clampInteger, inferDimensionColumns, inferMeasureColumns, isDateLikeColumn } from './dashboardModel';
+import { clampInteger, inferDimensionColumns, inferMeasureColumns, isDateLikeColumn, isIdentifierColumn } from './dashboardModel';
 import { getFieldProfilesForTable, getFieldSemanticsForTable, relationshipFieldSemantic } from './fieldSemantics';
 import {
   getCalculatedMeasureFieldNames,
@@ -100,7 +100,9 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function labelValue(value: unknown): string {
   if (value === null || value === undefined || String(value).trim() === '') return '（空）';
-  return String(value);
+  const raw = String(value);
+  // Quote reserved labels and the escape itself. Filters still use the raw value.
+  return /^(?:总计$|（空）$|原值「)/.test(raw.trim()) ? '原值「' + raw + '」' : raw;
 }
 
 function coordinateKey(values: unknown[]): string {
@@ -145,12 +147,30 @@ export function getPivotFieldOptions(payload: DashboardDataPayload, tableKey: st
     if (['dimension', 'status', 'time'].includes(role ?? '') || (!role && profile?.groupable)) semanticDimensions.push(field);
     if (role !== 'identifier') nonIdentifiers.push(field);
   }
-  const calculatedMeasures = getCalculatedMeasureFieldNames(payload, tableKey);
-  const measureFields = uniqueFieldNames([...semanticMeasures, ...calculatedMeasures, ...inferMeasureColumns(payload.tableData[tableKey] ?? [], fields)]);
+  const calculatedMeasures = new Set(getCalculatedMeasureFieldNames(payload, tableKey));
+  const rows = payload.tableData[tableKey] ?? [];
+  const sample = rows.slice(0, 60);
+  const measureFields = uniqueFieldNames([...semanticMeasures, ...calculatedMeasures, ...inferMeasureColumns(rows, fields)]);
+  // Suggest a field only in the editor. Keep every selectable and saved field in place.
+  let suggestedMeasure = '';
+  for (const field of measureFields) {
+    const semantic = semantics.get(field);
+    const profile = profiles.get(field);
+    if (isIdentifierColumn(field) || field.endsWith('码') || (semantic && semantic.role !== 'measure')
+      || semantic?.usage?.aggregatable === false || semantic?.tags?.includes('pii')
+      || (profile?.analysis?.kind ?? profile?.analysisKind) === 'identifier'
+      || sample.some(row => /^(?:0\d+|\d{16,})$/.test(String(row[field] ?? '').trim()))) continue;
+    if (calculatedMeasures.has(field) || (semantic && (semantic.source !== 'auto'
+      || semantic.tags?.some(tag => tag === 'amount' || tag === 'quantity')))) {
+      suggestedMeasure = field;
+      break;
+    }
+    suggestedMeasure ||= field;
+  }
   const measureSet = new Set(measureFields);
   const inferred = inferDimensionColumns(fields);
   const fallbacks = nonIdentifiers.filter((field) => !measureSet.has(field));
-  return { measureFields, dimensionFields: uniqueFieldNames([...semanticDimensions, ...inferred, ...fallbacks]) };
+  return { measureFields, suggestedMeasure, dimensionFields: uniqueFieldNames([...semanticDimensions, ...inferred, ...fallbacks]) };
 }
 
 export function isPivotTimeField(payload: DashboardDataPayload, tableKey: string, field: string): boolean {
@@ -164,7 +184,21 @@ export function pivotAggregationNeedsNumericField(aggregation: PivotValueAggrega
 export function getPivotValueLabel(aggregation: PivotValueAggregation, fieldLabel: string): string {
   if (aggregation === 'count') return '记录数';
   const aggregationLabel = PIVOT_AGGREGATION_LABELS.get(aggregation) ?? aggregation;
-  return `${aggregationLabel} · ${fieldLabel}`;
+  return `${aggregationLabel} · ${fieldLabel || '待选字段'}`;
+}
+
+export function updatePivotValue(value: PivotViewValue, patch: Partial<PivotViewValue>, fieldLabels: Record<string, string>) {
+  const next = { ...value, ...patch };
+  if (next.labelMode === 'auto') {
+    next.label = getPivotValueLabel(next.aggregation, fieldLabels[next.field] ?? next.field);
+  }
+  return next;
+}
+
+export function pivotValueBasis(value: PivotViewValue): string {
+  if (!value.field && value.aggregation !== 'count') return '尚未选择汇总字段，暂不计算';
+  const mode = value.labelMode === 'manual' ? '自定义名称' : value.labelMode === 'auto' ? '自动名称' : '旧名称待核对';
+  return mode + ' · 实际计算为' + getPivotValueLabel(value.aggregation, value.field);
 }
 
 export function createDefaultPivotConfig(payload: DashboardDataPayload, tableKey: string): Record<string, unknown> {
@@ -217,12 +251,15 @@ export function normalizePivotDefinition(
     const aggregation = rawAggregation;
     const validField = aggregation === 'count' ? '' : String(item?.field ?? '').trim();
     const rawFormat = String(item?.valueFormat ?? 'auto') as DashboardValueFormat;
+    // An older title can be an intentional override, even if it resembles a generated one.
+    const label = String(item?.label ?? '').trim();
+    const auto = item?.labelMode === 'auto' || !label;
     values.push({
       id: String(item?.id ?? `pivot-value-${index + 1}`),
       field: validField,
       aggregation,
-      label: String(item?.label ?? '').trim()
-        || getPivotValueLabel(aggregation, getFieldLabel(fieldConfigMap ??= getFieldConfigMap(payload, tableKey), validField)),
+      label: auto ? getPivotValueLabel(aggregation, getFieldLabel(fieldConfigMap ??= getFieldConfigMap(payload, tableKey), validField)) : label,
+      ...(auto ? { labelMode: 'auto' as const } : item?.labelMode === 'manual' ? { labelMode: 'manual' as const } : {}),
       valueFormat: VALID_VALUE_FORMATS.has(rawFormat) ? rawFormat : 'auto',
       decimalPlaces: clampInteger(item?.decimalPlaces, aggregation.includes('count') ? 0 : 2, 0, 6),
     });
@@ -234,6 +271,7 @@ export function normalizePivotDefinition(
       field: '',
       aggregation: 'count',
       label: '记录数',
+      labelMode: 'auto',
       valueFormat: 'plain',
       decimalPlaces: 0,
     });
@@ -265,6 +303,7 @@ export function pivotFieldIssue(
   for (const { field, aggregation } of definition.values) {
     if (!PIVOT_AGGREGATION_LABELS.has(aggregation)) return { tab: 'values' as const, message: '汇总方式不可用，请重新选择。' };
     const choices = pivotAggregationNeedsNumericField(aggregation) ? measures : all;
+    if (aggregation !== 'count' && !field) return { tab: 'values' as const, message: '请在「值」中选择汇总字段，核对编号是否适合计算。' };
     if (aggregation !== 'count' && !choices.includes(field)) {
       return { tab: 'values' as const, message: '数值字段「' + field + '」不可用，请核对汇总字段。' };
     }

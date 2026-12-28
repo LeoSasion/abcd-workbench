@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { checkReviewStudy } from './lib/review_study_checks.mjs';
+import { checkHandoffStudy } from './lib/handoff_study_checks.mjs';
+import { checkReviewEvidence } from './lib/review_evidence_checks.mjs';
 
 const base = process.env.UI_AUDIT_URL ?? '';
 assert.ok(/^http:\/\/127\.0\.0\.1:[1-6]\d{4}$/.test(base) && Number(new URL(base).port) >= 10000
@@ -89,8 +92,16 @@ async function checkActions(page, title, mode) {
     await checkDialogWidth(page, '.apparel-report');
     await button(action).click();
     await button('确认' + action).click();
-    await page.locator('.rf-list p[role="status"]').waitFor();
-    await download('导出跟进清单', mode === 'classic' ? '已登记' : '已结束');
+    if (mode === 'classic') {
+      // A pending task reloads from the server so the next action has a fresh ticket.
+      const pending = page.locator('.rf-entry').filter({hasText:'仅待办'}).filter({has:page.getByRole('button', {name:'结束跟进'})});
+      await pending.waitFor();
+      assert.equal(await pending.count(), 1);
+      await download('导出跟进清单', '跟进中');
+    } else {
+      await page.locator('.rf-list p[role="status"]').waitFor();
+      await download('导出跟进清单', '已结束');
+    }
     await button('调整方案').click();
     await page.getByLabel('业务来源').selectOption('platform');
     const started = Date.now();
@@ -103,6 +114,7 @@ async function checkActions(page, title, mode) {
     assert.match(await evidence.innerText(), /甲|乙/);
     await page.screenshot({ path: path.join(output, mode + '-平台复盘.png') });
     await checkDialogWidth(page, '.apparel-report');
+    await checkReviewEvidence(page, mode, output, checkDialogWidth);
     await download('导出复盘 CSV', '成功退款商品额');
     await button('全量经营核对').click();
     await button('开始核对').click();
@@ -129,6 +141,17 @@ async function checkActions(page, title, mode) {
       await button('结束跟进').waitFor();
       assert.match(await page.locator('.rf-entry').first().innerText(), /调整商品上架时段/);
     }
+    await page.locator('.apparel-report').getByRole('button', { name: '关闭', exact: true }).first().click();
+    await page.locator('.apparel-report').waitFor({ state: 'hidden' });
+    // The shortcut uses the available tables without loading the saved three- or seven-table plan.
+    const question = mode === 'classic' ? '订单量怎么变了？' : '哪些商品在退款？';
+    await button(question).click();
+    await page.locator('.apparel-report [aria-label="分析范围"]').waitFor();
+    assert.equal(await page.getByLabel('业务来源').inputValue(), mode === 'classic' ? 'orders' : 'pair');
+    await button('生成复盘').click();
+    await page.getByRole('table', { name: '变化线索' }).waitFor();
+    assert.equal(await page.locator('.dc-cards button').count(), mode === 'classic' ? 1 : 2);
+    assert.equal(await page.getByRole('button', { name: /^(保存方案|更新方案|登记跟进)$/ }).count(), 0);
     await page.locator('.apparel-report').getByRole('button', { name: '关闭', exact: true }).first().click();
     await page.locator('.apparel-report').waitFor({ state: 'hidden' });
   }
@@ -236,7 +259,13 @@ try {
     await waitMode(classic, 'classic');
   }
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ ok: true, screens: seeded ? 18 : 12, seeded, draftPreserved: true, output }));
+  if (seeded) {
+    await checkReviewStudy(browser);
+    await checkHandoffStudy(browser);
+  }
+  const screens = (await fs.readdir(output)).filter(name => name.endsWith('.png')).length;
+  assert.equal(screens, seeded ? 22 : 12);
+  console.log(JSON.stringify({ ok: true, screens, seeded, handoffStudy: seeded, draftPreserved: true, output }));
 } finally {
   await browser.close();
 }

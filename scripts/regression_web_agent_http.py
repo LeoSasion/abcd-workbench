@@ -149,6 +149,66 @@ def request_json(
         return error.code, json.loads(error.read().decode("utf-8") or "{}")
 
 
+def assert_metric_formula_edits(base_url: str) -> None:
+    """Two editors, stable defaults, deletion/recreation and exact audit replays."""
+    def submit(body, *, key="", expected=200, table="table_1"):
+        status, result = request_json(
+            base_url, "POST", f"/api/metric-formulas/{table}", body,
+            headers={"X-BI-Request-Key": key} if key else {},
+        )
+        assert status == expected, (status, result.get("error"))
+        if expected == 409:
+            assert result["committed"] is False and result["code"] == "METRIC_EDIT_CONFLICT", result
+        return result
+
+    definition = {
+        "name": "并发金额", "formulaText": "SUM([金额])", "timeField": "状态",
+        "format": {"type": "number", "digits": 3}, "description": "保留说明",
+        "filters": [{"field": "状态", "operator": "equals", "value": "有效"}],
+    }
+    created = submit({"metric": definition})
+    key = created["savedMetricFormula"]["metricKey"]
+    original = next(item for item in created["config"]["metricDefinitions"] if item["metricKey"] == key)
+    first = original["metricRevision"]
+    assert first and created["savedMetricFormula"]["metricRevision"] == first
+    submit({"metric": {**definition, "filters": []}}, expected=409)
+    other = submit({"metric": {**definition, "name": "并发金额 副本"}})["savedMetricFormula"]
+    assert other["metricKey"] != key
+    item = {"metricKey": key, "formulaText": definition["formulaText"], "name": definition["name"]}
+    edit = {"metric": {**item, "filters": []}, "expectedMetricRevision": first}
+    delete = {"action": "delete", "metricKey": key}
+    for request in ({"metric": item}, delete):
+        submit(request, expected=409)
+        for revision in (None, "", other["metricRevision"]):
+            submit({**request, "expectedMetricRevision": revision}, expected=409)
+    submit(edit, expected=409, table="table_2")
+    result = submit(edit, key="formula-edit-a")
+    changed = result["savedMetricFormula"]
+    current = changed["metricRevision"]
+    assert current != first and changed["filters"] == []
+    assert all(changed[field] == definition[field] for field in ("description", "timeField", "format"))
+    again = submit(edit, key="formula-edit-a")
+    assert again["audit"]["replayed"] and again["audit"]["eventKey"] == result["audit"]["eventKey"]
+    assert again["unitValidation"] == result["unitValidation"]
+    assert again["savedMetricFormula"]["metricRevision"] == current
+    stale = {"metric": {**item, "name": "另一页修改"}, "expectedMetricRevision": first}
+    status, collision = request_json(base_url, "POST", "/api/metric-formulas/table_1", stale,
+                                     headers={"X-BI-Request-Key": "formula-edit-a"})
+    assert status == 409 and collision["code"] == "AUDIT_REQUEST_CONFLICT" and not collision["committed"]
+    submit(stale, expected=409)
+    submit({**delete, "expectedMetricRevision": first}, expected=409)
+    remove = {**delete, "expectedMetricRevision": current}
+    submit(remove, key="formula-delete-a")
+    assert submit(remove, key="formula-delete-a")["audit"]["replayed"]
+    submit({**stale, "expectedMetricRevision": current}, expected=409)
+    recreated = submit({"metric": definition})["savedMetricFormula"]
+    assert recreated["metricKey"] == key and recreated["metricRevision"] != first
+    submit(stale, expected=409)
+    submit({**delete, "expectedMetricRevision": first}, expected=409)
+    for target in (recreated, other):
+        submit({"action": "delete", "metricKey": target["metricKey"], "expectedMetricRevision": target["metricRevision"]})
+
+
 def assert_session_clear_commits_before_reply(
     base_url: str, project_root: Path, business_db: Path, session_key: str,
 ) -> None:
@@ -675,6 +735,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-web-agent-http-", dir=temp_root) a
             {"状态": "", "有效金额": 50}, {"状态": "有效", "有效金额": 10},
         ]
         formula_url = "/api/metric-formulas/table_1"
+        assert_metric_formula_edits(base_url)
         for invalid in ("invalid", [{"field": "不存在"}], [{"field": "状态", "operator": "unknown"}]):
             status, result = request_json(base_url, "POST", formula_url, {"metric": {**formula, "filters": invalid}})
             assert status == 400, result.get("error")
@@ -682,6 +743,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-web-agent-http-", dir=temp_root) a
         assert status == 200, result.get("error")
         formula_key = result["savedMetricFormula"]["metricKey"]
         status, result = request_json(base_url, "POST", formula_url, {
+            "expectedMetricRevision": result["savedMetricFormula"]["metricRevision"],
             "metric": {**formula, "metricKey": formula_key, "name": "有效金额改名"},
         })
         assert status == 200 and result["savedMetricFormula"]["filters"] == conditions, result.get("error")
@@ -691,7 +753,9 @@ with tempfile.TemporaryDirectory(prefix="abcd-web-agent-http-", dir=temp_root) a
             })
             assert status == 200 and data["tableQuery"]["filteredRows"] == 1, data
             assert data["tableQuery"]["rows"][0]["金额" if mode == "detail" else "有效金额改名"] == 10
-        status, _ = request_json(base_url, "POST", formula_url, {"action": "delete", "metricKey": formula_key})
+        status, _ = request_json(base_url, "POST", formula_url, {
+            "action": "delete", "metricKey": formula_key, "expectedMetricRevision": result["savedMetricFormula"]["metricRevision"],
+        })
         assert status == 200
 
         status, metric_saved = request_json(base_url, "POST", "/api/metric-formulas/table_1", {
@@ -2101,6 +2165,7 @@ with tempfile.TemporaryDirectory(prefix="abcd-web-agent-http-", dir=temp_root) a
             "/api/metric-formulas/table_1",
             {
                 "action": "upsert",
+                "expectedMetricRevision": metric_definition["metricRevision"],
                 "metric": {
                     "metricKey": metric_definition["metricKey"],
                     "name": metric_definition["name"],
@@ -2161,7 +2226,8 @@ with tempfile.TemporaryDirectory(prefix="abcd-web-agent-http-", dir=temp_root) a
             base_url,
             "POST",
             "/api/metric-formulas/table_1",
-            {"action": "upsert", "metric": metric_definition},
+            {"action": "upsert", "metric": metric_definition,
+             "expectedMetricRevision": metric_changed_after_confirmation["savedMetricFormula"]["metricRevision"]},
             headers={"X-BI-Operation-Key": "restore-metric-after-agent-precondition-test"},
         )
         assert status == 200, metric_restored

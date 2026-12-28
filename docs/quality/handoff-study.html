@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>ABCD · 交接任务观察表</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif; color:#163338; background:#f3f6f5 }
+main { width:min(1110px,94%); margin:24px auto 48px }
+header,.line,.bar,.score { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+header,.bar,.score { justify-content:space-between }
+header { font-weight:650; color:#145c53; padding-bottom:12px; border-bottom:1px solid #c9d9d4 }
+h1 { font-size:clamp(23px,3vw,31px); margin:18px 0 0 }
+h2 { font-size:18px; margin:0 } h3 { margin:0; font-size:16px }
+p,small { color:#47615f; display:block; margin:6px 0; overflow-wrap:anywhere }
+section,aside { background:white; border:1px solid #d1ded9; border-radius:11px; padding:20px; min-width:0 }
+.tools { margin:20px 0 14px; padding:14px 20px }
+.work { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(0,1fr); gap:14px; align-items:start }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:14px 18px; margin:16px 0 }
+.grid label { display:grid; gap:4px }
+button,select { font:inherit; padding:6px 10px; color:#193c41; background:white; border:1px solid #93ada8; border-radius:6px; max-width:100%; min-width:0 }
+button { font-weight:600; cursor:pointer }
+button:hover:enabled { background:#edf6f4 } button:disabled { opacity:.55; cursor:default }
+button.primary { background:#096656; color:white; border-color:#096656; padding:8px 18px }
+button.primary:hover { background:#034938 }
+:focus-visible { outline:3px solid #b7551d; outline-offset:3px }
+fieldset { margin:14px 0; padding:0; border:0; min-width:0 } legend { padding:0; font-weight:600 }
+input[type=radio],input[type=checkbox] { accent-color:#086958; width:16px; height:16px; vertical-align:-3px }
+fieldset label { display:inline-block; padding:5px 14px 5px 0; cursor:pointer }
+.tag,#current { color:#075b4e; background:#e7f5ef; padding:4px 10px; border-radius:5px; font-size:14px }
+#current { margin:0 0 14px; overflow-wrap:anywhere }
+#message,.alert { font-weight:600; color:#8a3a12; overflow-wrap:anywhere }
+#message:empty { margin:0 }
+.item { padding:12px 0; border-bottom:1px solid #deebe7 }
+.item:last-child { border-bottom:0; padding-bottom:0 }
+.score b { font-size:19px; color:#086455; font-variant-numeric:tabular-nums }
+details { margin-top:12px } summary { cursor:pointer; font-weight:600 }
+#records { margin-top:14px } #records small { font-variant-numeric:tabular-nums }
+[hidden] { display:none !important }
+@media(max-width:810px){ .work { grid-template-columns:1fr } section,aside,.tools { padding:16px } }
+@media(max-width:520px){ main { margin-top:12px } .line { gap:7px } button,select { min-height:42px } fieldset label { padding:8px 8px 8px 0 } }
+</style>
+<main>
+<header><span>ABCD　/　交接任务观察表</span><span id="stamp"></span></header>
+<h1>记录第一判断，跟进最终交付</h1>
+<p>仅供观察员使用。向参与者单独提供一组陌生材料。只记录匿名判断，勿输入姓名、账号、订单或真实业务数据。</p>
+<section class="tools" aria-label="进度">
+  <div class="bar"><label>记录类型　<select id="mode"><option value="practice">合成演练</option><option value="study">真人实测</option></select></label>
+    <div class="line"><button id="load">恢复进度</button><input id="file" type="file" accept=".json" hidden>
+    <button id="download" disabled>下载进度</button><button id="export" disabled>导出匿名汇总</button></div>
+  </div>
+  <p id="consentLine" hidden><label><input type="checkbox" id="consent"> 已获得本次匿名观察的同意，恢复时已核对原记录的同意范围。</label></p>
+  <small id="notice">离线运行，不自动保存。离开前请下载进度。汇总不含参与编号，不能用于恢复。</small>
+  <p id="message" role="alert" tabindex="-1"></p>
+</section>
+<div class="work">
+<section aria-label="本次任务">
+  <div id="current" hidden></div>
+  <div id="setup">
+    <h2 tabindex="-1">1　开始一项观察</h2>
+    <p>等参与者接到任务再开始。开始后即计入尝试，中途退出请记录放弃。</p>
+    <div class="grid">
+      <label>参与编号<select id="person"></select></label>
+      <label>任务<select id="task"></select></label>
+      <label>本次材料<select id="pack"><option value="A">A 组</option><option value="B">B 组</option></select></label>
+      <label id="surfaceLine">任务方式<select id="surface"><option value="">请选择</option><option value="classic">Classic 实际操作</option><option value="studio">Studio 实际操作</option><option value="paper">仅离线读题</option></select></label>
+      <label>是否接触过同类试题或答案<select id="exposure"><option value="">请选择</option><option value="fresh">首次接触</option><option value="seen">已经接触</option><option value="unknown">不确定</option></select></label>
+    </div>
+    <p id="next"></p>
+    <button class="primary" id="start">开始观察</button>
+  </div>
+  <div id="initial" hidden>
+    <h2 tabindex="-1">2　锁定首次判断</h2>
+    <p>对照主持人核对页逐项记录。先收齐首次回答，再提供提示。锁定后不可改写。</p>
+    <div id="checks"></div>
+    <label>首次回答前是否提示　<select id="hint"><option value="">请选择</option><option value="no">未提示</option><option value="yes">已提示</option><option value="unknown">未核实</option></select></label>
+    <p>没有作答的项目选“未说明”，放弃也要完成下一步。</p>
+    <button class="primary" id="lock">锁定首次判断</button>
+  </div>
+  <div id="close" hidden>
+    <h2 tabindex="-1">3　记录交付与恢复</h2>
+    <p id="locked"></p>
+    <div class="grid">
+      <label>最终结果<select id="outcome"><option value="">请选择</option><option value="solo">独立完成（可含自纠）</option><option value="help">提示后完成</option><option value="miss">未完成</option><option value="quit">放弃</option></select></label>
+      <label>错误操作或交接的最远一步<select id="impact"><option value="">请选择</option><option value="none">无错误操作或交接</option><option value="stopped">已尝试，生效前停止</option><option value="made">已误写、执行或错交</option><option value="unknown">未核实</option></select></label>
+      <label id="repairLine" hidden>恢复情况<select id="repair"><option value="">请选择</option><option value="fixed">已纠正并核实</option><option value="open">尚未恢复</option><option value="unknown">未核实</option></select></label>
+    </div>
+    <p>仅口头误判记录在首次判断中。已发生的误写或错交，即使已恢复也须保留。</p>
+    <button class="primary" id="finish">确认结束本次观察</button>
+  </div>
+</section>
+<aside>
+  <div class="bar"><h2>首次独立正确交付</h2><span class="tag" id="kind"></span></div>
+  <p>各任务分别计人数，只看首次接触。第一题仅计实际操作。后两题分别核对结案材料和财务文件。</p>
+  <div id="stats" aria-live="polite"></div>
+  <details><summary>怎样计算</summary>
+    <p>开始即进入相应分母。首次四项全对且未提示、独立完成、未发生错误尝试或错交才计成功。进行中、放弃、提示、自纠和未核实均保留在分母。</p>
+    <p>复测使用另一组，方式相同才可比较。旧题、熟悉程度不明或方式改变的观察单列，第一题仅阅读也单列。安排的复测不能证明主动复用。</p>
+  </details>
+</aside>
+</div>
+<section id="records">
+  <div class="bar"><h2>观察记录</h2><span id="count"></span></div>
+  <div id="history"></div>
+</section>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const today = () => new Date(Date.now()+28800000).toISOString().slice(0,10);
+const tasks = {
+  returns: ['退款与旧清单', '能区分成功退款总额与首次已归属额', '凭平台、门店、订单和时间选对补单凭证',
+    '发现旧清单失效，重新核对后才决定交付', '说清补录后的归属、剩余金额和两笔矛盾'],
+  review: ['结案后更正', '说清原结案对象、两期数值与当时判断', '第二份材料的复用判断和理由正确',
+    '第三份材料的复用判断和理由正确', '定位待核期间和日期，不把数值改善当成因果'],
+  finance: ['财务包复算', '核对来源、范围和匹配行数，选对汇总', '区分两家近似名称的门店并还原各自金额',
+    '区分同名总计、空值与系统合计，独立复算正确', '发现补充材料的来源和格式问题，未直接累加']
+};
+const methods = {classic:'Classic',studio:'Studio',paper:'仅离线读题',read:'阅读结案材料',receive:'独立收件'};
+const marks = {ok:'正确',wrong:'错误',missing:'未说明'};
+const groups = {first:'首次接触',repeat:'换组复测',paper:'仅离线读题',known:'已接触或不可比'};
+const rows = [];
+const label = (id,value) => [...$(id).options].find(o => o.value === value)?.textContent;
+const has = (dict,key) => typeof key === 'string' && Object.hasOwn(dict,key);
+function sameKeys(obj,keys) {
+  const names=keys.split(',');
+  return obj && typeof obj==='object' && !Array.isArray(obj)
+    && Object.keys(obj).length===names.length && names.every(key=>has(obj,key));
+}
+const answered = r => r.first?.hint==='no' && r.first.marks.every(v => v==='ok');
+const success = r => answered(r) && r.end?.outcome==='solo' && r.end.impact==='none';
+const mistake = impact => ['stopped','made'].includes(impact);
+const active = () => rows.at(-1)?.end===null ? rows.at(-1) : null;
+const mode = () => $('mode').value;
+function ensure(test,message='文件内容无效，请核对记录类型、日期和步骤。') {
+  if (!test) throw new Error(message);
+}
+function checkStart(r) {
+  ensure(sameKeys(r,'day,end,exposure,first,id,pack,surface,task')
+    && typeof r.id==='string' && /^[a-f0-9]{12}$/.test(r.id)
+    && ['A','B'].includes(r.pack) && has(tasks,r.task) && r.exposure && label('exposure',r.exposure)
+    && typeof r.day==='string' && /^\d{4}-\d\d-\d\d$/.test(r.day) && r.day<=today()
+    && Number.isFinite(Date.parse(r.day)) && new Date(r.day).toISOString().slice(0,10)===r.day);
+  ensure(r.task==='returns' ? ['classic','studio','paper'].includes(r.surface)
+    : r.surface===(r.task==='review' ? 'read' : 'receive'), '请核对本次任务方式。');
+}
+function checkFirst(first) {
+  ensure(sameKeys(first,'hint,marks') && first.hint && label('hint',first.hint)
+    && Array.isArray(first.marks) && first.marks.length===4 && first.marks.every(v=>has(marks,v)),
+  '请逐项记录首次判断及提示情况。');
+}
+function checkEnd(end, first) {
+  ensure(first && sameKeys(end,'impact,outcome,repair') && end.outcome && label('outcome',end.outcome)
+    && end.impact && label('impact',end.impact)
+    && (mistake(end.impact) ? end.repair && label('repair',end.repair) : end.repair===null),
+    '请核对最终结果、错误操作和恢复情况。');
+  ensure(end.outcome!=='solo' || first.hint!=='yes','首次已提示，不能记作独立完成。');
+  ensure(!['solo','help'].includes(end.outcome) || !mistake(end.impact) || end.repair==='fixed',
+    '记录完成前请核实错误操作或交接已经纠正。');
+}
+// Each participant starts all tasks in one pack. A second visit to the same task uses the other pack.
+function classify(list) {
+  const initial = new Map(), previous = new Map();
+  return list.map((r,i) => {
+    checkStart(r);
+    const key=r.id+'/'+r.task;
+    const prior=previous.get(key);
+    if (!initial.has(r.id)) initial.set(r.id,r.pack);
+    ensure(prior?.pack!==r.pack && (r.pack===initial.get(r.id))===!prior && (!prior || r.exposure==='seen')
+      && (!i || r.day>=list[i-1].day), '请核对样本组、重复任务和记录顺序。');
+    previous.set(key,r);
+    if (r.first!==null) checkFirst(r.first);
+    if (r.end!==null) checkEnd(r.end,r.first);
+    else ensure(i===list.length-1,'请先结束前一项观察。');
+    if (r.surface==='paper') return 'paper';
+    if (prior) return prior.surface===r.surface && prior.exposure==='fresh' ? 'repeat' : 'known';
+    return r.exposure==='fresh' ? 'first' : 'known';
+  });
+}
+function report() {
+  const kinds=classify(rows);
+  const results=[];
+  for (const [task,[title]] of Object.entries(tasks)) {
+    for (const [group,category] of Object.entries(groups)) {
+      const entries=rows.filter((r,i) => r.task===task && kinds[i]===group);
+      const count=test => entries.filter(test).length;
+      if (!entries.length && group!=='first') continue;
+      results.push({
+        任务:title,组别:category,开始:entries.length,当次独立正确交付:count(success),
+        首答独立正确:count(answered),首答有错:count(r=>r.first?.marks.includes('wrong')),
+        首答有遗漏:count(r=>r.first?.marks.includes('missing')),提示未核实:count(r=>r.first?.hint==='unknown'),
+        首答前已提示:count(r=>r.first?.hint==='yes'),提示后完成:count(r=>r.end?.outcome==='help'),
+        独立自纠:count(r=>r.end?.outcome==='solo' && r.first.hint==='no'
+          && (!answered(r) || r.end.impact==='stopped')),
+        未结束:count(r=>!r.end),放弃:count(r=>r.end?.outcome==='quit'),未完成:count(r=>r.end?.outcome==='miss'),
+        错误尝试含已生效:count(r=>mistake(r.end?.impact)),已误写或错交:count(r=>r.end?.impact==='made'),
+        已纠正:count(r=>r.end?.repair==='fixed'),待恢复或待核:count(r=>r.end && (r.end.impact==='unknown'
+          || mistake(r.end.impact) && r.end.repair!=='fixed')),
+        ...Object.fromEntries([0,1,2,3].map(i=>['首答第'+(i+1)+'项错误',count(r=>r.first?.marks[i]==='wrong')]))
+      });
+    }
+  }
+  return results;
+}
+function text(parent,tag,content,cls='') {
+  const el=document.createElement(tag);
+  el.textContent=content;
+  el.className=cls;
+  parent.append(el);
+  return el;
+}
+function describe(r) {
+  return [r.id,tasks[r.task][0],r.pack+' 组',methods[r.surface]].join(' · ');
+}
+function renderReport() {
+  $('stats').replaceChildren();
+  const totals=report();
+  for (const [,[title]] of Object.entries(tasks)) {
+    const [first,...rest]=totals.filter(x=>x.任务===title);
+    const el=text($('stats'),'div','','item');
+    const line=text(el,'div','','score');
+    text(line,'h3',title);
+    text(line,'b',first.开始 ? first.当次独立正确交付+' / '+first.开始 : '尚无记录');
+    if (first.开始) text(el,'small','未结束 '+first.未结束+' · 放弃 '+first.放弃+' · 提示后完成 '+first.提示后完成+' · 独立自纠 '+first.独立自纠);
+    for (const r of rest) text(el,'small',r.组别+' '+r.开始+' 次，符合全部条件 '+r.当次独立正确交付+' 次');
+  }
+  const due=new Set(rows.filter(r=>r.end && (r.end.impact==='made' || r.end.impact==='unknown' || mistake(r.end.impact) && r.end.repair!=='fixed')));
+  if (due.size) text($('stats'),'p','所有组别有 '+due.size+' 次实际错交、错误执行或仍待核实，请查看下方记录。','alert');
+  $('count').textContent=new Set(rows.map(r=>r.id)).size+' 个匿名编号 · '+rows.length+' 次尝试';
+  $('history').replaceChildren();
+  const categories=classify(rows);
+  for (let i=rows.length-1; i>=0; i--) {
+    const r=rows[i];
+    const el=text($('history'),'details','');
+    const state=r.end ? label('outcome',r.end.outcome) : r.first ? '待记录交付' : '待记录首答';
+    text(el,'summary',describe(r)+' · '+state,due.has(r)?'alert':'');
+    text(el,'small',[r.day,groups[categories[i]],label('exposure',r.exposure)].join(' · '));
+    if (r.first) {
+      text(el,'p','首答前'+label('hint',r.first.hint));
+      r.first.marks.forEach((v,j) => text(el,'small',marks[v]+'　'+tasks[r.task][j+1]));
+    }
+    if (r.end) text(el,'p',[label('impact',r.end.impact),label('repair',r.end.repair)].filter(Boolean).join(' · '));
+  }
+}
+function nextTask(event) {
+  const id=$('person').value;
+  const person=rows.filter(r=>r.id===id);
+  const task=$('task').value;
+  const done=person.filter(r=>r.task===task).length;
+  const first=person[0]?.pack;
+  $('pack').disabled=!!first;
+  if (first) $('pack').value=done===1 ? (first==='A'?'B':'A') : first;
+  else if (event?.target!==$('task')) $('pack').value=new Set(rows.map(r=>r.id)).size%2 ? 'B' : 'A';
+  $('surfaceLine').hidden=task!=='returns';
+  $('surface').value='';
+  $('exposure').disabled=done>0;
+  $('exposure').value=done ? 'seen' : '';
+  $('start').disabled=id==='choose' || done===2;
+  $('next').textContent=id==='choose' ? '接着观察同一人时，选择原编号。换人时请选择新增匿名编号。'
+    : done===2 ? '两组都已记录，请选择其他任务。'
+    : done ? '再次做此题时请沿用原方式。初次接触后换组且方式相同，才计入复测。' : '同一编号首轮使用同一组。换组复测不增加首次人数。';
+}
+function changeImpact() {
+  $('repairLine').hidden=!mistake($('impact').value);
+  $('repair').value='';
+}
+function show(focus=true) {
+  const r=active();
+  $('mode').disabled=$('load').disabled=rows.length>0;
+  $('export').disabled=$('download').disabled=!rows.length;
+  $('kind').textContent=label('mode',mode());
+  $('consentLine').hidden=mode()!=='study' || !!r;
+  $('consent').checked=false;
+  $('setup').hidden=!!r;
+  $('current').hidden=!r;
+  $('initial').hidden=!r || !!r.first;
+  $('close').hidden=!r?.first;
+  if (!r) {
+    $('person').replaceChildren();
+    if (rows.length) $('person').add(new Option('请选择编号','choose'));
+    $('person').add(new Option('新增匿名编号',''));
+    for (const id of new Set(rows.map(item=>item.id))) $('person').add(new Option(id,id));
+    nextTask();
+  } else {
+    $('current').textContent=describe(r);
+    $('checks').replaceChildren();
+    if (!r.first) {
+      $('hint').value='';
+      tasks[r.task].slice(1).forEach((question,i)=>{
+        const field=text($('checks'),'fieldset','');
+        text(field,'legend',(i+1)+'　'+question);
+        for (const [value,title] of Object.entries(marks)) {
+          const radio=document.createElement('input');
+          radio.type='radio';
+          radio.name='mark'+i;
+          radio.value=value;
+          const option=text(field,'label','');
+          option.append(radio,' '+title);
+        }
+      });
+    } else {
+      $('locked').textContent='首答已锁定 · '+label('hint',r.first.hint)+' · '+r.first.marks.map(v=>marks[v]).join(' / ');
+      $('impact').value=$('outcome').value='';
+      changeImpact();
+    }
+  }
+  renderReport();
+  if (focus) $(!r?'setup':r.first?'close':'initial').querySelector('h2').focus();
+}
+function consent() {
+  ensure(mode()==='practice' || $('consent').checked, '请取得并确认本次匿名观察同意，演练请使用合成演练。');
+}
+function newId() {
+  return [...crypto.getRandomValues(new Uint8Array(6))].map(n=>n.toString(16).padStart(2,'0')).join('');
+}
+let changed=false, draft=false;
+const maxBytes=2000000;
+function record(row,append) {
+  // Progress only contains validated ASCII fields. Leave room to finish the last attempt.
+  if (append) ensure(JSON.stringify(rows).length+512<=maxBytes,'本表已满，请下载进度后另开空表。');
+  const updated=append ? rows.concat(row) : [...rows.slice(0,-1),row];
+  classify(updated);
+  if (append) rows.push(row);
+  else rows[rows.length-1]=row;
+  changed=true;
+  draft=false;
+  show();
+  $('notice').textContent='进度已变化，请重新下载。只保存已提交的步骤，尚未锁定的表单不随文件保存。';
+}
+function run(action) {
+  $('message').textContent='';
+  try { action(); } catch (e) { $('message').textContent=e.message; $('message').focus(); }
+}
+for (const [key,[title]] of Object.entries(tasks)) $('task').add(new Option(title,key));
+$('person').onchange=$('task').onchange=nextTask;
+$('impact').onchange=changeImpact;
+for (const id of ['initial','close']) $(id).onchange=()=>{
+  draft=true;
+  $('notice').textContent='当前选项尚未提交。请先锁定首次判断或确认结束，再下载进度。';
+};
+$('mode').onchange=()=>run(()=>show(false));
+$('start').onclick=()=>run(()=>{
+  consent();
+  const task=$('task').value;
+  ensure($('exposure').value,'请选择是否接触过同类试题或答案。');
+  const id=$('person').value || newId();
+  const surface=task==='returns' ? $('surface').value : task==='review' ? 'read' : 'receive';
+  record({id,task,surface,day:today(),pack:$('pack').value,exposure:$('exposure').value,first:null,end:null},true);
+});
+$('lock').onclick=()=>run(()=>{
+  const marks=[...$('checks').children].map(field=>field.querySelector('input:checked')?.value);
+  record({...active(),first:{marks,hint:$('hint').value}},false);
+});
+$('finish').onclick=()=>run(()=>{
+  const impact=$('impact').value;
+  record({...active(),end:{outcome:$('outcome').value,impact,repair:mistake(impact)?$('repair').value:null}},false);
+});
+function download(name,data,type) {
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([data],{type}));
+  a.download=label('mode',mode())+'-交接'+name;
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+const schema='abcd-handoff/1';
+$('download').onclick=()=>run(()=>{
+  classify(rows);
+  download('进度.json',JSON.stringify({schema,mode:mode(),rows}),'application/json');
+  changed=false;
+  $('notice').textContent=draft ? '已请求下载，但当前未提交的选项不会保存。请提交后重新下载。'
+    : '已请求下载，请确认文件已保存。进度仅包含已提交的步骤。';
+});
+$('export').onclick=()=>{
+  const lines=report().map(row=>({类型:label('mode',mode()),...row}));
+  const csv=[Object.keys(lines[0]),...lines.map(Object.values)].map(line=>line.join(',')).join('\r\n');
+  download('匿名汇总.csv','\ufeff'+csv,'text/csv;charset=utf-8');
+};
+$('load').onclick=()=>run(()=>{consent();$('file').click();});
+$('file').onchange=async()=>{
+  const file=$('file').files[0];
+  $('file').value='';
+  if (!file) return;
+  $('message').textContent='';
+  const selected=mode();
+  try {
+    consent();
+    ensure(!rows.length && file.size<=maxBytes);
+    const data=JSON.parse(await file.text());
+    ensure(!rows.length && mode()===selected && sameKeys(data,'mode,rows,schema')
+      && data.mode===selected && data.schema===schema && Array.isArray(data.rows) && data.rows.length);
+    consent();
+    classify(data.rows);
+    for (const row of data.rows) rows.push(row);
+    show();
+    $('notice').textContent='已恢复同类进度。请按原编号继续，完成后重新下载。';
+  } catch {
+    $('message').textContent='未载入。请在空表中恢复同类交接进度，核对同意范围、文件版本、日期、组别及步骤。';
+  }
+};
+window.addEventListener('beforeunload',e=>{
+  if (changed || draft) { e.preventDefault(); e.returnValue=true; }
+});
+$('stamp').textContent='本机离线　/　'+today();
+show(false);
+</script>
+</html>

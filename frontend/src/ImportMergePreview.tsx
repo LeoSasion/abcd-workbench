@@ -1,5 +1,7 @@
 import { formatCompactNumber } from './dashboardModel';
-import type { ImportConflictRule, ImportUniqueKeyProfile, ModuleImportMatch, ModuleImportPreview } from './types';
+import ImportMergeReview, { ImportShopAdvice } from './ImportMergeReview';
+import type { PersistentImportJob } from './importApi';
+import type { ImportConflictRule, ImportShopCheck, ImportUniqueKeyProfile, ModuleImportMatch, ModuleImportPreview } from './types';
 
 function sameStringList(left: string[] = [], right: string[] = []): boolean {
   if (left.length !== right.length) return false;
@@ -7,26 +9,33 @@ function sameStringList(left: string[] = [], right: string[] = []): boolean {
 }
 
 export default function ImportMergePreview({
-  selectedMatch, currentRulePreview, uniqueFields, conflictRule, targetTableKey,
+  selectedMatch, currentRulePreview, uniqueFields, conflictRule, targetTableKey, job, onSelectKeys, disabled,
 }: {
   selectedMatch?: ModuleImportMatch;
   currentRulePreview: ModuleImportPreview['customRulePreview'];
   uniqueFields: string[];
   conflictRule: ImportConflictRule;
   targetTableKey: string;
+  job?: PersistentImportJob;
+  onSelectKeys?: (fields: string[]) => void;
+  disabled?: boolean;
 }) {
   const selectedPolicyFields = selectedMatch?.policy?.uniqueFields ?? [];
   const selectedPolicyRule = selectedMatch?.policy?.conflictRule ?? 'overwrite';
   const selectedPolicyQuality = selectedMatch?.policyQuality ?? null;
   const selectedPolicyMergePlan = selectedMatch?.policyMergePlan ?? null;
+  const matchingJob = job?.action === 'merge' && job.tableKey === targetTableKey
+    && job.conflictRule === conflictRule && sameStringList(uniqueFields, job.uniqueFields) ? job : undefined;
+  const failed = matchingJob?.status === 'failed' && matchingJob.error?.details?.code === 'IMPORT_TARGET_KEY_AMBIGUOUS'
+    ? matchingJob.error.details : undefined;
   const canUseCurrentRulePreview = Boolean(
-    currentRulePreview
+    currentRulePreview && !failed
     && currentRulePreview.tableKey === targetTableKey
     && currentRulePreview.conflictRule === conflictRule
     && sameStringList(uniqueFields, currentRulePreview.uniqueFields),
   );
   const canUsePolicyQuality = Boolean(
-    selectedPolicyQuality
+    selectedPolicyQuality && !failed
     && uniqueFields.length > 0
     && sameStringList(uniqueFields, selectedPolicyFields),
   );
@@ -41,9 +50,16 @@ export default function ImportMergePreview({
       ? currentRulePreview.mergePlan
       : canUsePolicyMergePlan && selectedPolicyMergePlan?.canEstimate ? selectedPolicyMergePlan : null
   );
-  const hasExactRulePreview = Boolean(canUseCurrentRulePreview || canUsePolicyMergePlan);
+  const review = canUseCurrentRulePreview ? currentRulePreview?.mergePlan?.review : undefined;
+  const shopCheck = review?.shopCheck ?? (failed?.shopCheck as ImportShopCheck | undefined);
   return (
     <div className="import-section">
+      {shopCheck?.blocked && <strong>目标表「{selectedMatch?.tableName || targetTableKey}」 · {uniqueFields.join(' ＋ ')} · {conflictRule === 'fillEmpty' ? '补空' : '覆盖'}</strong>}
+      {shopCheck && <ImportShopAdvice check={shopCheck} disabled={disabled} onSelectKeys={onSelectKeys} />}
+      {review?.shopIdentity && <span>
+        店铺编号字段 {review.shopIdentity.identityFields.join('、')}，另有 {review.shopIdentity.labelFields.join('、')}。
+        {review.shopIdentity.byId ? '本次按编号匹配，请核对同店标记或名称的变化。' : '请核对所选唯一键能否区分店铺。'}
+      </span>}
       <div className="import-section-title">
         <strong>唯一键质量</strong>
         <span>
@@ -58,11 +74,7 @@ export default function ImportMergePreview({
                   : '目标表暂无唯一键质量数据。'}
         </span>
       </div>
-      <div className="import-rule-preview-actions">
-        <span>{hasExactRulePreview
-          ? '当前页面显示的新增、覆盖、跳过数量与这组规则一致。'
-          : '预演检测不会写入数据，只会按当前选择计算预计结果。'}</span>
-      </div>
+      {mergePlan?.recoveryRequired && <span>将先创建恢复点，再更新已有记录。</span>}
       {uniqueKeyQuality ? (
         <>
           <div className="import-key-quality">
@@ -94,19 +106,19 @@ export default function ImportMergePreview({
           )}
           {uniqueKeyQuality.duplicateRowsInFile > 0 && (
             <div className="import-warning danger">
-              文件内有重复唯一键；覆盖时保留最后一行。
+              {conflictRule === 'abort' ? '文件内有重复唯一键，当前规则会终止整批导入。' : '文件内同一非空键只使用最后一行参与合并。'}
             </div>
           )}
           {uniqueKeyQuality.emptyKeyRows > 0 && (
             <div className="import-warning danger">
-              {formatCompactNumber(uniqueKeyQuality.emptyKeyRows)} 行整组唯一键为空，无法判重，将作为新记录导入。
+              {formatCompactNumber(uniqueKeyQuality.emptyKeyRows)} 行整组唯一键为空，无法判重。{!mergePlan?.willAbort && '导入时将作为新记录。'}
             </div>
           )}
           {mergePlan && (
             <div className={mergePlan.willAbort ? 'import-merge-plan danger' : 'import-merge-plan'}>
               <article>
                 <span>预计新增</span>
-                <strong>{formatCompactNumber(mergePlan.insertedRows)}</strong>
+                <strong>{formatCompactNumber(mergePlan.willAbort ? 0 : mergePlan.insertedRows)}</strong>
                 <em>新记录</em>
               </article>
               <article>
@@ -124,12 +136,12 @@ export default function ImportMergePreview({
                 <strong>{formatCompactNumber(mergePlan.afterRows)}</strong>
                 <em>当前 {formatCompactNumber(mergePlan.beforeRows)} 行</em>
               </article>
-              {mergePlan.willAbort && (
+              {mergePlan.willAbort && !shopCheck?.blocked && (
                 <div className="import-warning danger">
                   当前规则遇重复即终止；预检已发现冲突，执行将取消。
                 </div>
               )}
-              {mergePlan.conflictRule === 'overwrite'
+              {!mergePlan.willAbort && mergePlan.conflictRule === 'overwrite'
                 && (mergePlan.existingConflictRows ?? 0) > mergePlan.overwrittenRows && (
                 <div className="import-warning">
                   {formatCompactNumber(mergePlan.existingConflictRows ?? 0)} 条历史重复记录将由本次 {formatCompactNumber(mergePlan.overwrittenRows)} 行覆盖清理，导入后总行数可能下降。
@@ -137,10 +149,14 @@ export default function ImportMergePreview({
               )}
             </div>
           )}
+          {review && review.sampleRows.length > 0 && matchingJob?.status === 'preview-ready' && matchingJob.planDigest && (
+              <ImportMergeReview key={matchingJob.jobKey + matchingJob.planDigest} job={matchingJob} count={review.sampleRows.length} />
+            )}
         </>
       ) : (
         <div className="import-warning">
-          当前选择的唯一键还没有预检摘要。可以继续导入，后端会按这组字段执行去重，并把检查结果写入导入任务日志。
+          {failed ? '目标表有重复唯一键，无法按当前规则合并。请调整唯一键后重新预演。'
+            : '请先预演当前规则，核对唯一键、冲突数量和记录变化。'}
         </div>
       )}
     </div>

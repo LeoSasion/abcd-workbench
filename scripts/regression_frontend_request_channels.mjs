@@ -558,9 +558,9 @@ requirePattern(
 );
 requirePattern(
   tableImportPanel,
-  /id="import-entry-connector-tab"\s+disabled=\{importExitBlocked \|\| batchFlowOpen\}/,
+  /id="import-entry-connector-tab"\s+disabled=\{importExitBlocked \|\| batchFlowOpen \|\| !!target\}/,
   'grouped-import-tab-switch-missing-guard',
-  'Switching tabs must not unmount a running or unresolved grouped import.',
+  'Switching tabs must not unmount a running or unresolved grouped import or abandon a targeted batch.',
 );
 requirePattern(
   tableImportPanel,

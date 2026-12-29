@@ -8,6 +8,7 @@ from benchmark_large_data import (
     request_get_json, request_import_upload, request_json, request_json_error,
     temporary_dashboard_server, wait_import_job, wait_import_postprocess,
 )
+from apparel_review_plan import freshness
 from field_equivalence_store import EquivalenceStore
 from import_job_schema import IMPORT_EXECUTION_JOB_TABLE
 from import_job_runtime import ImportRuntimeConflict
@@ -125,6 +126,11 @@ def test_import_update_batches():
             single.pop("updateBatch")
             submit(single, "preview-ready")
             assert request_get_json(base, route, 15)["batches"] == [] and not pending(*tables)
+            def marker():
+                result = request_get_json(base, "/api/apparel-review-plan?access=1", 15)
+                return result["freshness"]
+
+            initial = marker()
             spec = plan("preview-1", first)
             for bad in (dict(spec, execution="direct"), dict(spec, action="create"),
                         dict(spec, updateBatch=dict(intent, tableKeys=[first, first])),
@@ -140,6 +146,31 @@ def test_import_update_batches():
             job3 = submit(plan("preview-3", third), "preview-ready")["job"]
             before = current()
             assert before["completed"] == 0 and not before["started"] and not pending(*tables)
+            assert marker() == initial, "An unconfirmed preview must not invalidate decisions"
+            original = f"/api/import-jobs/{job2['jobKey']}/receipt"
+            assert request_get_json(base, original, 15)["batchKey"] == intent["batchKey"]
+            with workspace_database(store.descriptor, project_root=root, purpose="batch-before-audit") as db:
+                db.execute("BEGIN TRANSACTION")
+                try:
+                    def version():
+                        return freshness(db, job1["actor"], job1["role"])
+
+                    saved = version()
+                    start(db, job1)
+                    with patch("import_update_batch.written_version", side_effect=AssertionError("table scan")):
+                        started = version()
+                        assert saved != started
+                        db.execute(f'UPDATE "{IMPORT_EXECUTION_JOB_TABLE}" SET "状态"=? WHERE "任务键"=?',
+                                   ["failed", job1["jobKey"]])
+                        assert version() != started
+                finally:
+                    db.rollback()
+            assert marker() == initial
+            # Only the clock changes. The durable job still reads preview-ready.
+            with patch("import_job_runtime.import_record_is_expired", return_value=True):
+                assert request_get_json(base, original, 15)["status"] == "preview-stale"
+                assert all(i["status"] == "preview-stale" for i in current()["items"])
+            assert current() == before
             verify_copies(root, database, scope, tables, [])
             commit(job1)
             partial = current()
@@ -177,7 +208,9 @@ def test_import_update_batches():
             request_json(base, f"/api/import-jobs/{job2['jobKey']}/cancel", {}, 15)
             settle(job2["jobKey"], "canceled")
             assert pending(second)[0]["completed"] == 1
+            canceled = marker()
             replacement = submit(plan("retry-2", second, job2["jobKey"]), "preview-ready")["job"]
+            assert marker() != canceled
             with patch("dashboard_server.execute_staged_import", side_effect=RuntimeError("synthetic write failure")):
                 commit(replacement, "failed")
             assert any(i["status"] == "failed" for i in pending(second)[0]["items"])

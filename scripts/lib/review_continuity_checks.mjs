@@ -355,6 +355,7 @@ export async function partial({page,base,mode,study,date,download,start,update,c
   const lookup = page.getByRole('dialog',{name:'核对原导入任务'});
   const matched = await (await readback).json();
   assert.equal(matched.jobKey,job('sales'));
+  assert.equal(matched.batchKey,key);
   assert.notEqual(matched.jobKey,newer.jobKey);
   assert.ok(!(await lookup.innerText()).includes(newer.jobKey));
   assert.equal(matched.status,'preview-ready');
@@ -374,11 +375,32 @@ export async function partial({page,base,mode,study,date,download,start,update,c
   assert.equal(created.status(),201);
   const copy = (await created.json()).workspace.key;
   assert.ok(copy && copy !== scope.workspaceKey);
+  const returnToDraft = async () => {
+    await button('进入日常复盘').click();
+    await dialog.getByText(/已返回原复盘/).waitFor();
+    const fresh = calculation(page);
+    await button('生成复盘',dialog).click();
+    return fresh;
+  };
   for (const [completed,role] of [[1,'funds'],[2,'sales']]) {
-    await page.goto(home+'&area=sources&panel=tableImport');
+    const beforeResume = [];
+    const observe = req => {
+      if (req.url().startsWith(base+'/api/import')) beforeResume.push([req.method(),req.url().slice(base.length)]);
+    };
+    page.on('request',observe);
+    await sources.getByRole('button',{name:new RegExp(job(role)+'$')}).click();
+    await button('定位原批次',lookup).click();
     const group = page.getByRole('region',{name:'核对多表更新'});
     await group.getByText(new RegExp('更新未齐 · 已写入 '+completed+'/3')).waitFor();
     const row = group.locator('.multi-update-actions').filter({hasText:job(role)});
+    await row.waitFor();
+    page.off('request',observe);
+    assert.deepEqual(beforeResume,[['GET','/api/import-jobs/'+job(role)+'/receipt'],['GET','/api/import-update-batches?batchKey='+key]]);
+    assert.ok((await group.innerText()).includes(key));
+    assert.ok(!(await group.innerText()).includes(newer.jobKey));
+    assert.equal(await group.locator('.multi-update-actions').count(),1);
+    assert.equal(await button('结束本批并保留已写入数据',group).count(),0);
+    assert.equal(await page.getByLabel('选择单个 CSV 或 Excel 工作簿导入文件').count(),0);
     await button('核对原任务',row).click();
     await button('按原号刷新',lookup).waitFor();
     await button('返回多表更新',lookup).click();
@@ -386,11 +408,9 @@ export async function partial({page,base,mode,study,date,download,start,update,c
     await button('按预演结果导入 · 替换整表「'+targets[role === 'funds' ? 2 : 1]+'」').click();
     await page.locator('.import-result-hero').waitFor();
     assert.equal((await batches(key))[0].completed,completed+1);
-    if (completed === 1) paused(await compute());
+    if (completed === 1) paused(await returnToDraft());
   }
-  const final = calculation(page);
-  await button('进入日常复盘').click();
-  const result = await final;
+  const result = await returnToDraft();
   assert.deepEqual([refund(result).previous,refund(result).value,refund(result).delta],[20,4,-16]);
   assert.ok(!result.decision.pendingUpdates?.length);
   assert.equal(result.followup.active.length,0);

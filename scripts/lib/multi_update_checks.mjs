@@ -142,7 +142,7 @@ export async function checkMultiUpdate(ts, projectRoot) {
         assert.deepEqual(scope, namedScope);
         assert.equal(options.cache, 'no-store');
         state.reads.push(url);
-        return { ...(state.responseScope ?? origin), batches: [state.batch] };
+        return { ...(state.responseScope ?? origin), batches: state.batchList ?? [state.batch] };
       },
       async postJson(url, body, options) {
         assert.equal(url, '/api/import-update-batches/close');
@@ -191,6 +191,9 @@ export async function checkMultiUpdate(ts, projectRoot) {
       },
     } });
     const Coverage = load('ImportUpdateCoverage.tsx', { ...common, './importUpdateApi': coverageApi });
+    const Lookup = load('ReviewLookup.tsx', { ...common, './importUpdateApi': {
+      readImportReceipt: async () => state.receipt },
+      './importJobStatus': load('importJobStatus.ts'), './AppDialogFrame': {}, './styles-daily-workbench.css': {} }).default;
     const Receipt = load('ImportUpdateBatches.tsx', { ...common, './importUpdateApi': updateApi,
       './ImportUpdateCoverage': Coverage,
       './ReviewLookup': { __esModule: true, default: 'Lookup' }, './styles-multi-update.css': {} }).default;
@@ -227,6 +230,10 @@ export async function checkMultiUpdate(ts, projectRoot) {
       const node = find(draw(), item => item.props.onReplace && item.props.onResume);
       return node && render('batches', () => Receipt({ ...node.props, scope: namedScope }));
     };
+    const lookup = () => {
+      const node = find(Lookup({ payload, lookup: { table: 't1', job: 'job1', locate: noop } }), child => child.props.locate);
+      return render('lookup', () => node.type(node.props));
+    };
     const coverage = () => {
       const node = find(batches(), item => item.type === Coverage.default);
       return node && render('coverage', () => Coverage.default(node.props));
@@ -239,7 +246,7 @@ export async function checkMultiUpdate(ts, projectRoot) {
       button(advice.type(advice.props), '采用组合键').onClick();
     };
     draw();
-    return Object.assign(state, { draw, settle, adopt, batches, coverage });
+    return Object.assign(state, { draw, settle, adopt, batches, coverage, lookup });
   }
 
   {
@@ -439,6 +446,28 @@ export async function checkMultiUpdate(ts, projectRoot) {
     assert.equal(f.commits.length,0);
   }
 
+  {
+    const f = session();
+    const receipt = { ...origin, batchKey: 'original', jobKey: 'job1', tableKey: 't1', status: 'preview-ready', action: 'append' };
+    f.receipt = receipt;
+    f.lookup();
+    await new Promise(setImmediate);
+    assert.ok(button(f.lookup(), '定位原批次'));
+    f.receipt = { ...receipt, batchKey: undefined };
+    button(f.lookup(), '按原号刷新').onClick();
+    f.lookup();
+    await new Promise(setImmediate);
+    assert.equal(button(f.lookup(), '定位原批次'), undefined);
+    for (const change of [{ jobKey: 'other' }, { tableKey: 'other' }, { workspaceKey: 'other' },
+      { userWorkspaceKey: 'other' }, { status: 'committing' }, { status: 'succeeded' }, { status: 'unknown' }]) {
+      f.receipt = { ...receipt, ...change };
+      button(f.lookup(), '按原号刷新').onClick();
+      f.lookup();
+      await new Promise(setImmediate);
+      assert.equal(button(f.lookup(), '定位原批次'), undefined);
+      assert.match(text(f.lookup()), /未能核对原任务|请返回重算|勿重复提交/);
+    }
+  }
   async function reopen() {
     const f = session();
     const intent = { batchKey: 'update_' + '1'.repeat(32), tableKeys: ['t0', 't1', 't2'] };
@@ -450,6 +479,71 @@ export async function checkMultiUpdate(ts, projectRoot) {
     await new Promise(setImmediate);
     assert.match(text(f.batches()), /更新未齐.*已写入 1\/3.*订单.*已写入.*退款.*待确认写入.*付款.*job2/);
     return f;
+  }
+  {
+    const f = await reopen();
+    const target = { member: 'review-member', table: 't1', job: 'job1', batchKey: f.batch.batchKey };
+    const refresh = async () => {
+      f.preset = { ...target };
+      f.batches();
+      await new Promise(setImmediate);
+      return f.batches();
+    };
+    const decoy = { ...f.batch, batchKey: 'other',
+      items: [{ tableKey: 't1', jobKey: 'newer', status: 'preview-ready' }] };
+    f.batchList = [f.batch];
+    const focused = await refresh();
+    assert.equal(f.reads.at(-1), '/api/import-update-batches?batchKey=' + target.batchKey);
+    assert.match(text(focused), /刷新原批次.*退款.*job1/);
+    assert.doesNotMatch(text(focused), /newer|job0|job2|结束本批|查原批次/);
+    assert.equal(control(f.draw(), singleLabel), undefined);
+    assert.equal(f.coverage(), undefined);
+    for (const key of Object.keys(origin)) {
+      f.scope = { ...origin, [key]: 'other' };
+      button(focused, '继续核对预演').onClick();
+      assert.equal(f.batches(), null);
+      f.scope = origin;
+    }
+    // The batch can change between opening the read-only panel and selecting its sealed preview.
+    for (const changed of [{ staleTables: ['t0'] }, { digest: 'changed' }, { covered: true }, { closed: true }]) {
+      f.batchList = [{ ...f.batch, ...changed }];
+      button(f.batches(), '继续核对预演').onClick();
+      await new Promise(setImmediate);
+      assert.equal(f.reads.at(-1), '/api/import-update-batches?batchKey=' + f.batch.batchKey);
+      assert.match(text(f.batches()), /原预演已变化/);
+    }
+    f.batchList = [f.batch];
+    for (const changed of [{ jobKey: 'other' }, { tableKey: 't0' }, { status: 'succeeded' }, { updateBatch: decoy }]) {
+      const original = f.jobs.get('job1');
+      f.jobs.set('job1', { job: { ...original.job, ...changed } });
+      button(f.batches(), '继续核对预演').onClick();
+      await new Promise(setImmediate);
+      assert.match(text(f.batches()), /原预演已变化/);
+      f.jobs.set('job1', original);
+    }
+    f.batchList = [decoy];
+    assert.match(text(await refresh()), /未能读取原批次/);
+    for (const candidate of [{ ...f.batch, closed: true }, { ...f.batch, covered: true },
+      { ...f.batch, items: [{ tableKey: 't0', jobKey: 'job1', status: 'preview-ready' }] }]) {
+      f.batchList = [candidate];
+      assert.match(text(await refresh()), /原批次已变.*返回重算/);
+    }
+    f.batchList = [f.batch, { ...f.batch, batchKey: 'duplicate' }];
+    assert.match(text(await refresh()), /未能读取原批次/);
+    f.batchList = [f.batch];
+    f.batch.items[1].status = 'preview-stale';
+    const expired = text(await refresh());
+    assert.match(expired, /换文件预演/);
+    assert.doesNotMatch(expired, /继续核对预演/);
+    for (const status of ['unknown','succeeded']) {
+      f.batch.items[1].status = status;
+      const gone = text(await refresh());
+      assert.match(gone, status === 'unknown' ? /勿重复提交/ : /已写入.*请返回重算/);
+      assert.doesNotMatch(gone, /继续核对预演|换文件预演/);
+    }
+    f.role = 'viewer';
+    assert.match(text(f.draw()), /核对权限/);
+    assert.equal(f.starts.length + f.commits.length + f.closes.length + f.uploads.length, 0);
   }
   {
     const f = await reopen();

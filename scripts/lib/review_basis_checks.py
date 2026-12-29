@@ -53,6 +53,26 @@ def _check_older_actions(db, report, revision, closed):
         assert "复核期数值已变化" in local["held"] and "覆盖" in local["held"] and "结案时段" in local["held"]
         assert "结案日 2026-03-17" in local["held"]
         assert foreign["unavailable"] == 1 and "单位" in foreign["held"]
+
+        # More than one page of identical object/date labels, all outside the recent six.
+        extra = []
+        for n in range(21):
+            key = f"older-{n:02d}"
+            value = dict(closed, key=key, current="0", note="private", goal="private")
+            extra.append((*scope, revision, key, "{}", closed["recorded"], json.dumps(value), "1998-01-01"))
+        db.executemany(f'INSERT INTO "{table}" VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP,?,?)', extra)
+        with patch("review_baselines._measure", wraps=review_baselines._measure) as measure:
+            result = apparel_followup.describe(db, report, ("member", "viewer"), revision)
+            group = next(x for x in result["experience"] if x["objectType"] == "shop" and x["unit"] == "元")
+            pages = [review_experience.held_page(db, table, scope, revision, dict(
+                group=group["heldKey"], page=n, metric="refundAmount", evidence=report["decision"]["evidence"]
+            )) for n in (1, 2)]
+            assert measure.call_count == 1
+        assert [len(p["rows"]) for p in pages] == [20, 4] and all(p["total"] == 24 for p in pages)
+        items = pages[0]["rows"] + pages[1]["rows"]
+        assert [x["key"] for x in items] == ["sample-03", "sample-02", "sample-01", *[r[3] for r in extra]]
+        assert all(x["checked"] == closed["checked"] and x["outcome"] == "改善" and x["issue"] for x in items)
+        assert "private" not in str(pages) and "observations" not in str(pages)
     finally:
         db.rollback()
 
@@ -146,6 +166,19 @@ def check_basis(request, scope, root, descriptor):
             act(stale, "stale", expected=409)
             corrected = fetch()
             assert_live(corrected, "基准期数值已变化")
+            route = "/api/apparel-metrics"
+            query = dict(action="held", metric="refundAmount", bindings=bindings, page=1,
+                         evidence=corrected["decision"]["evidence"],
+                         group=corrected["followup"]["experience"][0]["heldKey"])
+            page = request(query, route=route)
+            assert page["total"] == 1 and page["group"] == query["group"]
+            record, = page["rows"]
+            assert record["key"] == closed["key"] and "基准期数值已变化" in record["issue"]
+            assert record["start"] == closed.get("execution", closed)["start"]
+            assert all(record[k] == closed[k] for k in ("label", "outcome", "checked", "startDate", "endDate"))
+            request(query, route=route, role="viewer", expected=400)
+            for invalid in (dict(group="a"*64), dict(metric="orderLines"), dict(page=2), dict(page=True)):
+                request({**query, **invalid}, route=route, expected=400)
             observed, host = (from_group(corrected, kind) for kind in ("product", "host"))
             assert observed["observations"][0]["outcome"] == "改善" and not observed["observeTicket"]
             for row in (host, observed):
@@ -153,6 +186,7 @@ def check_basis(request, scope, root, descriptor):
                 assert float(row["changedBase"]) == days and float(row["base"]) == 10 * days
                 assert "恶化" in row["revisedComparison"] and "待核" in row["outcome"]
             act(observed["ticket"], "close-after-revision")
+            request(query, route=route, expected=400)
             edit("售后状态='处理中'")
             missing = from_group(fetch(), "host")
             assert not missing["comparable"] and missing["basisIssue"] and missing["observeTicket"]

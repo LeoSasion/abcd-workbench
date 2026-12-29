@@ -4,14 +4,7 @@ import Input from '@douyinfe/semi-ui/lib/es/input';
 import Select from '@douyinfe/semi-ui/lib/es/select';
 import Tag from '@douyinfe/semi-ui/lib/es/tag';
 import Toast from '@douyinfe/semi-ui/lib/es/toast';
-import {
-  IconClose,
-  IconDownload,
-  IconEdit,
-  IconHandle,
-  IconPlus,
-  IconSaveStroked,
-} from '@douyinfe/semi-icons';
+import { IconClose, IconHandle } from '@douyinfe/semi-icons';
 import { AssetOriginBadge } from './AssetOriginBadge';
 import { findTableModule, formatCompactNumber, inferDimensionColumns } from './dashboardModel';
 import {
@@ -30,9 +23,9 @@ import {
 } from './tableFieldModel';
 import { TablePaginationControls } from './TablePaginationControls';
 import { ExportOperationFeedback, QueryOperationFeedback } from './OperationFeedback';
-import { isActiveOperationStatus } from './operationStatus';
 import { useOperationRequest } from './useOperationRequest';
 import { useCsvDelivery } from './CsvHandoff';
+import { ViewExports } from './ViewExports';
 import { useViewDraftReceipt } from './useViewDraftReceipt';
 import { getPayloadRequestScopeKey } from './workspaceClient';
 import type {
@@ -46,7 +39,7 @@ import { RepairSearchColumns, ViewSearchConditions } from './ViewSearchCondition
 import { detailViewIssue, getViewColumns, getViewFilters, getViewSearch, getViewSearchScope, getViewSort } from './viewModel';
 import { renderTabList } from './renderTabList';
 import { getViewAnalysisType } from './pivotModel';
-import { PivotViewWorkspace, viewActionsMenu } from './PivotViewWorkspace';
+import { PivotViewWorkspace, renderViewToolbar } from './PivotViewWorkspace';
 import type { PivotViewWorkspaceProps } from './PivotViewWorkspace';
 import { getVirtualViewport } from './viewportFloor';
 import { WorkspaceContextStrip } from './WorkspaceContextStrip';
@@ -172,16 +165,8 @@ export function ViewWorkspace(props: ViewWorkspaceProps) {
   return <DetailViewWorkspace {...props} />;
 }
 
-function DetailViewWorkspace({
-  payload,
-  view, viewDrafts, onInspectRelation,
-  readOnly = false,
-  onRename,
-  onDuplicate,
-  onAddToDashboard,
-  onSaveConfig,
-  onDelete,
-}: ViewWorkspaceProps) {
+function DetailViewWorkspace(props: ViewWorkspaceProps) {
+  const { payload, view, viewDrafts, onInspectRelation, readOnly = false, onAddToDashboard, onSaveConfig } = props;
   const rawColumns = useMemo(
     () => payload.tableColumns[view.tableKey] ?? [],
     [payload.tableColumns, view.tableKey],
@@ -217,7 +202,6 @@ function DetailViewWorkspace({
   const [forcedFitColumn, setForcedFitColumn] = useState('');
   const exportRequest = useCsvDelivery(useOperationRequest('view-export'));
   const [packaged, setPackaged] = useState(false);
-  const exportingView = isActiveOperationStatus(exportRequest.status);
   const [configTab, setConfigTab] = useState<'fields' | 'filters' | 'sort'>('fields');
   const [draggedColumn, setDraggedColumn] = useState('');
   const [dragTargetColumn, setDragTargetColumn] = useState('');
@@ -445,9 +429,9 @@ function DetailViewWorkspace({
     setDraftSortDirection(nextSortDirection(currentSort, column));
   }
   async function exportViewRows(bundle = packaged) {
-    if (!confirmed || !filteredRows || exportingView) return;
+    if (!confirmed || !filteredRows || exportRequest.active) return;
     if (!visibleColumns.length) {
-      Toast.warning('当前视图没有可导出的字段');
+      Toast.warning('当前视图无可导出字段');
       return;
     }
     setPackaged(bundle);
@@ -477,36 +461,13 @@ function DetailViewWorkspace({
   function saveDraftConfig() {
     if (confirmed) return save();
   }
-  const saveButton = <Button icon={<IconSaveStroked />} theme="solid" loading={savingConfig} disabled={!hasDraftChanges || !confirmed} onClick={saveDraftConfig}>保存配置</Button>;
+  const { toolbar, saveButton } = renderViewToolbar(props, {
+    configOpen, setConfigOpen, hasDraftChanges, ready: !!confirmed, savingConfig, saveDraftConfig,
+    add: () => onAddToDashboard(view, 'table', visibleColumns.length),
+  });
   return (
     <section className="source-workspace view-workspace" {...(savingConfig ? { inert: '', 'aria-busy': true } : {})}>
-      <div className="workspace-toolbar">
-        <div className="toolbar-title">
-          <span>分析视图</span>
-          <h1>{view.name}</h1>
-        </div>
-        <div className="toolbar-actions">
-          {!readOnly && <Button
-            className={configOpen ? 'view-config-toggle active' : 'view-config-toggle'}
-            icon={<IconEdit />}
-            aria-expanded={configOpen}
-            aria-controls="view-config-inspector"
-            onClick={() => setConfigOpen((value) => !value)}
-          >
-            视图配置
-          </Button>}
-          {!readOnly && <Button
-            icon={<IconPlus />}
-            onClick={() => onAddToDashboard(view, 'table', visibleColumns.length)}
-            disabled={hasDraftChanges || !confirmed}
-            title={hasDraftChanges ? '请先保存当前视图配置，再加入仪表盘' : '把当前保存视图作为明细表组件加入仪表盘'}
-          >
-            加入仪表盘
-          </Button>}
-          {!readOnly && saveButton}
-          {!readOnly && viewActionsMenu(view, onRename, onDuplicate, onDelete)}
-        </div>
-      </div>
+      {toolbar}
       <WorkspaceContextStrip
         className="view-context-strip"
         ariaLabel="视图摘要"
@@ -554,25 +515,12 @@ function DetailViewWorkspace({
                 >适应单元格</Button>
               </div>
               <Input placeholder="搜索当前视图" value={search} onChange={setSearch} showClear />
-              {search.trim() && <button type="button" className="table-action-button" title="保留当前关键词，再输入一个关键词缩小结果" onClick={() => {
+              {search.trim() && <button type="button" className="table-action-button" title="保留此关键词，叠加搜索" onClick={() => {
                 setScope({ ...scope, searchTerms: [...new Set([...terms, search.trim()])] });
                 setSearch('');
               }}>叠加搜索</button>}
-              <button
-                type="button"
-                className="table-action-button primary"
-                aria-busy={exportingView}
-                disabled={exportingView || !visibleColumns.length || !filteredRows}
-                title={range.title}
-                onClick={() => void exportViewRows(false)}
-              >
-                <IconDownload aria-hidden="true" />
-                <span>{range.label}</span>
-              </button>
-              <button type="button" className="table-action-button"
-                disabled={exportingView || !visibleColumns.length || !filteredRows}
-                title={range.title + '，含复算值和交接说明（ZIP）'}
-                onClick={() => void exportViewRows(true)}>下载交接包</button>
+              <ViewExports busy={exportRequest.active} empty={!visibleColumns.length || !filteredRows}
+                range={range} download={exportViewRows} />
             </div>
           </div>
           <ViewSearchConditions scope={scope} onChange={setScope} />

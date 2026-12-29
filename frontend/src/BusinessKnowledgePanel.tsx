@@ -2,7 +2,6 @@ import { isWorkspaceTableModule } from './workspaceNavigation';
 import { useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import Button from './Button';
 import Input from '@douyinfe/semi-ui/lib/es/input';
-import InputNumber from '@douyinfe/semi-ui/lib/es/inputNumber';
 import Modal from '@douyinfe/semi-ui/lib/es/modal';
 import Popconfirm from '@douyinfe/semi-ui/lib/es/popconfirm';
 import Select from '@douyinfe/semi-ui/lib/es/select';
@@ -34,7 +33,7 @@ type KnowledgeDraft = {
   unit: string;
   status: BusinessKnowledgeEntry['status'];
   enabled: boolean;
-  priority: number;
+  priority: string;
 };
 
 const splitList = (value: string) => Array.from(new Set(
@@ -67,7 +66,7 @@ function toDraft(entry?: BusinessKnowledgeEntry, tableKey = ''): KnowledgeDraft 
     unit: String(structure?.unit ?? ''),
     status: entry?.status ?? 'active',
     enabled: entry?.enabled ?? true,
-    priority: entry?.priority ?? 50,
+    priority: String(entry?.priority ?? 50),
   };
 }
 
@@ -148,6 +147,11 @@ export default function BusinessKnowledgePanel({
       Toast.warning(kind === 'business-rule' ? '请输入业务规则正文' : '请输入分析备注正文');
       return;
     }
+    const priority = Number(draft.priority);
+    if (!draft.priority || !Number.isInteger(priority) || priority < 0 || priority > 100) {
+      Toast.warning('优先级请输入 0 至 100 的整数');
+      return;
+    }
     const fields = draft.fieldIds.map((fieldId) => {
       const separator = fieldId.indexOf(':');
       return { tableKey: fieldId.slice(0, separator), field: fieldId.slice(separator + 1) };
@@ -171,7 +175,7 @@ export default function BusinessKnowledgePanel({
       source: 'manual' as const,
       status: draft.status,
       enabled: draft.enabled,
-      priority: draft.priority,
+      priority,
       expectedVersion: draft.version,
     });
   }
@@ -250,7 +254,7 @@ export default function BusinessKnowledgePanel({
               <label><span>绑定数据源</span><Select multiple value={draft.tableKeys} optionList={tableOptions} onChange={(value) => setDraft({ ...draft, tableKeys: value as string[], fieldIds: [] })} /></label>
               <label><span>绑定字段</span><Select multiple filter value={draft.fieldIds} optionList={fieldOptions} onChange={(value) => setDraft({ ...draft, fieldIds: value as string[] })} /></label>
               <label><span>状态</span><Select value={draft.status} optionList={[{ label: '生效', value: 'active' }, { label: '草稿', value: 'draft' }, { label: '归档', value: 'archived' }]} onChange={(value) => setDraft({ ...draft, status: value as KnowledgeDraft['status'] })} /></label>
-              <label><span>优先级</span><InputNumber min={0} max={100} value={draft.priority} onChange={(value) => setDraft({ ...draft, priority: Number(value ?? 50) })} /></label>
+              <label><span>优先级</span><Input type="number" min={0} max={100} step={1} value={draft.priority} onChange={(priority) => setDraft({ ...draft, priority })} /></label>
             </div>
             <label className="business-knowledge-enabled"><Switch checked={draft.enabled} onChange={(enabled) => setDraft({ ...draft, enabled })} /><span>启用并允许 AI 检索</span></label>
             <details>

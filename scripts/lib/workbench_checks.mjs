@@ -12,7 +12,7 @@ const payload = {
   tableColumns: { orders: ['order'], sales: ['sale'], funds: ['cash'] },
 };
 const reportFixture = {
-  operation: { ...scope, operationKey: 'synthetic' }, platform: true, rowCounts: payload.summary.tableCounts,
+  freshness: 'original', operation: { ...scope, operationKey: 'synthetic' }, platform: true, rowCounts: payload.summary.tableCounts,
   review: { today: '2026-03-15', asOf: '2026-03-14', days: 1, lagDays: 0 },
   analysisWindow: { start: '2026-03-14', end: '2026-03-14' },
   previous: { analysisWindow: { start: '2026-03-13', end: '2026-03-13' } },
@@ -36,11 +36,12 @@ export async function checkWorkbench(load, React, jsx, markup, importModel) {
     const match = model.matchReportSources(source, [{ key: 'orders', fields: ['店铺标记', 'order'] }], {});
     assert.equal(match.ready, !['店名', '订单编号'].includes(field));
   }
-  const readiness = load('reviewReadiness.ts', {
-    './apparelModel': model, './importJobStatus': load('importJobStatus.ts'), './importJobModel': importModel,
+  const tables = load('tableReadiness.ts', {
+    './importJobStatus': load('importJobStatus.ts'), './importJobModel': importModel,
   });
+  const readiness = load('reviewReadiness.ts', { './apparelModel': model, './tableReadiness': tables });
   const { sourceChecks } = readiness;
-  const jobs = (...importJobs) => sourceChecks({ ...payload, config: { ...payload.config, importJobs } })[0];
+  const jobs = (...importJobs) => tables.tableChecks({ ...payload, config: { ...payload.config, importJobs } })[0];
   const ok = { tableKey: 'orders', status: 'succeeded', committedAt: '2026-03-15T08:00:00' };
   const task = (status, time = '2026-03-15T09:00:00') => ({ jobKey: 'original', tableKey: 'orders', status, updatedAt: time });
   assert.equal(jobs(ok).status, '已更新');
@@ -85,8 +86,9 @@ export async function checkWorkbench(load, React, jsx, markup, importModel) {
   const actions = [];
   const day = 20303;
   const deps = {
+    './useReviewFreshness': load('useReviewFreshness.ts', { react: React, './reviewRecoveryApi': {} }),
     react: React, 'react/jsx-runtime': jsx, './styles-daily-workbench.css': {}, './apparelApi': {},
-    './reviewReadiness': readiness, './reviewActions': load('reviewActions.ts'),
+    './tableReadiness': tables, './reviewActions': load('reviewActions.ts'),
     './reviewPriorities': load('reviewPriorities.ts'), './apparelResults': load('apparelResults.ts'),
     './useRollingFilters': { useShanghaiDay: () => day },
     './Button': { __esModule: true, default: ({ onClick, children }) => {
@@ -106,42 +108,103 @@ export async function checkWorkbench(load, React, jsx, markup, importModel) {
   assert.match(render({ onReview: focus => focuses.push(focus) }), /提交子订单.*6.*-2.*优先核对.*今日待办.*待处理 1/);
   for (const name of ['核对首要线索', '打开待办中心']) actions.findLast(([text]) => text === name)[1]();
   assert.deepEqual(focuses, [{ target: 'priority', revision: 'rev' }, { target: 'tasks', revision: 'rev' }]);
+  const due = { ...snapshot, tasks: { ...snapshot.tasks, review: 1 } };
+  assert.match(render({}), /下一步 · 核对首要线索/);
+  assert.match(render({ snapshot: { ...snapshot, top: { ...snapshot.top, level: 'ok' } } }), /下一步 · 查看两期摘要/);
+  for (const tasks of [due.tasks, { ...snapshot.tasks, overdue: 1 }]) {
+    assert.match(render({ snapshot: { ...snapshot, tasks } }), /下一步 · 打开待办中心/);
+  }
+  const selected = [];
+  const gapPage = render({ snapshot: { ...due, checks: sources }, onJobs: (...keys) => selected.push(keys) });
+  assert.match(gapPage, /下一步 · 先核对.*更新缺口.*daily-sources.*open=/);
+  const inspect = actions.filter(([text]) => Array.isArray(text) && text[0] === '核对导入任务');
+  inspect.at(-1)[1]();
+  assert.deepEqual(selected, [['orders', 'batch-two', true]]);
+  assert.match(render({ snapshot: due, dataRevision: 'new' }), /下一步 · 重新核对复盘/);
+  const uncertain = { ...payload, config: { ...payload.config, importJobs: [task('outcome-unknown')] } };
+  assert.match(render({ payload: uncertain, snapshot: due, dataRevision: 'new' }), /下一步 · 先核对.*原任务/);
   for (const stale of [{ dataRevision: 'new' }, { snapshot: { ...snapshot, day: day - 1 } }]) {
     assert.doesNotMatch(render(stale), /首要线索|待处理 1|提交子订单/);
     assert.match(render(stale), /需重新核对/);
   }
   const hooks = createHookFixture();
   const requests = [];
-  let focus;
-  const active = load('DailyWorkbench.tsx', { ...deps, react: { ...React, ...hooks.react },
-    './apparelApi': { fetchReviewPlan: ({ signal, headers }) => new Promise(resolve => requests.push({ signal, headers, resolve })) },
-  }, {
-    document: { hidden: false },
+  let focus, show;
+  const changed = [];
+  const react = { ...React, ...hooks.react };
+  const doc = { hidden: false, addEventListener: (_, fn) => { show = fn; }, removeEventListener: () => { show = undefined; } };
+  const changes = load('useReviewFreshness.ts', { react, './reviewRecoveryApi': {
+    readPlanAccess: options => new Promise((resolve, reject) => requests.push({ ...options, resolve, reject })),
+  } }, {
+    document: doc,
     window: { addEventListener: (_, fn) => { focus = fn; }, removeEventListener: () => { focus = undefined; } },
   });
-  const draw = () => markup(hooks.render(() => active.DailyWorkbench({ payload, snapshot, dataRevision: 'data' })));
+  const active = load('DailyWorkbench.tsx', { ...deps, react, './useReviewFreshness': changes });
+  const onStale = key => changed.push(key);
+  const draw = (value = snapshot) => markup(hooks.render(() =>
+    active.DailyWorkbench({ payload, snapshot: value, dataRevision: 'data', onStale })));
   draw();
   assert.equal(requests.length, 0, 'opening the workflow must not initiate business queries');
   focus(); focus();
   assert.ok(requests[0].signal.aborted);
-  assert.deepEqual(requests[1].headers, { 'X-BI-User-Workspace-Key': 'u', 'X-BI-Workspace-Key': 'sandbox' });
+  assert.deepEqual(requests[1].requestScope, scope);
   requests[0].resolve({ revision: 'old', plan: {} });
+  const unchanged = { revision: 'rev', plan: {}, freshness: 'original' };
+  requests[1].resolve(unchanged);
   await Promise.resolve();
   assert.match(draw(), /待处理 1/);
-  requests[1].resolve({ revision: 'new', plan: {} });
+  doc.hidden = true; show();
+  assert.equal(requests.length, 2);
+  doc.hidden = false; show();
+  requests[2].resolve({ ...unchanged, freshness: 'corrected' });
   await Promise.resolve();
   assert.doesNotMatch(draw(), /待处理 1/);
+  assert.deepEqual(changed, ['synthetic']);
   assert.equal(focus, undefined);
+  for (const reason of ['changed-plan', 'offline', 'missing']) {
+    const newer = { ...snapshot, operationKey: reason };
+    assert.match(draw(newer), /待处理 1/);
+    focus();
+    if (reason === 'offline') requests.at(-1).reject(Error('offline'));
+    else requests.at(-1).resolve(reason === 'missing' ? { ...unchanged, freshness: undefined } : { ...unchanged, revision: 'new' });
+    await Promise.resolve();
+    assert.doesNotMatch(draw(newer), /待处理 1/);
+    assert.equal(changed.at(-1), reason);
+  }
+
+  // No snapshot exists during an ordinary recalculation. A response that
+  // crosses a tab change must not become a usable stale result, even briefly.
+  const { signal } = new AbortController();
+  const reads = requests.length;
+  const normal = { freshness: 'original' };
+  assert.equal(await changes.waitForReview(Promise.resolve(normal), 'rev', scope, signal), normal);
+  assert.equal(requests.length, reads);
+  let deliver;
+  const late = changes.waitForReview(new Promise(resolve => { deliver = resolve; }), 'rev', scope, signal);
+  focus();
+  deliver(normal);
+  await Promise.resolve();
+  assert.equal(requests.length, reads + 1);
+  assert.deepEqual(requests.at(-1).requestScope, scope);
+  show();
+  requests.at(-1).resolve(unchanged);
+  await Promise.resolve();
+  assert.equal(requests.length, reads + 2);
+  requests.at(-1).resolve({ ...unchanged, freshness: 'changed' });
+  await assert.rejects(late, /依据已变化/);
+  assert.equal(focus, undefined);
+  assert.equal(show, undefined);
 
   function testHandoff(makeWorkspace) {
     const hooks = createHookFixture();
     const Workflow = makeWorkspace(hooks);
-    const findDaily = item => !React.isValidElement(item) ? undefined : item.props.onSnapshot ? item.props
-      : React.Children.toArray(item.props.children).map(findDaily).find(Boolean);
+    const find = (item, key) => !React.isValidElement(item) ? undefined : item.props[key] ? item.props
+      : React.Children.toArray(item.props.children).map(child => find(child, key)).find(Boolean);
     let count = 0;
-    const render = reviewRequest => findDaily(hooks.render(() => Workflow({
-      payload, reviewRequest, onReviewHandled: () => { count++; },
-    })));
+    const batches = [], reviewMember = 'scoped-member';
+    const render = (reviewRequest, key = 'onSnapshot', readOnly = false) => find(hooks.render(() => Workflow({
+      payload, reviewRequest, readOnly, reviewMember, onBatch: item => batches.push(item), onReviewHandled: () => { count++; },
+    })), key);
     const request = { ...scope, tableKeys: ['orders', 'sales', 'orders'] };
     for (const invalid of [{ ...request, workspaceKey: 'other' }, { ...request, userWorkspaceKey: 'other' }]) {
       render(invalid); assert.equal(render(invalid), undefined);
@@ -149,9 +212,23 @@ export async function checkWorkbench(load, React, jsx, markup, importModel) {
     render(request);
     const daily = render(request);
     assert.deepEqual(daily.updated, ['orders', 'sales']);
-    daily.onClose();
+    const resume = { mode: 'yesterday', asOf: '2026-03-13', binding: { orders: 'orders' } };
+    render(request, 'onSnapshot', true).onJobs('orders', 'job', true, resume);
+    assert.equal(render(request, 'lookup', true).lookup.locate, undefined);
+    render(request).onJobs('orders', 'job', false, resume);
+    assert.equal(render(request, 'lookup').lookup.locate, undefined);
+    render(request).onJobs('orders', 'job', true, resume);
+    render(request, 'lookup').lookup.locate('original');
+    assert.deepEqual(batches, [{ table: 'orders', job: 'job', batchKey: 'original', member: reviewMember }]);
     assert.equal(render(request), undefined);
-    assert.equal(count, 3, 'a request must be consumed once despite a fresh inline completion callback');
+    const updated = { ...scope, tableKeys: ['orders'] };
+    render(updated);
+    const returned = render(updated);
+    assert.deepEqual(returned.updated, ['orders']);
+    assert.equal(returned.resume, resume);
+    returned.onClose();
+    assert.equal(render(updated), undefined);
+    assert.equal(count, 4, 'a request must be consumed once despite a fresh inline completion callback');
   }
   return { workbench, readiness, testHandoff, reportFixture };
 }

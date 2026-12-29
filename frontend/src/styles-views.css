@@ -59,8 +59,7 @@ background: var(--bi-surface);
 .view-preview-title :is(strong, span) { display: inline; margin: 0; }
 .view-preview-title strong { color: var(--bi-text); font-size: 14px; }
 .view-preview-title span { max-width: 320px; overflow: hidden; color: var(--bi-muted); font-size: 12px; text-overflow: ellipsis; }
-.view-workspace .table-preview-actions { min-width: 0; display: flex; flex: 1 1 auto; align-items: center; justify-content: flex-end; gap: var(--view-sm); overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
-.view-workspace .table-preview-actions::-webkit-scrollbar { display: none; }
+.view-workspace .table-preview-actions { min-width: 0; display: flex; flex: 1 1 auto; align-items: center; justify-content: safe flex-end; gap: var(--view-sm); flex-wrap: wrap; }
 .view-column-width-tools { min-width: max-content; padding-right: var(--view-sm); display: flex; flex: 0 0 auto; align-items: center; gap: var(--view-xs); border-right: 1px solid var(--bi-border); white-space: nowrap; }
 .view-workspace .table-preview-actions .semi-input-wrapper { width: min(280px, calc(var(--bi-viewport-width) * .36)); min-width: 160px; max-width: 280px; flex: 1 1 220px; }
 .view-workspace .table-preview-actions .table-action-button { flex: 0 0 auto; }

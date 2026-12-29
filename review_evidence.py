@@ -5,6 +5,8 @@ import time
 
 import apparel_metrics as apparel
 import decision_review as decision
+import review_experience
+import review_history
 import trade_history_store as history
 import trade_reconciliation as trade
 from apparel_review_plan import _digest, _scope, validate_review_revision
@@ -94,6 +96,11 @@ def validate_request(body):
     if action == "trend":
         if set(body) != BASE_KEYS | {"days"} or type(body["days"]) is not int or body["days"] not in (7, 14, 30):
             raise ValueError("趋势仅支持 7、14、30 天")
+    elif action == "held":
+        if (set(body) != BASE_KEYS | {"group", "page"} or type(body["page"]) is not int
+                or not 1 <= body["page"] <= 2 ** 31 or not isinstance(body["group"], str)
+                or not re.fullmatch("[a-f0-9]{64}", body["group"])):
+            raise ValueError("请核对经验组和页码")
     elif action in ("records", "split"):
         needed = BASE_KEYS | {"path", "page"}
         if action == "records":
@@ -152,13 +159,15 @@ def query(db, body, actor, check):
         raise ValueError(CHANGED)
     if data["revision"] is not None:
         validate_review_revision(db, bindings, data["revision"])
-    source, args, depth = _events(db, bindings, metric)
-    action, path = body["action"], body.get("path", [])
-    if len(path) + (action == "split") > depth:
-        raise ValueError("当前来源不支持按此维度核对")
     if data["version"] != source_version(db, bindings, check):
         raise ValueError(CHANGED)
     check()
+    action, path = body["action"], body.get("path", [])
+    if action == "held":
+        return review_experience.held_page(db, review_history.ITEMS, _scope(db), data["revision"], body)
+    source, args, depth = _events(db, bindings, metric)
+    if len(path) + (action == "split") > depth:
+        raise ValueError("当前来源不支持按此维度核对")
     end, days, quality = date.fromisoformat(data["end"]), data["days"], data["metrics"][metric]
     if action == "trend":
         result = _trend(db, source, args, metric, end, body["days"], quality["invalidDates"])

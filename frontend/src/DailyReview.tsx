@@ -1,12 +1,10 @@
-import { useStudio } from './InterfaceMode';
 import DecisionBrief, { type DailyReport } from './DecisionBrief';
-import { SalesBridge } from './studio/SalesBridge';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { AppDialogFrame } from './AppDialogFrame';
 import Button from './Button';
-import { ApparelResults, ApparelSources } from './ApparelReport';
+import { ApparelSources } from './ApparelReport';
 import { calculateReview, describeApparelMetrics, fetchReviewPlan, saveReviewPlan,
-  type Binding, type ReviewMode, type ReviewPlan, type ReviewReport, type ReviewCatalog, type SavedPlan } from './apparelApi';
+  type Binding, type ReviewMode, type ReviewPlan, type ReviewCatalog, type SavedPlan } from './apparelApi';
 import { matchReportSources } from './apparelModel';
 import { afterUpdate, carrySources, initialSource, rolesFor, sourceLabels, temporary, ReviewRequirements, UpdatedTables,
   type Source, type ReviewQuestion } from './ReviewQuestions';
@@ -15,97 +13,36 @@ import { readPlanAccess } from './reviewRecoveryApi';
 import ReviewPlanChanges, { PlanDiff } from './ReviewPlanChanges';
 import { SourceReadiness, taskSummary, workbenchSnapshot, type ReviewFocus, type ReviewSnapshot } from './DailyWorkbench';
 import { sourceChecks } from './reviewReadiness';
-import { modes, reviewCsv, reviewFigures } from './apparelReview';
+import { modes } from './apparelReview';
 import { parseRules, ruleInputs, type RuleInputs } from './reviewTracking';
-import { RuleFields, ReviewTrackingPanel } from './ReviewTrackingPanel';
-import type { ReportSource } from './apparelResults';
-import { downloadCsv } from './fileDownload';
+import { RuleFields } from './ReviewTrackingPanel';
 import { OperationFeedback } from './OperationFeedback';
 import { createOperationKey } from './operationApi';
 import { useOperationRequest } from './useOperationRequest';
 import { shanghaiDay } from './dashboardRollingDates';
+import { waitForReview } from './useReviewFreshness';
 import { useShanghaiDay } from './useRollingFilters';
 import type { DashboardDataPayload } from './types';
 
 const TradeReview = lazy(() => import('./TradeReview'));
 const ReviewFollowup = lazy(() => import('./ReviewFollowup'));
-const ShopReviewDialog = lazy(() => import('./ShopReviewDialog'));
+const ReviewResults = lazy(() => import('./ReviewResults'));
 const ReviewArchive = lazy(() => import('./ReviewArchive'));
 const ReviewReceipts = lazy(() => import('./ReviewReceipts'));
 
-function ReviewResults({ report, sources }: { report: ReviewReport; sources: ReportSource[] }) {
-  const studio = useStudio();
-  const { notes, rows, diagnostics, summary, current, compare, prior, tracking } = useMemo(() => reviewFigures(report), [report]);
-  const [shops, setShops] = useState(false);
-  const [copy, setCopy] = useState<'ok' | 'manual'>();
-  const [detail, setDetail] = useState<'current' | 'prior'>();
-  async function copySummary() {
-    try { await navigator.clipboard.writeText(summary); setCopy('ok'); }
-    catch { setCopy('manual'); }
-  }
-  function download() {
-    const csv = reviewCsv(report, sources);
-    downloadCsv(csv.filename, csv.columns, csv.rows);
-  }
-  return <>
-    <section className="apparel-dates" aria-label="复盘摘要">
-      <div className="apparel-heading">
-        <strong>{current}　<small>对比 {compare}</small></strong>
-        <small>上海时间 · 昨天及以前的最新快照 {report.review.latestSnapshot ?? '暂无'}</small>
-      </div>
-      {notes.map((text, i) => <p key={i}>{text}</p>)}
-      <div className="apparel-heading">
-        <div className="review-actions">
-          <Button size="small" onClick={() => void copySummary()}>复制摘要</Button>
-          <Button size="small" onClick={() => setShops(true)}>核对全部店铺</Button>
-          <Button size="small" onClick={download}>导出复盘 CSV</Button>
-          {copy === 'ok' && <small role="status">摘要已复制</small>}
-        </div>
-        <small>任务 {report.operation.operationKey}</small>
-      </div>
-      {copy === 'manual' && <label>无法访问剪贴板，请手动复制
-        <textarea readOnly rows={5} value={summary} onFocus={e => e.target.select()} /></label>}
-    </section>
-    {shops && <Suspense fallback={<span role="status">正在打开店铺明细…</span>}>
-      <ShopReviewDialog report={report} current={current} compare={compare} onClose={() => setShops(false)} />
-    </Suspense>}
-    {diagnostics.length > 0 && <details className="apparel-alert">
-      <summary>展开核对数据提示 · 本期 {report.diagnostics.length} 项，前期 {prior.diagnostics.length} 项</summary>
-      {diagnostics.map((d, i) => <p key={i}>{d}</p>)}
-    </details>}
-    {studio && <SalesBridge report={report} />}
-    <ReviewTrackingPanel data={tracking} />
-    {!tracking && <small>可在「调整方案」中设置销售目标和降幅预警。</small>}
-    <div className="apparel-breakdown review-compare">
-      <table aria-label="两期经营指标"><thead><tr><th>指标</th><th>本期</th><th>前期</th><th>变化</th></tr></thead>
-        <tbody>{rows.map(row => <tr key={row.label}>
-          <th scope="row">{row.label} <small>{row.units}</small></th><td><strong>{row.current}</strong></td>
-          <td>{row.previous}</td><td>{row.delta}</td>
-        </tr>)}</tbody>
-      </table>
-    </div>
-    <div className="apparel-heading">
-      <div className="review-actions">{(['current', 'prior'] as const).map(key =>
-        <Button key={key} size="small" aria-pressed={detail === key}
-          onClick={() => setDetail(detail === key ? undefined : key)}>{detail === key ? '收起' : '查看'}{key === 'current' ? '本期' : '前期'}明细</Button>)}</div>
-      <small>变化为本期减前期。任一期缺少依据时标为不可比。</small>
-    </div>
-    {detail && <ApparelResults key={detail} report={detail === 'current' ? report : prior} sources={sources} />}
-  </>;
-}
-
 export type ReviewDraft = { source: Source; binding: Binding; mode: ReviewMode; asOf: string;
   inputs: RuleInputs; revision?: string; entered?: { from: Source; saved?: boolean } };
-type Props = { payload: DashboardDataPayload; member: string; readOnly: boolean; onClose: () => void;
+type Props = { stale?: string; payload: DashboardDataPayload; member: string; readOnly: boolean; onClose: () => void;
   onImport?: (draft: ReviewDraft) => void; resume?: ReviewDraft;
   onResumeHandled?: (draft: ReviewDraft) => void;
-  question?: ReviewQuestion; onSource: (key: string) => void; onJobs: (table: string, job: string) => void;
+  question?: ReviewQuestion; onSource: (key: string) => void;
+  onJobs: (table: string, job: string, batch?: boolean, resume?: ReviewDraft) => void;
   dataRevision: string; onSnapshot: (value?: ReviewSnapshot) => void; updated?: string[]; focus?: ReviewFocus };
 type Trial = { plan: null; revision?: never; invalidReason?: never };
 const message = (e: unknown) => e instanceof Error ? e.message : '无法读取复盘方案';
 
 export default function DailyReview({ payload, member, readOnly, onClose, onImport: leave, resume, onResumeHandled, question, onSource, onJobs,
-  dataRevision, onSnapshot, updated, focus }: Props) {
+  stale, dataRevision, onSnapshot, updated, focus }: Props) {
   const userWorkspaceKey = payload.workspace?.userWorkspaceKey ?? '';
   const workspaceKey = payload.workspace?.key ?? '';
   const scope = { userWorkspaceKey, workspaceKey };
@@ -136,7 +73,9 @@ export default function DailyReview({ payload, member, readOnly, onClose, onImpo
   const [center, showCenter] = useState(0);
   const handledUpdate = useRef<string[]>();
   const [attempt, reload] = useState(0);
-  const [error, setError] = useState('');
+  const [failure, setError] = useState('');
+  const error = failure || (stale && stale === report?.operation.operationKey && !holdFollowup && !reconcile && !archive
+    ? '复盘已过期或无法核实，请重新读取。' : '');
   const [confirm, setConfirm] = useState<'save' | 'clear'>();
   const [saving, setSaving] = useState(false);
   const mutation = useRef<AbortController>();
@@ -153,8 +92,9 @@ export default function DailyReview({ payload, member, readOnly, onClose, onImpo
   const { rules, changes, valid, errors } = parseRules(inputs, saved?.rules);
   const automatic = sameTables && mode === saved?.review && !asOf && valid && !changes.length;
   const draft = { review: mode, bindings: match.bindings, rules };
-  const onImport = leave && (() => leave({ source, binding: { ...match.bindings, ...binding },
-    mode, asOf, inputs, entered, revision: state?.revision }));
+  const draftForReturn = () => ({ source, binding: { ...match.bindings, ...binding },
+    mode, asOf, inputs, entered, revision: state?.revision });
+  const onImport = leave && (() => leave(draftForReturn()));
   const names = useMemo(() => Object.fromEntries(payload.config.navigation.flatMap(t =>
     t.type === 'table' && t.tableKey ? [[t.tableKey, t.name]] : [])), [payload.config.navigation]);
   const autoRefresh = Boolean(report && automatic && !busy && !confirm && !reconcile && !archive && !error && !holdFollowup);
@@ -178,8 +118,9 @@ export default function DailyReview({ payload, member, readOnly, onClose, onImpo
     const lease = request.begin();
     try {
       if (lease.userWorkspaceKey !== userWorkspaceKey || lease.workspaceKey !== workspaceKey) throw Error('工作区已切换，请关闭并重新打开复盘');
-      const result = await calculateReview({ ...plan, reviewRevision: revision, asOf: day || undefined },
+      const calculation = calculateReview({ ...plan, reviewRevision: revision, asOf: day || undefined },
         { signal: lease.controller.signal, operationKey: lease.operationKey, headers });
+      const result = await waitForReview(calculation, revision, scope, lease.controller.signal);
       if (result.operation?.operationKey !== lease.operationKey || result.operation.userWorkspaceKey !== userWorkspaceKey
         || result.operation.workspaceKey !== workspaceKey) throw Error('复盘回执与当前请求或工作区不符，请重新计算。');
       if (result.review?.mode !== plan.review || (day && result.review.asOf !== day)
@@ -323,7 +264,8 @@ export default function DailyReview({ payload, member, readOnly, onClose, onImpo
         {(!question || entered) && <div className="review-actions"><Button size="small" disabled={busy || holdFollowup}
           onClick={() => showArchive(true)}>查看旧版方案</Button></div>}
         {report ? <>
-          <SourceReadiness checks={checks} result onSource={onSource} onJobs={onJobs} onImport={onImport} />
+          <SourceReadiness checks={checks} result onSource={onSource} onImport={onImport}
+            onJobs={(table, job, batch) => onJobs(table, job, batch && !holdFollowup && !busy, draftForReturn())} />
           {planRevision && <div className="apparel-heading">
             <small>{taskSummary(snapshot?.tasks)}</small>
             <Button size="small" onClick={() => showCenter(n => n + 1)}>查看今日待办</Button>
@@ -349,7 +291,9 @@ export default function DailyReview({ payload, member, readOnly, onClose, onImpo
             report={report} focusCenter={center} onChange={updateFollowup}
             onRefresh={() => reload(n => n + 1)} onHold={setHoldFollowup}
             revision={automatic ? state.revision : undefined} focus={follow} readOnly={readOnly || !automatic} /></Suspense>}
-          {!report.platform && <ReviewResults report={report} sources={match.inputs.map(i => [i.name, i.selected?.name ?? '', report.rowCounts[i.key]])} />}
+          {!report.platform && <Suspense fallback={<p role="status">正在加载复盘摘要…</p>}>
+            <ReviewResults report={report} sources={match.inputs.map(i => [i.name, i.selected?.name ?? '', report.rowCounts[i.key]])} />
+          </Suspense>}
         </>
           : <>
             <OperationFeedback {...request} delayMs={0} onRetry={canRun ? recalculate : undefined} />

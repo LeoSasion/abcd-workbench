@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type { DailyReport } from './DecisionBrief';
 import type { Followup, FollowupRow } from './reviewFollowupApi';
 import { lastObservation, queueLabels, queueOf, reviewState } from './reviewActions';
-import { actionScope, basisChange, handoffDates, summaryOptions, type Selection } from './reviewHandoff';
+import { actionScope, basisChange, handoffDates, objectLabel, summaryOptions, type Selection } from './reviewHandoff';
 import { display, scopeSummary } from './apparelResults';
 import { trackingFigures } from './reviewTracking';
 import { reviewPriorities } from './reviewPriorities';
@@ -45,7 +45,8 @@ export function actionSummary(report: DailyReport, data: Followup, includeText: 
     const dates = handoffDates(row);
     const basis = (item: { start: string; end: string; base: string }) =>
       '基准期 ' + period(item) + ' · ' + display(Number(item.base)) + ' ' + row.unit;
-    const details = [state, row.label, actionScope(row), (row.method ? '已执行 ' : '待办 ') + row.task, '登记日 ' + row.recorded,
+    const label = objectLabel(row, [...data.active, ...data.suggestions, ...data.history]);
+    const details = [state, label, actionScope(row), (row.method ? '已执行 ' : '待办 ') + row.task, '登记日 ' + row.recorded,
       (row.execution ? '原待办' : '') + basis(row)];
     if (dates.executed) details.push('执行日 ' + dates.executed);
     if (row.execution) details.push('执行' + basis(row.execution));
@@ -57,9 +58,9 @@ export function actionSummary(report: DailyReport, data: Followup, includeText: 
     if (includeText && row.goal) details.push('目标 ' + row.goal);
     add(ended ? '最近结束' : '跟进', details.join(' · '));
     const note = basisChange(row, data);
-    if (note) add('基准核对', row.label + ' · ' + note);
-    if (row.updatePause) add('暂停比较', row.label + ' · ' + row.updatePause);
-    if (!ended && row.awaitingReview) add('复查计划', row.label + ' · ' + row.outcome);
+    if (note) add('基准核对', label + ' · ' + note);
+    if (row.updatePause) add('暂停比较', label + ' · ' + row.updatePause);
+    if (!ended && row.awaitingReview) add('复查计划', label + ' · ' + row.outcome);
     const point = row.awaitingReview || row.updatePause ? lastObservation(row) : row;
     if (point?.outcome) {
       const compared = point.comparable && point.current != null && point.change != null;
@@ -67,11 +68,11 @@ export function actionSummary(report: DailyReport, data: Followup, includeText: 
       const group = point !== row ? '上次已记录' : reviewState(row, ended);
       const window = point.startDate && point.endDate ? period({ start: point.startDate, end: point.endDate }) : '待核实';
       const timing = '复查业务期 ' + window + ' · 核对日 ' + (point.checked || '待核实') + ' · ';
-      add(group, row.label + ' · ' + timing + values + point.outcome);
+      add(group, label + ' · ' + timing + values + point.outcome);
     }
     if (row.remeasured && !row.updatePause) {
       const { comparable, current, outcome } = row.remeasured;
-      add('同日重算', row.label + ' · ' + (comparable && current != null ? display(Number(current)) + ' ' + row.unit + ' · ' : '')
+      add('同日重算', label + ' · ' + (comparable && current != null ? display(Number(current)) + ' ' + row.unit + ' · ' : '')
         + outcome + '。已记录复核保持原值。');
     }
   }

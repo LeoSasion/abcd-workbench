@@ -2,9 +2,8 @@ import { useEffect, useState } from 'react';
 import Button from './Button';
 import ImportUpdateCoverage from './ImportUpdateCoverage';
 import ReviewLookup, { type Lookup } from './ReviewLookup';
-import { fetchImportJob } from './importApi';
 import { closeImportUpdate, readImportUpdates, type ImportUpdateBatch, type ImportUpdateItem } from './importUpdateApi';
-import { jobStatusMeta, normalizeImportConflictRule, type ImportRetryPreset } from './importJobModel';
+import { readBatchPreview, updateItemLabel, type BatchTarget, type ImportRetryPreset } from './importJobModel';
 import type { ResumeUpdate } from './MultiUpdatePanel';
 import { createOperationKey } from './operationApi';
 import type { DashboardDataPayload, NavigationModule } from './types';
@@ -14,15 +13,8 @@ import './styles-multi-update.css';
 
 type Closure = { batch: ImportUpdateBatch; requestKey: string };
 
-function label(status: ImportUpdateItem['status']) {
-  if (status === 'unplanned') return '未预演';
-  if (status === 'unknown') return '原回执缺失，写入结果待核实';
-  if (status === 'succeeded') return '已写入';
-  if (status === 'preview-ready') return '待确认写入';
-  return jobStatusMeta(status).label;
-}
-
-export default function ImportUpdateBatches({ payload, scope, tables, onResume, onReplace, onRefresh, isOwner }: {
+export default function ImportUpdateBatches({ payload, scope, tables, onResume, onReplace, onRefresh, isOwner, target }: {
+  target?: BatchTarget;
   isOwner: boolean;
   payload: DashboardDataPayload;
   scope: WorkspaceRequestScope;
@@ -40,19 +32,23 @@ export default function ImportUpdateBatches({ payload, scope, tables, onResume, 
   const [key, enter] = useState('');
   const { begin, isCurrent } = useLatestRequest(true);
   const name = (table: string) => tables.find(t => t.tableKey === table)?.name || table;
-  const describe = (table: string) => {
-    const title = name(table);
-    return title === table ? table : title + ' · ' + table;
-  };
+  const describe = (key: string) => [...new Set([name(key), key])].join(' · ');
   const active = () => isCurrentWorkspaceRequestScope(scope);
+  const matches = (i: ImportUpdateItem) => !target || (i.jobKey === target.job && i.tableKey === target.table);
 
   async function check(original = '') {
     if (!active()) return;
     const lease = begin();
     wait(true); ask(undefined); report('');
     try {
-      const result = await readImportUpdates(scope, original, lease.controller.signal);
+      const result = await readImportUpdates(scope, target?.batchKey ?? original, lease.controller.signal);
       if (!isCurrent(lease) || !active()) return;
+      if (target) {
+        const [batch] = result;
+        if (batch?.started && !batch.closed && !batch.covered && batch.items.some(matches)) show(result);
+        else { show([]); report('原批次已变或结束，请返回重算，勿重复提交。'); }
+        return;
+      }
       show(result);
       if (unknown) {
         const row = result[0];
@@ -76,7 +72,7 @@ export default function ImportUpdateBatches({ payload, scope, tables, onResume, 
       if (isCurrent(lease)) wait(false);
     }
   }
-  useEffect(() => { void check(); }, []);
+  useEffect(() => { void check(); }, [target]);
 
   async function finish({ batch, requestKey }: Closure) {
     if (busy || !active()) return;
@@ -108,20 +104,15 @@ export default function ImportUpdateBatches({ payload, scope, tables, onResume, 
     const lease = begin();
     wait(true);
     try {
-      const result = await fetchImportJob(item.jobKey, { signal: lease.controller.signal, requestScope: scope });
+      const { signal } = lease.controller;
+      const [current] = await readImportUpdates(scope, batch.batchKey, signal);
       if (!isCurrent(lease) || !active()) return;
-      const { job } = result;
-      if (job.status !== 'preview-ready' || !job.planDigest || job.execution !== 'preview' || job.action === 'create'
-        || job.updateBatch?.batchKey !== batch.batchKey || job.tableKey !== item.tableKey) {
-        report('原预演已变化，请刷新批次。');
-        return;
-      }
-      onResume({ source: 'job', jobKey: job.jobKey, requestScope: scope, resumeSealedPreview: true,
-        planDigest: job.planDigest, filename: result.preview?.filename || job.preview?.filename || '',
-        tableKey: job.tableKey, tableName: name(job.tableKey), mode: job.action, uniqueFields: job.uniqueFields ?? [],
-        conflictRule: normalizeImportConflictRule(job.conflictRule ?? '') });
+      const preset = await readBatchPreview(scope, signal, current, batch.digest, item, name(item.tableKey));
+      if (!isCurrent(lease) || !active()) return;
+      if (preset) onResume(preset);
+      else report('原预演已变化，请刷新批次。');
     } catch {
-      if (isCurrent(lease)) report('恢复失败，请核对原任务号和权限。');
+      if (isCurrent(lease)) report('请核对原任务号和权限。');
     } finally {
       if (isCurrent(lease)) wait(false);
     }
@@ -130,9 +121,10 @@ export default function ImportUpdateBatches({ payload, scope, tables, onResume, 
   if (!active()) return null;
   const disabled = busy || !!unknown;
   return <section className="update-batches" aria-label="核对多表更新">
-    {isOwner && <ImportUpdateCoverage scope={scope} name={name} onRefresh={onRefresh} />}
+    {!target && isOwner && <ImportUpdateCoverage scope={scope} name={name} onRefresh={onRefresh} />}
     {notice && <p role="status">{notice}</p>}
-    {unknown ? <Button disabled={busy} onClick={() => void check(unknown.batch.batchKey)}>按原批次号核实结束结果</Button>
+    {target ? <Button disabled={busy} onClick={() => void check()}>刷新原批次</Button>
+      : unknown ? <Button disabled={busy} onClick={() => void check(unknown.batch.batchKey)}>按原批次号核实结束结果</Button>
       : <details>
         <summary>核对多表更新记录</summary>
         <div className="multi-update-actions">
@@ -154,13 +146,14 @@ export default function ImportUpdateBatches({ payload, scope, tables, onResume, 
         {!closed && <div>{batch.started ? '依赖未完成表的复盘判断已暂停。' : '尚未确认写入，复盘不受影响。'}</div>}
         {!!stale?.length && <div role="alert" className="batch-import-copy-status">
           <strong>暂不能继续写入</strong>
-          <div>{stale.map(describe).join('、')} 已变化或缺少版本依据。核对后可结束本批，再按现状重新预演，勿重复追加。</div>
+          <div>{stale.map(describe).join('、')} 已变化或缺少版本依据。在文件导入核对后结束本批，再重新预演，勿重复追加。</div>
         </div>}
-        {batch.items.map(item => {
+        {batch.items.filter(matches).map(item => {
           const { tableKey, jobKey, status } = item;
           const available = !closed && !missing && !stale?.length && tables.some(t => t.tableKey === tableKey);
           return <div key={tableKey} className="multi-update-actions">
-            <span>{describe(tableKey)} · {label(status)}{jobKey && ' · ' + jobKey}</span>
+            <span>{describe(tableKey)} · {updateItemLabel(status)}{jobKey && ' · ' + jobKey}</span>
+            {target && (status === 'succeeded' ? '请返回重算。' : missing && '同批回执缺失，请到文件导入核对原任务，勿重复提交。')}
             {jobKey && <Button size="small" onClick={() => inspect({ table: tableKey, job: jobKey })}>核对原任务</Button>}
             {available && status === 'preview-ready' &&
               <Button size="small" disabled={disabled} onClick={() => void resume(batch, item)}>继续核对预演</Button>}
@@ -177,7 +170,7 @@ export default function ImportUpdateBatches({ payload, scope, tables, onResume, 
               </label>}
           </div>;
         })}
-        {!closed && (batch.canClose && !missing ? confirmation?.batch.digest === batch.digest
+        {!target && !closed && (batch.canClose && !missing ? confirmation?.batch.digest === batch.digest
           ? <div className="batch-import-copy-status">
             <strong>{batch.started ? '确认结束本批并按当前数据恢复判断？' : '确认放弃本批未写入的预演？'}</strong>
             <span>保留已写入的表（{items(true)}）的当前数据。其余表（{items(false)}）不变，旧预演失效。其他批次仍需单独核对。</span>

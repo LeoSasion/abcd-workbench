@@ -754,7 +754,10 @@ function assertExportFeedbackOwner() {
   props.onRetry();
   assert.deepEqual(actions, ['cancel', 'retry']);
 
-  for (const [name, source] of [['DashboardDrilldownPanel.tsx', drilldownSection], ['ViewWorkspace.tsx', viewSection]]) {
+  const pivot = fs.readFileSync(path.join(projectRoot, 'frontend/src/PivotViewWorkspace.tsx'), 'utf8');
+  for (const [name, source] of [
+    ['DashboardDrilldownPanel.tsx', drilldownSection], ['ViewWorkspace.tsx', viewSection], ['PivotViewWorkspace.tsx', pivot],
+  ]) {
     const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true);
     const resolveImport = (module, exported) => {
       const declaration = file.statements.find((statement) => ts.isImportDeclaration(statement)
@@ -765,10 +768,17 @@ function assertExportFeedbackOwner() {
     };
     const activeStatus = resolveImport('./operationStatus', 'isActiveOperationStatus');
     const feedback = resolveImport('./OperationFeedback', 'ExportOperationFeedback');
+    const toolbar = resolveImport('./ViewExports', 'ViewExports');
     const activeRequests = new Set();
     const feedbackRequests = [];
     function visit(node) {
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === activeStatus) {
+      if (ts.isJsxSelfClosingElement(node) && ts.isIdentifier(node.tagName) && node.tagName.text === toolbar) {
+        const busy = node.attributes.properties.find(p => ts.isJsxAttribute(p) && p.name.getText(file) === 'busy');
+        const value = busy?.initializer?.expression;
+        assert.ok(value && ts.isPropertyAccessExpression(value) && value.name.text === 'active');
+        activeRequests.add(value.expression.getText(file));
+      }
+      if (!toolbar && ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === activeStatus) {
         const status = node.arguments[0];
         if (status && ts.isPropertyAccessExpression(status) && status.name.text === 'status') {
           activeRequests.add(status.expression.getText(file));

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { currentTicket, saveFollowup, type Followup, type FollowupRow, type FollowupAction, type Method } from './reviewFollowupApi';
 import { applyReceipt, followupCounts, normalizeEntry, queueLabels, queueOf, reviewState, type Choice, type Queue } from './reviewActions';
-import { actionList, actionScope, basisChange, dimension, dimensions } from './reviewHandoff';
+import { actionList, actionScope, basisChange, dimension, dimensions, objectLabel } from './reviewHandoff';
 import { lookupReceipt } from './reviewRecoveryApi';
 import { ActionNotes, ActionTimeline, EntryFields } from './ReviewActionDetails';
 import ReviewExecution from './ReviewExecution';
@@ -70,7 +70,8 @@ export default function ReviewFollowup({ data, report, scope, name, readOnly, re
     abort.current?.abort(); reading.current++; pending.current = undefined;
   }, [scope.workspaceKey, scope.userWorkspaceKey, data, readOnly, revision]);
   function resetFilters(selected?: Target) {
-    setTarget(selected); setFilter(''); setQuery(''); setQueue(undefined);
+    setTarget(selected); setFilter(''); setQuery('');
+    if (!selected) setQueue(undefined);
   }
   useEffect(() => { if (focus) resetFilters(focus); }, [focus]);
   useEffect(() => { if (focusCenter) { resetFilters(); heading.current?.focus(); } }, [focusCenter]);
@@ -78,7 +79,6 @@ export default function ReviewFollowup({ data, report, scope, name, readOnly, re
   const current = snapshot?.source === data ? snapshot.result : data;
   const { active, history, suggestions } = current;
   const all = [...active, ...suggestions, ...history];
-  const counts = followupCounts(current);
   const editable = data.saved && !readOnly && !!revision && isCurrentWorkspaceRequestScope(scope);
   const openCount = active.length;
   const uncertain = recovery?.kind === 'unknown', stale = recovery?.kind === 'stale';
@@ -89,11 +89,7 @@ export default function ReviewFollowup({ data, report, scope, name, readOnly, re
     onHold(true);
     return () => onHold(false);
   }, [held, onHold]);
-  function label(row: FollowupRow) {
-    const ambiguous = row.objectKey && all.some(item => item.objectKey && item.objectKey !== row.objectKey
-      && item.objectType === row.objectType && item.objectName === row.objectName);
-    return row.label + (ambiguous ? ' · 标识 ' + row.objectKey?.slice(-8) : '');
-  }
+  const label = (row: FollowupRow) => objectLabel(row, all);
   function eligible(row: FollowupRow, method?: Method, observe = false) {
     if (!editable) return false;
     const ticket = currentTicket(row, revision, method, observe);
@@ -269,7 +265,9 @@ export default function ReviewFollowup({ data, report, scope, name, readOnly, re
   const term = query.trim().toLowerCase();
   const visible = (row: FollowupRow) => target ? row.objectKey === target.objectKey && row.kind === target.kind
     : (!filter || filter === dimension(row)) && [label(row), row.currentObjectName, row.objectName].join(' ').toLowerCase().includes(term);
-  const opened = active.filter(row => (!queue || queueOf(row) === queue) && visible(row));
+  const matched = active.filter(visible);
+  const counts = followupCounts({ ...current, active: matched });
+  const opened = queue ? matched.filter(row => queueOf(row) === queue) : matched;
   const available = queue ? [] : suggestions.filter(visible), ended = queue ? [] : history.filter(visible);
   const filtered = !!(target || filter || term || queue);
   const listed = [...opened, ...available, ...ended];
@@ -290,7 +288,7 @@ export default function ReviewFollowup({ data, report, scope, name, readOnly, re
     {data.saved && !recovery && <div className="review-actions rf-center" role="group" aria-label="今日待办中心">
       <b>今日待办中心</b>
       {(Object.keys(queueLabels) as Queue[]).map(key => <Button key={key} size="small"
-        aria-pressed={queue === key} onClick={() => { resetFilters(); setQueue(key === queue ? undefined : key); }}>
+        aria-pressed={queue === key} onClick={() => setQueue(key === queue ? undefined : key)}>
         {queueLabels[key]} {counts[key]}</Button>)}
       {queue && <Button size="small" onClick={() => resetFilters()}>查看全部跟进</Button>}
     </div>}
@@ -340,7 +338,7 @@ export default function ReviewFollowup({ data, report, scope, name, readOnly, re
           history[0]?.key, history.length])} scope={scope} revision={revision} initial={archive} />
       </Suspense>}
     </div>}
-    {!queue && data.saved && !!data.experience?.length && <ReviewExperience items={data.experience}
+    {!queue && data.saved && !!current.experience?.length && <ReviewExperience items={current.experience} report={report} readOnly={readOnly}
       suggestions={editable && data.recheck ? suggestions.filter(row => eligible(row)) : []} disabled={locked}
       onUse={(row, method) => select(row, method)} />}
     {openCount >= 20 && <small>已达 20 项，请结束已处理事项并重新计算。</small>}

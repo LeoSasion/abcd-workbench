@@ -1,14 +1,14 @@
-import type { Followup, FollowupRow } from './reviewFollowupApi';
+import type { Followup, FollowupRow as Row } from './reviewFollowupApi';
 import { lastObservation, queueLabels, queueOf, reviewState } from './reviewActions';
 
 export type Selection = Pick<Followup, 'active' | 'history'>;
 export const dimensions = { all: '整体', product: '商品', shop: '店铺', host: '主播' };
-export const dimension = (row: FollowupRow) => row.objectType ?? (row.kind === 'shop' ? 'shop' : 'all');
-export const actionScope = (row: FollowupRow) => ({
+export const dimension = (row: Row) => row.objectType ?? (row.kind === 'shop' ? 'shop' : 'all');
+export const actionScope = (row: Row) => ({
   all: '全部店铺', product: '商品按全部店铺汇总', shop: '单店', host: '同店主播的全部商品',
 })[dimension(row)];
-const issue = (row: FollowupRow, data?: Followup) => row.basisIssue || (row.key && data?.recheck?.[row.key]);
-export function basisChange(row: FollowupRow, data?: Followup) {
+const issue = (row: Row, data?: Followup) => row.basisIssue || (row.key && data?.recheck?.[row.key]);
+export function basisChange(row: Row, data?: Followup) {
   const held = issue(row, data);
   return [row.changedBase == null ? ''
     : '来源已变化，' + (row.execution ? '执行' : '') + (!data || data.history.includes(row) ? '基准期结案时重算为 ' : '基准期现为 ')
@@ -16,32 +16,34 @@ export function basisChange(row: FollowupRow, data?: Followup) {
     row.revisedComparison, held && held + '。不计入可比经验。'].filter(Boolean).join(' ');
 }
 
-function same(a: FollowupRow, b: FollowupRow) {
+function same(a: Row, b: Row) {
   return dimension(a) === dimension(b) && (a.objectKey ?? a.shop) === (b.objectKey ?? b.shop);
 }
 
-export function summaryOptions(data: Followup, selection?: Selection) {
-  const options: { value: string; label: string; rows?: Selection }[] = [];
-  if (selection) {
-    const current = [...selection.active, ...selection.history];
-    const single = current.length && current.every(row => same(row, current[0]));
-    options.push({ value: 'filtered', label: single ? '当前对象' : '当前筛选', rows: selection });
-  }
-  options.push({ value: 'all', label: '全部跟进' });
-  if (!selection) {
-    const entries = [...data.active, ...data.history];
-    entries.forEach((item, i) => {
-      const matches = (other: FollowupRow) => same(item, other);
-      if (entries.findIndex(matches) !== i) return;
-      const rows = { active: data.active.filter(matches), history: data.history.filter(matches) };
-      const label = dimensions[dimension(item)] + ' · ' + (item.objectName || item.shop || '全部店铺');
-      options.push({ value: String(i), label, rows });
-    });
-  }
+export function objectLabel(row: Row, all: Row[], name = row.label) {
+  return row.objectKey && all.some(r => r.objectKey && r.objectKey !== row.objectKey
+    && r.objectType === row.objectType && r.objectName === row.objectName)
+    ? name + ' · 标识 ' + row.objectKey.slice(-8) : name;
+}
+
+export function summaryOptions(data: Followup, rows?: Selection) {
+  const options: { value: string; label: string; rows?: Selection }[] = [{ value: 'all', label: '全部跟进' }];
+  const { active, history } = rows ?? data;
+  const all = [...active, ...history];
+  if (rows) {
+    const single = all.length && all.every(r => same(r, all[0]));
+    options.unshift({ value: 'filtered', label: single ? '当前对象' : '当前筛选', rows });
+  } else all.forEach((r, i) => {
+    const match = (other: Row) => same(r, other);
+    if (all.findIndex(match) !== i) return;
+    const name = dimensions[dimension(r)] + ' · ' + (r.objectName || r.shop || '全部店铺');
+    options.push({ value: String(i), label: objectLabel(r, all, name),
+      rows: { active: active.filter(match), history: history.filter(match) } });
+  });
   return options;
 }
 
-export function handoffDates(row: FollowupRow) {
+export function handoffDates(row: Row) {
   const basis = row.execution ?? row;
   const awaiting = row.awaitingReview || !row.endDate;
   return {
@@ -53,7 +55,7 @@ export function handoffDates(row: FollowupRow) {
   };
 }
 
-export function actionList(rows: FollowupRow[], data: Followup, label: (r: FollowupRow) => string, status: (r: FollowupRow) => string) {
+export function actionList(rows: Row[], data: Followup, label: (r: Row) => string, status: (r: Row) => string) {
   return rows.map(row => {
     const active = data.active.includes(row), offer = data.suggestions.includes(row);
     const dates = handoffDates(row);

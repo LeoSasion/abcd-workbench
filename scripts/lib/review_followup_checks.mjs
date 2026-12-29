@@ -39,12 +39,16 @@ const find = (tree, type, term = '') => nodes(tree).find(n => n.type === type &&
 const button = (tree, label) => nodes(tree).find(n => n.type === 'button' && text(n) === label)?.props;
 const change = (input, value) => input.onChange({ target: { value } });
 
-function checkExperience(load) {
+async function checkExperience(load) {
   const hooks = createHookFixture();
-  const Library = load('ReviewExperience.tsx', {
-    react: hooks.react, 'react/jsx-runtime': { jsx, jsxs: jsx },
+  const deps = {
+    react: { ...hooks.react, lazy: () => 'evidence', Suspense: 'suspense' },
+    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
+    './reviewHandoff': load('reviewHandoff.ts', { './reviewActions': load('reviewActions.ts') }),
     './Button': { __esModule: true, default: 'button' },
-  }).default;
+  };
+  const Held = load('ReviewHeld.tsx', deps);
+  const Library = load('ReviewExperience.tsx', { ...deps, './ReviewHeld': { __esModule: true, default: 'held' } }).default;
   const item = { ...v2, kind: base.kind, task: method.task, total: 7, objects: 3, improved: 2, stable: 1, worsened: 3, unavailable: 1 };
   const calls = [];
   function render(suggestions, entry = item, disabled = false) {
@@ -67,6 +71,30 @@ function checkExperience(load) {
   assert.equal(calls.length, 0);
   button(render([two, one]), '核对并复用').onClick();
   assert.deepEqual(calls, [[one, one.options[0]]]);
+  hooks.reset();
+  const report = { operation: { operationKey: 'review' }, decision: { cards: [{ key: base.kind }] } };
+  const group = { ...item, heldKey: 'group-only', held: '复核期数值已变化', improved: 0 };
+  const props = find(Library({ items: [group], suggestions: [], report, readOnly: true }), 'held');
+  const held = () => hooks.render(() => Held.default(props));
+  button(held(), '查看受影响结案').onClick();
+  const pane = find(held(), 'evidence');
+  assert.equal(pane.report, report);
+  assert.equal(pane.readOnly, true);
+  assert.deepEqual(pane.initial, { action: 'held', group: group.heldKey, page: 1 });
+  const rows = ['first', 'second'].map(key => ({ ...host, key, checked: '2026-04-16', issue: group.held }));
+  const details = text(Held.HeldRecords({ data: { rows, total: 2 } }));
+  assert.match(details, /甲主播.*编号 first.*原判断 改善.*复核期数值已变化.*基准期 2026-04-13.*复核期 2026-04-15.*编号 second/);
+  const operation = { ...scope, operationKey: 'query', status: 'succeeded' };
+  const result = { ...pane.initial, operation, metric: base.kind, pageSize: 20, rows, total: 2 };
+  const api = load('reviewEvidenceApi.ts', { './apiClient': { postJson: async (_, payload) => {
+    assert.equal(payload.group, group.heldKey);
+    assert.ok(!('path' in payload));
+    return result;
+  } } });
+  const run = () => api.fetchReviewEvidence({ ...report, operation: scope }, base.kind, pane.initial, operation);
+  assert.equal(await run(), result);
+  result.group = 'other';
+  await assert.rejects(run, /回执与当前复盘不一致/);
 }
 
 async function checkActionSummary(load, actions) {
@@ -131,6 +159,10 @@ async function checkActionSummary(load, actions) {
   assert.match(scopedText(), /全部跟进.*进行中 2 项.*最近结束 1 项/);
   assert.match(scopedText(), /乙主播/);
   assert.doesNotMatch(scopedText(), /内部说明|保留目标/);
+  hooks.reset();
+  const empty = hooks.render(() => summary.default({ data, report, selection: { active: [], history: [] } }));
+  assert.ok(button(empty, '复制行动摘要').disabled && button(empty, '导出行动摘要').disabled);
+  assert.doesNotMatch(find(empty, 'textarea').value, /甲主播|乙主播|旧商品|内部说明/);
   const done = { ...row, execution: { ...row, recorded: '2026-04-15', start: '2026-04-14', end: '2026-04-14',
     due: '2026-04-17', base: '8' }, checked: '2026-04-17', nextReview: '2026-04-18',
     startDate: '2026-04-16', endDate: '2026-04-16', change: '4' };
@@ -242,7 +274,7 @@ async function checkClosedPages(load) {
 
 export async function checkReviewFollowup(load) {
   await checkClosedPages(load);
-  checkExperience(load);
+  await checkExperience(load);
   const actions = load('reviewActions.ts');
   await checkActionSummary(load, actions);
   const hooks = createHookFixture();
@@ -614,4 +646,33 @@ export async function checkReviewFollowup(load) {
   assert.equal(csv.at(-1)[0].复核时名称, '甲新名');
   button(filtered, '查看全部').onClick();
   assert.equal(find(draw(), 'handoff').selection, undefined);
+
+  const twin = { ...watch, objectKey: 'same-name', key: 'another', currentObjectName: '别名' };
+  const mixed = { active: [watch, twin, { ...watch, objectType: 'product', objectKey: 'product' }, active[1]], history };
+  const search = () => nodes(draw()).find(n => n.props.type === 'search').props;
+  for (const reverse of [false, true]) {
+    start(mixed, { report: {} });
+    if (reverse) button(draw(), '已逾期 3').onClick();
+    change(find(draw(), 'select', '全部对象'), 'host');
+    change(search(), '甲新名');
+    if (!reverse) button(draw(), '已逾期 1').onClick();
+    assert.deepEqual(find(draw(), 'handoff').selection, { active: [watch], history: [] });
+    button(draw(), '导出跟进清单').onClick();
+    assert.equal(csv.at(-1).length, 1);
+    assert.match(csv.at(-1)[0].对象, /标识 host-1/);
+    button(draw(), '暂停比较 0').onClick();
+    assert.deepEqual(find(draw(), 'handoff').selection, { active: [], history: [] });
+    assert.ok(button(draw(), '导出跟进清单').disabled);
+    assert.equal(search().value, '甲新名');
+    button(draw(), '暂停比较 0').onClick();
+    assert.equal(find(draw(), 'select', '全部对象').value, 'host');
+    assert.deepEqual(find(draw(), 'handoff').selection.active, [watch]);
+  }
+  start(mixed, { report: {}, focus: { kind: twin.kind, objectKey: twin.objectKey } });
+  button(draw(), '已逾期 1').onClick();
+  assert.deepEqual(find(draw(), 'handoff').selection.active, [twin]);
+  props.focus = { kind: active[1].kind, objectKey: active[1].objectKey };
+  draw();
+  assert.equal(button(draw(), '已逾期 0')['aria-pressed'], true);
+  assert.deepEqual(find(draw(), 'handoff').selection.active, []);
 }

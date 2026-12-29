@@ -9,7 +9,9 @@ from copy import deepcopy
 from bi_metadata import read_registered_table_keys
 from deterministic_json import compact_sorted_json, sha256_compact_sorted_json
 from field_equivalence_store import EquivalenceStore, TABLE as SOURCES
-from import_job_runtime import ImportRuntimeConflict, ImportRuntimeError, ImportRuntimeNotFound, update_import_job
+from import_job_runtime import (
+    ImportRuntimeConflict, ImportRuntimeError, ImportRuntimeNotFound, import_job_preview_is_expired, update_import_job,
+)
 from import_job_schema import IMPORT_ACTIVE_STATUSES, IMPORT_EXECUTION_JOB_TABLE, IMPORT_JOB_STATUSES
 from relationship_tools import RELATIONSHIP_REFERENCE_TABLES
 from workspace_database import database_table_names
@@ -160,7 +162,7 @@ def _batches(db, *, member=None, batch_key=None, started_only=False, tables=None
         members AS (SELECT b.*, unnest(map_entries(jobs::JSON::MAP(VARCHAR, VARCHAR))) AS k FROM batches b),
         entries AS (SELECT m.*, k.key AS target, k.value AS job FROM members m)
         SELECT e.batch_key, e.started, e.closed_request, e.closed_digest, e.target, e.job,
-               j."状态", e.member_key, e.member_role
+               j."状态", j."过期时间", e.member_key, e.member_role
         FROM entries e LEFT JOIN "{IMPORT_EXECUTION_JOB_TABLE}" j
           ON j."任务键" COLLATE "binary"=e.job AND j."目标表键" COLLATE "binary"=e.target
           AND j."用户工作区键" COLLATE "binary"=e.owner_key AND j."沙盒工作区键" COLLATE "binary"=e.workspace_key
@@ -170,11 +172,15 @@ def _batches(db, *, member=None, batch_key=None, started_only=False, tables=None
         {pending}
         ORDER BY e.created DESC, e.batch_key, e.target''', args).fetchall()
     grouped = {}
-    for key, started, closed, digest, table, job, status, actor, role in rows:
+    for key, started, closed, digest, table, job, status, expiry, actor, role in rows:
         batch = grouped.setdefault(key, dict(batchKey=key, started=started, completed=0, items=[], member=(actor, role)))
         if closed:
             batch.update(closed=True, requestKey=closed, digest=digest)
         state = status if status in IMPORT_JOB_STATUSES else "unknown" if job else "unplanned"
+        # A sealed preview can expire before the background cleanup persists
+        # the transition. Apply the same effective state as the read-only receipt.
+        if import_job_preview_is_expired({"status": state, "expiresAt": expiry}):
+            state = "preview-stale"
         batch["items"].append(dict(tableKey=table, jobKey=job, status=state))
         batch["completed"] += int(state == "succeeded")
     for batch in grouped.values():
@@ -218,6 +224,11 @@ def update_batches(db, bindings=None):
     if cache is not None:
         cache[key] = deepcopy(result)
     return result
+
+
+def pending_digests(db):
+    """Started batches only. Their digests include scoped job identities and status, never table contents."""
+    return [batch["digest"] for batch in _batches(db, started_only=True)]
 
 
 def pending_updates(db, bindings):

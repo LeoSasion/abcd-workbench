@@ -49,7 +49,7 @@ async function checkDialogWidth(page, selector) {
     await page.waitForFunction(() => document.documentElement.dataset.biViewportMode === 'responsive');
   }
 }
-async function checkActions(page, title, mode) {
+async function checkActions(page, title, mode, classic) {
   const button = name => page.getByRole('button', { name, exact: true }).first();
   async function download(name, include) {
     const [file] = await Promise.all([page.waitForEvent('download'), button(name).click()]);
@@ -90,6 +90,17 @@ async function checkActions(page, title, mode) {
     await button('按店铺').click();
     await page.screenshot({ path: path.join(output, mode + '-经营跟进.png') });
     await checkDialogWidth(page, '.apparel-report');
+    const bench = classic.locator('.daily-workbench');
+    if (mode === 'studio') {
+      // A different tab keeps its pending summary. Close the task in Studio
+      // before switching plans, with the original bindings and counts intact.
+      await classic.locator('.left-rail .rail-button[title="工作流"]').click();
+      await classic.getByRole('button', { name: /^日常复盘/ }).first().click();
+      const daily = classic.getByRole('dialog', { name: '日常复盘' });
+      await daily.getByRole('button', { name: '结束跟进', exact: true }).first().waitFor();
+      await daily.getByRole('button', { name: '关闭', exact: true }).first().click();
+      await bench.getByText(/待处理 .* 1|待处理 1/).waitFor();
+    }
     await button(action).click();
     await button('确认' + action).click();
     if (mode === 'classic') {
@@ -101,6 +112,10 @@ async function checkActions(page, title, mode) {
     } else {
       await page.locator('.rf-list p[role="status"]').waitFor();
       await download('导出跟进清单', '已结束');
+      await classic.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await bench.getByText(/数据、日期或方案需重新核对/).waitFor();
+      assert.equal(await bench.getByRole('table').count(), 0);
+      assert.equal(await bench.getByText(/待处理 /).count(), 0);
     }
     await button('调整方案').click();
     await page.getByLabel('业务来源').selectOption('platform');
@@ -236,7 +251,7 @@ try {
       await waitMode(page, mode);
       await page.screenshot({ path: path.join(output, mode + '-' + title + '.png') });
       if (seeded) {
-        try { await checkActions(page, title, mode); }
+        try { await checkActions(page, title, mode, classic); }
         catch (error) {
           await page.screenshot({ path: path.join(output, 'failure.png') });
           console.error(output, (await page.locator('[role="dialog"]').first().innerText({ timeout: 800 }).catch(() => '')).slice(0, 350));

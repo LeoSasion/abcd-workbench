@@ -308,16 +308,49 @@ def exercise(root, control, url):
     assert report["review"]["mode"] == "latest" and report["previous"]["analysisWindow"]
     assert "tracking" not in report
     assert report["followup"]["saved"] and not report["followup"]["suggestions"]
+    def access():
+        return request(role="viewer", route=ROUTE + "?access=1")
+
+    before = access()
+    assert report["freshness"] == before["freshness"] and before["revision"] == first["revision"]
+    assert before["freshness"] != request(route=ROUTE + "?access=1")["freshness"]
+    with workspace_database(store.descriptor, project_root=ROOT, purpose="review-independent-events") as db:
+        for index, (who, where, status) in enumerate((
+            ("other", sandbox, "success"), (owner, "other", "success"), (owner, sandbox, "failed"),
+        )):
+            record_audit_event(db, request_key=f"independent-event-{index}", user_workspace_key=who,
+                               workspace_key=where, actor="fixture", role="editor", source="frontend",
+                               object_type="data-source-import", object_key=bindings["aftersalesHeader"],
+                               action="replace", status=status)
+        db.commit()
+    assert before == access()
+    for mapping in ("talent-map", "talent"):
+        with workspace_database(store.descriptor, project_root=ROOT, purpose="review-host-change") as db:
+            record_audit_event(db, request_key="host-change-" + mapping, user_workspace_key=owner,
+                               workspace_key=sandbox, actor="fixture", role="editor", source="frontend",
+                               object_type=mapping, object_key="host", action="update")
+            db.commit()
+        changed = access()
+        assert changed["freshness"] != before["freshness"] and changed["revision"] == before["revision"]
+        before = changed
     # The last snapshot is deliberately quiet. Move the synthetic returns to that day.
     with workspace_database(store.descriptor, project_root=ROOT, purpose="review-followup-fixture") as db:
         db.execute(f'UPDATE {quote_identifier(bindings["aftersalesHeader"])} SET modified=?',
                    [report["review"]["asOf"]])
+        record_audit_event(db, request_key="same-count-update", user_workspace_key=owner, workspace_key=sandbox,
+                           actor="fixture", role="editor", source="frontend", object_type="data-source-import",
+                           object_key=bindings["aftersalesHeader"], action="replace")
         db.commit()
+    updated = access()
+    assert updated["freshness"] != before["freshness"] and updated["revision"] == first["revision"]
     active_report = request(review, route="/api/apparel-metrics", role="viewer")
+    assert active_report["freshness"] == updated["freshness"] and active_report["rowCounts"] == report["rowCounts"]
     for card in active_report["decision"]["cards"]:
         assert card["value"] == card["current"] == active_report["metrics"][card["key"]]
         assert card["items"] and card["currentDays"] == 1
     stale = exercise_followups(request, scope, review, active_report["followup"])
+    after = access()
+    assert after["freshness"] != updated["freshness"] and after["revision"] == updated["revision"]
     # Legacy rows can still be closed. Recalculation never rewrites older outcomes.
     old_closed = request(review, route="/api/apparel-metrics")["followup"]["history"][0]
     legacy = dict(kind="shop", shop="archived", key="legacy-shop", label="店铺净销量 · archived", base="2", unit="件",

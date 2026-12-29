@@ -214,13 +214,19 @@ assert.ok(reused.duplicates.has('both') && !reused.ready);
     bindings: { orders: 'orders', sales: 'sales', funds: 'cash' }, review: 'yesterday',
   } };
   let planReads = 0, failedRead = false, override, failedCalculation, refreshActive, currentRole = 'editor';
+  const tab = new EventTarget();
+  const access = { readPlanAccess: async () => ({ ...shared, ...scope, memberKey: 'fixture', role: currentRole, freshness: 'current' }) };
+  const freshness = loadImportModel('useReviewFreshness.ts', {
+    react: React, './reviewRecoveryApi': access,
+  }, { window: tab, document: tab });
   const Daily = loadImportModel('DailyReview.tsx', {
+    './useReviewFreshness': freshness,
     react: { ...React, ...hooks.react }, 'react/jsx-runtime': require('react/jsx-runtime'),
     './InterfaceMode': {}, './DecisionBrief': { __esModule: true, default: 'brief' }, './studio/SalesBridge': {},
     './AppDialogFrame': { AppDialogFrame: 'dialog' }, './Button': { __esModule: true, default: 'button' },
     './ApparelReport': { ApparelSources: 'sources' }, './apparelModel': reportModel.exports,
     './DailyWorkbench': workbench, './reviewReadiness': readiness,
-    './reviewRecovery': {}, './reviewRecoveryApi': { readPlanAccess: async () => ({ ...shared, ...scope, memberKey: 'fixture', role: currentRole }) },
+    './reviewRecovery': {}, './reviewRecoveryApi': access,
     './ReviewPlanChanges': { __esModule: true, default: 'confirm-plan', PlanDiff: 'plan-diff' },
     './ReviewQuestions': questions, './apparelReview': { modes: { latest: '最近快照日', last7: '近 7 天' } },
     './reviewTracking': { ruleInputs: () => ({}), parseRules: () => ({ rules: {}, changes: [], valid: true }) },

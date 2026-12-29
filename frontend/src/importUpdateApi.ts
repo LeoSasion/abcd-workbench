@@ -23,7 +23,7 @@ export type ImportUpdateBatch = {
 };
 
 export type ImportReceipt = Pick<PersistentImportJob, 'userWorkspaceKey' | 'workspaceKey' | 'tableKey' | 'jobKey'
-  | 'action' | 'status' | 'updatedAt' | 'message'>;
+  | 'action' | 'status' | 'updatedAt' | 'message'> & { batchKey?: string };
 
 export type UpdateGap = {
   gapKey: string;

@@ -60,7 +60,7 @@ export function applyReceipt(data: Followup, choice: Choice): Followup {
     return { ...data, active: data.active.map(item => item === row ? updated : item) };
   }
   if (row.ticket?.action === 'close') {
-    return { ...data, active: data.active.filter(item => item !== row),
+    return { ...data, experience: undefined, active: data.active.filter(item => item !== row),
       history: [{ ...saved, remeasured: undefined }, ...data.history].slice(0, 6) };
   }
   const entry = normalizeEntry(choice.entry);

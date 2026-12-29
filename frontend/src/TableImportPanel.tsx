@@ -14,7 +14,7 @@ import type { ImportNavigation } from './ImportAnalysis';
 import { ImportUpdateChoices } from './ImportUpdateChoices';
 import ImportReservation from './ImportReservation';
 import { formatCompactNumber } from './dashboardModel';
-import { jobActionLabel, type ImportRetryPreset } from './importJobModel';
+import { jobActionLabel, type ImportEntry, type ImportRetryPreset } from './importJobModel';
 import { IMPORT_CONFLICT_OPTIONS, IMPORT_MODE_OPTIONS } from './importOptions';
 import { ImportTaskError, OperationFeedback } from './OperationFeedback';
 import { handleTabListKeyDown } from './tabKeyboardNavigation';
@@ -79,7 +79,7 @@ export function TableImportPanel({
   navigation: ImportNavigation;
   onClose: () => void;
   onExitBlockedChange: (blocked: boolean) => void;
-  importPreset: ImportRetryPreset | null;
+  importPreset: ImportEntry | null;
 }) {
   const studio = useStudio();
   const [importEntryMode, setImportEntryMode] = useState<'file' | 'connector'>('file');
@@ -88,7 +88,8 @@ export function TableImportPanel({
   const [batchFolderSelection, setBatchFolderSelection] = useState<BatchFolderSelection | null>(null);
   const [updates, setUpdates] = useState<{ files: File[]; scope: WorkspaceRequestScope; resume?: ResumeUpdate } | null>(null);
   const [restored, setRestored] = useState<ImportRetryPreset | null>(null);
-  const importPreset = preset ?? restored;
+  const target = preset && 'member' in preset ? preset : undefined;
+  const importPreset = preset && !('member' in preset) ? preset : restored;
   const [fileDraft, setImportFile] = useState<{ file: File; scope?: WorkspaceRequestScope } | null>(null);
   const [reviewRevision, setReviewRevision] = useState(0);
   const importFile = fileDraft?.file ?? null;
@@ -103,7 +104,7 @@ export function TableImportPanel({
   const unresolvedTask = importTask.active || outcomeUnknown;
   const [refreshedJob, setRefreshedJob] = useState('');
   const preparedFromServer = Boolean(importPreset?.resumeSealedPreview && importTask.phase === 'preview-ready');
-  const fileSelectionLocked = unresolvedTask || preparedFromServer;
+  const fileSelectionLocked = unresolvedTask || preparedFromServer || !!target;
   const importExitBlocked = unresolvedTask || batchExitBlocked;
   const lastGlobalError = useRef('');
   const resetImportTaskForFile = importTask.resetForFile;
@@ -364,15 +365,10 @@ export function TableImportPanel({
     const canDirect = canSubmit && uncertaintyMatchesCurrentSpec
       && (!outcomeUnknown || importTask.intent !== 'preview') && !needsPreview
       && !(previewMatchesCurrentSpec && importMode === 'merge' && importPreview?.customRulePreview?.mergePlan?.willAbort);
-    const taskOperationStatus: OperationStatus = importTask.active
-      ? 'running'
-      : importTask.phase === 'failed' || importTask.phase === 'preview-stale'
-        ? 'failed'
-        : importTask.phase === 'canceled'
-          ? 'canceled'
-          : importTask.phase === 'succeeded' || importTask.phase === 'preview-ready'
-            ? 'succeeded'
-            : 'idle';
+    const { phase } = importTask;
+    const taskOperationStatus: OperationStatus = importTask.active ? 'running'
+      : phase === 'failed' || phase === 'preview-stale' ? 'failed'
+      : phase === 'canceled' ? phase : phase === 'succeeded' || phase === 'preview-ready' ? 'succeeded' : 'idle';
     const operation = envelope?.operation;
     const taskOperationReceipt = operation
       ? {
@@ -389,6 +385,14 @@ export function TableImportPanel({
           onRefreshDashboardData={onRefreshDashboardData} />
       </Suspense>
     );
+    const idle = !batchFlowOpen && !importExitBlocked && !importPreset && !importFile && memberRole !== 'viewer';
+    const batches = idle && displayedScope && <Suspense fallback={null}>
+      <LazyImportUpdateBatches key={getPayloadRequestScopeKey(payload) + memberRole} isOwner={memberRole === 'owner'}
+        payload={payload} scope={displayedScope} tables={tableModules} onResume={setRestored} target={target}
+        onReplace={(file, resume) => setUpdates({ files: [file], scope: displayedScope, resume })}
+        onRefresh={onRefreshDashboardData} />
+    </Suspense>;
+    if (target && !restored) return batches || <p role="alert">请返回复盘核对权限。</p>;
     return (
       <div className="sheet-stack import-flow">
         <div className="import-entry-tabs" role="tablist" aria-label="数据源导入方式" onKeyDown={handleTabListKeyDown}>
@@ -406,7 +410,7 @@ export function TableImportPanel({
           </button>
           <button
             id="import-entry-connector-tab"
-            disabled={importExitBlocked || batchFlowOpen}
+            disabled={importExitBlocked || batchFlowOpen || !!target}
             type="button"
             role="tab"
             aria-selected={importEntryMode === 'connector'}
@@ -421,15 +425,8 @@ export function TableImportPanel({
         {importEntryMode === 'file' ? (
           <div id="import-entry-file-panel" role="tabpanel" aria-labelledby="import-entry-file-tab">
         <div className="sheet-banner">选择文件只保留在本地，不会自动上传或扫描。可直接导入，也可主动预演检测且不写入数据。</div>
-        {!batchFlowOpen && !importExitBlocked && !importPreset && !importFile && memberRole !== 'viewer'
-          && <ImportReservation key={memberRole} />}
-        {!batchFlowOpen && !importExitBlocked && !importPreset && !importFile && memberRole !== 'viewer'
-          && displayedScope && <Suspense fallback={null}>
-            <LazyImportUpdateBatches key={getPayloadRequestScopeKey(payload) + memberRole} isOwner={memberRole === 'owner'}
-              payload={payload} scope={displayedScope} tables={tableModules} onResume={setRestored}
-              onReplace={(file, resume) => setUpdates({ files: [file], scope: displayedScope, resume })}
-              onRefresh={onRefreshDashboardData} />
-          </Suspense>}
+        {idle && <ImportReservation key={memberRole} />}
+        {batches}
         {importPreset && (
           <div className="import-retry-banner">
             <strong>{importPreset.resumeSealedPreview ? '继续确认封存的导入计划' : '按历史任务重新导入'}</strong>
@@ -440,7 +437,7 @@ export function TableImportPanel({
                 : ` 请选择本地文件${importPreset.filename ? `：${importPreset.filename}` : ''}。`}
             </span>
             {envelope?.job.updateBatch && <span>属于 {envelope.job.updateBatch.tableKeys.length} 表更新批次 · {envelope.job.updateBatch.batchKey}。本次只确认当前表。</span>}
-            {restored && !preset && <Button disabled={unresolvedTask} onClick={() => {
+            {restored && <Button disabled={unresolvedTask} onClick={() => {
               if (unresolvedTask) return;
               resetFileSelection();
               setRestored(null);

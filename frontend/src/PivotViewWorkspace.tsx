@@ -13,7 +13,6 @@ import {
   IconClose,
   IconCopyStroked,
   IconDeleteStroked,
-  IconDownload,
   IconEdit,
   IconMoreStroked,
   IconPlus,
@@ -24,6 +23,7 @@ import { DashboardDrilldownPanel } from './DashboardDrilldownPanel';
 import type { DashboardDrilldownState } from './DashboardDrilldownPanel';
 import { DisclosureMenu } from './DisclosureMenu';
 import { useCsvDelivery } from './CsvHandoff';
+import { ViewExports } from './ViewExports';
 import { useOperationRequest } from './useOperationRequest';
 import { findTableModule, formatCompactNumber } from './dashboardModel';
 import { ExportOperationFeedback, QueryOperationFeedback } from './OperationFeedback';
@@ -83,17 +83,35 @@ export type PivotViewWorkspaceProps = {
   onSaveDrilldownView: (module: NavigationModule, config: Record<string, unknown>, name: string) => void;
 };
 
-export function viewActionsMenu(
-  view: TableViewConfig,
-  onRename: PivotViewWorkspaceProps['onRename'],
-  onDuplicate: PivotViewWorkspaceProps['onDuplicate'],
-  onDelete: PivotViewWorkspaceProps['onDelete'],
+export function renderViewToolbar(
+  { view, readOnly, onRename, onDuplicate, onDelete }: PivotViewWorkspaceProps,
+  { pivot, configOpen, setConfigOpen, hasDraftChanges, ready, savingConfig, saveDraftConfig, add }: {
+    pivot?: boolean; configOpen: boolean; setConfigOpen: React.Dispatch<React.SetStateAction<boolean>>;
+    hasDraftChanges: boolean; ready: boolean; savingConfig: boolean; saveDraftConfig: () => void; add: () => void;
+  },
 ) {
-  return <DisclosureMenu className="topbar-more-menu workspace-more-menu" label="打开视图更多操作" title="视图更多操作" summary={<><IconMoreStroked /><span>更多</span></>}>
-    <button type="button" onClick={() => onRename(view)}><IconEdit /><span>重命名</span></button>
-    <button type="button" onClick={() => onDuplicate(view)}><IconCopyStroked /><span>复制视图</span></button>
-    <button type="button" className="danger" onClick={() => onDelete(view)}><IconDeleteStroked /><span>删除视图</span></button>
-  </DisclosureMenu>;
+  const saveButton = <Button icon={<IconSaveStroked />} theme="solid" loading={savingConfig}
+    disabled={!hasDraftChanges || !ready} onClick={saveDraftConfig}>保存配置</Button>;
+  const toolbar = <div className="workspace-toolbar">
+    <div className="toolbar-title"><span>{pivot ? '透视视图' : '分析视图'}</span><h1>{view.name}</h1></div>
+    <div className="toolbar-actions">
+      {!readOnly && <>
+        <Button className={configOpen ? 'view-config-toggle active' : 'view-config-toggle'} icon={<IconEdit />}
+          aria-expanded={configOpen} aria-controls={pivot ? 'pivot-config-inspector' : 'view-config-inspector'}
+          onClick={() => setConfigOpen(value => !value)}>{pivot ? '透视配置' : '视图配置'}</Button>
+        <Button icon={<IconPlus />} onClick={add} disabled={hasDraftChanges || !ready}
+          title={hasDraftChanges ? (pivot ? '请先保存当前透视配置，再加入仪表盘' : '请先保存当前视图配置，再加入仪表盘')
+            : (pivot ? '把当前透视视图加入仪表盘' : '把当前保存视图作为明细表组件加入仪表盘')}>加入仪表盘</Button>
+        {saveButton}
+        <DisclosureMenu className="topbar-more-menu workspace-more-menu" label="打开视图更多操作" title="视图更多操作" summary={<><IconMoreStroked /><span>更多</span></>}>
+          <button type="button" onClick={() => onRename(view)}><IconEdit /><span>重命名</span></button>
+          <button type="button" onClick={() => onDuplicate(view)}><IconCopyStroked /><span>复制视图</span></button>
+          <button type="button" className="danger" onClick={() => onDelete(view)}><IconDeleteStroked /><span>删除视图</span></button>
+        </DisclosureMenu>
+      </>}
+    </div>
+  </div>;
+  return { toolbar, saveButton };
 }
 
 function moveItem<T>(items: T[], from: number, to: number): T[] {
@@ -104,17 +122,8 @@ function moveItem<T>(items: T[], from: number, to: number): T[] {
   return next;
 }
 
-export function PivotViewWorkspace({
-  payload,
-  view, viewDrafts,
-  readOnly = false,
-  onRename,
-  onDuplicate,
-  onAddToDashboard,
-  onSaveConfig,
-  onDelete,
-  onSaveDrilldownView,
-}: PivotViewWorkspaceProps) {
+export function PivotViewWorkspace(props: PivotViewWorkspaceProps) {
+  const { payload, view, viewDrafts, readOnly = false, onAddToDashboard, onSaveConfig, onSaveDrilldownView } = props;
   const { allFields, fieldLabels } = useMemo(() => getPivotFieldPresentation(payload, view.tableKey), [payload, view.tableKey]);
   const { dimensionFields, measureFields, suggestedMeasure } = useMemo(() => getPivotFieldOptions(payload, view.tableKey), [payload, view.tableKey]);
   const calculatedFieldConfigs = useMemo(
@@ -311,36 +320,13 @@ export function PivotViewWorkspace({
   }
 
   const usedDimensionFields = [...draftDefinition.rows.map((group) => group.field), ...draftDefinition.columns.map((group) => group.field)];
-  const saveButton = <Button icon={<IconSaveStroked />} theme="solid" loading={savingConfig} disabled={!hasDraftChanges || !query.result} onClick={saveDraftConfig}>保存配置</Button>;
+  const { toolbar, saveButton } = renderViewToolbar(props, {
+    pivot: true, configOpen, setConfigOpen, hasDraftChanges, ready: !!query.result, savingConfig, saveDraftConfig,
+    add: () => onAddToDashboard(view, 'pivot', allFields.length),
+  });
   return (
     <section className="source-workspace view-workspace pivot-view-workspace" {...(savingConfig ? { inert: '', 'aria-busy': true } : {})}>
-      <div className="workspace-toolbar">
-        <div className="toolbar-title">
-          <span>透视视图</span>
-          <h1>{view.name}</h1>
-        </div>
-        <div className="toolbar-actions">
-          {!readOnly && <Button
-            className={configOpen ? 'view-config-toggle active' : 'view-config-toggle'}
-            icon={<IconEdit />}
-            aria-expanded={configOpen}
-            aria-controls="pivot-config-inspector"
-            onClick={() => setConfigOpen((value) => !value)}
-          >
-            透视配置
-          </Button>}
-          {!readOnly && <Button
-            icon={<IconPlus />}
-            onClick={() => onAddToDashboard(view, 'pivot', allFields.length)}
-            disabled={hasDraftChanges || !query.result}
-            title={hasDraftChanges ? '请先保存当前透视配置，再加入仪表盘' : '把当前透视视图加入仪表盘'}
-          >
-            加入仪表盘
-          </Button>}
-          {!readOnly && saveButton}
-          {!readOnly && viewActionsMenu(view, onRename, onDuplicate, onDelete)}
-        </div>
-      </div>
+      {toolbar}
       <WorkspaceContextStrip
         className="view-context-strip"
         ariaLabel="透视视图摘要"
@@ -369,20 +355,8 @@ export function PivotViewWorkspace({
             <div className="table-preview-actions">
               {studio && !readOnly && draftDefinition.rows.length === 1 && draftDefinition.columns.length === 1 &&
                 <Button size="small" onClick={() => updateDefinition({ rows: draftDefinition.columns, columns: draftDefinition.rows })}>行列互换</Button>}
-              <button
-                type="button"
-                className="table-action-button primary"
-                disabled={exportRequest.active || !query.result || !query.matrix.rows.length}
-                title="导出当前透视矩阵"
-                onClick={() => void exportPivotResult(false)}
-              >
-                <IconDownload />
-                <span>导出</span>
-              </button>
-              <button type="button" className="table-action-button"
-                disabled={exportRequest.active || !query.result || !query.matrix.rows.length}
-                title="下载当前矩阵、未按显示精度舍入的复算值和交接说明（ZIP）"
-                onClick={() => void exportPivotResult(true)}>下载交接包</button>
+              <ViewExports busy={exportRequest.active} empty={!query.result || !query.matrix.rows.length}
+                download={exportPivotResult} />
             </div>
           </div>
           <ViewSearchConditions scope={searchScope} onChange={setScope} />

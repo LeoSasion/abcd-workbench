@@ -2,6 +2,7 @@ import { importJobGroup, importJobStopsPolling, shouldApplyJobUpdate } from './i
 import { abortableDelay } from './abortableDelay';
 import { IMPORT_ACTION_LABELS, IMPORT_CONFLICT_OPTIONS, IMPORT_MODE_OPTIONS, IMPORT_SOURCE_LABELS, IMPORT_STATUS_META } from './importOptions';
 import { fetchImportJob, type ImportJobEnvelope, type ImportUploadReceipt, type PersistentImportJobStatus } from './importApi';
+import type { ImportUpdateBatch, ImportUpdateItem } from './importUpdateApi';
 import type { ImportConflictRule, ImportJobLog, ImportMode, ImportUniqueKeyProfile, ModuleImportResult } from './types';
 import type { WorkspaceRequestScope } from './workspaceClient';
 
@@ -69,6 +70,8 @@ export async function settleImportJob(
   return current;
 }
 
+export type BatchTarget = { table: string; job: string; batchKey: string; member: string };
+export type ImportEntry = ImportRetryPreset | BatchTarget;
 export type ImportRetryPreset = {
   source: 'job';
   jobKey: string;
@@ -82,6 +85,28 @@ export type ImportRetryPreset = {
   uniqueFields: string[];
   conflictRule: ImportConflictRule;
 };
+
+export function updateItemLabel(status: ImportUpdateItem['status']) {
+  if (status === 'unplanned') return '未预演';
+  if (status === 'unknown') return '原回执缺失，写入结果待核实';
+  if (status === 'succeeded') return '已写入';
+  if (status === 'preview-ready') return '待确认写入';
+  return jobStatusMeta(status).label;
+}
+
+export async function readBatchPreview(scope: WorkspaceRequestScope, signal: AbortSignal, current: ImportUpdateBatch,
+  digest: string, { jobKey, tableKey }: ImportUpdateItem, tableName: string): Promise<ImportRetryPreset | undefined> {
+  if (!digest || current.digest !== digest || current.closed || current.covered || current.staleTables?.length
+    || current.items.some(i => i.status === 'unknown')
+    || !current.items.some(i => i.tableKey === tableKey && i.jobKey === jobKey && i.status === 'preview-ready')) return;
+  const { job, preview } = await fetchImportJob(jobKey, { signal, requestScope: scope });
+  if (job.status !== 'preview-ready' || !job.planDigest || job.execution !== 'preview' || job.action === 'create'
+    || job.updateBatch?.batchKey !== current.batchKey || job.tableKey !== tableKey || job.jobKey !== jobKey) return;
+  return { source: 'job', jobKey, requestScope: scope, resumeSealedPreview: true,
+    planDigest: job.planDigest, filename: preview?.filename || job.preview?.filename || '',
+    tableKey, tableName, mode: job.action, uniqueFields: job.uniqueFields ?? [],
+    conflictRule: normalizeImportConflictRule(job.conflictRule ?? '') };
+}
 
 export type ImportFollowUpTarget = {
   tableKey: string;

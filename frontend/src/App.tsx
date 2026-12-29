@@ -16,7 +16,7 @@ import { AppNavigationRail } from './AppNavigationRail';
 import { AppTopbar } from './AppTopbar';
 import { useDashboardWidgetActions } from './useDashboardWidgetActions';
 import type { RelationshipEdgeUsageItem } from './metadataImpact';
-import type { ImportRetryPreset } from './importJobModel';
+import type { ImportEntry } from './importJobModel';
 import { WorkspaceEmpty, WorkspaceLoadBoundary, WorkspaceLoading } from './WorkspaceLoadBoundary';
 import { useRollingFilters } from './useRollingFilters';
 import type { LastReport } from './apparelApi';
@@ -131,7 +131,7 @@ export default function App() {
   const [agentHistoryOpen, setAgentHistoryOpen] = useState(false);
   const [agentRequestBusy, setAgentRequestBusy] = useState(false);
   const [tableImportExitBlocked, setTableImportExitBlocked] = useState(false);
-  const [importRetryPreset, setImportRetryPreset] = useState<ImportRetryPreset | null>(null);
+  const [importRetryPreset, setImportRetryPreset] = useState<ImportEntry | null>(null);
   const [aiAssistantPreset, setAiAssistantPreset] = useState<AiAssistantPreset | null>(null);
   const [editMode, setEditMode] = useState(false);
   const [activeTableContextKey, setActiveTableContextKey] = useState<string>('');
@@ -165,8 +165,9 @@ export default function App() {
   } = dashboardActionRequest;
   const businessDashboardBusy = busyAction === 'business';
   const userPreferences = getUserPreferences(payload);
-  const isViewer = workspaceSession.role === 'viewer';
-  const reviewMember = JSON.stringify([payloadScope?.userWorkspaceKey, payloadScope?.workspaceKey, workspaceSession.memberKey, workspaceSession.role]);
+  const { memberKey, role: memberRole } = workspaceSession;
+  const isViewer = memberRole === 'viewer';
+  const reviewMember = JSON.stringify([payloadScope?.userWorkspaceKey, payloadScope?.workspaceKey, memberKey, memberRole]);
   useEffect(() => {
     if (importReview && (area !== 'workflow' || importReview.member !== reviewMember)) setImportReview(undefined);
   }, [area, importReview, reviewMember]);
@@ -538,7 +539,7 @@ export default function App() {
   useEffect(() => {
     if (panel !== 'tableImport') setTableImportExitBlocked(false);
   }, [panel]);
-  function openImportRetry(preset: ImportRetryPreset) {
+  function openImportRetry(preset: ImportEntry) {
     if (!canSwitchPanel()) return;
     setImportRetryPreset(preset);
     openPanel('tableImport');
@@ -546,7 +547,7 @@ export default function App() {
   function canSwitchPanel() {
     // Another tableImport history entry can reset the pending job's target and mode.
     if (panel !== 'tableImport' || !tableImportExitBlocked) return true;
-    Toast.warning('导入仍在处理或结果尚未确认，请先停止并完成核对。');
+    Toast.warning('导入中或结果待确认，请先停止并核对。');
     return false;
   }
   function openPanel(kind: Exclude<PanelKind, null>) {
@@ -606,10 +607,10 @@ export default function App() {
       }
       setPayload(response);
       if (disposition === 'ignore-response') {
-        Toast.warning('保存请求已完成，但当前已切换到其他仪表盘；未覆盖当前草稿');
+        Toast.warning('已切换看板，保存结果未覆盖当前草稿');
       } else {
         acknowledgeDashboardSave(submittedKey, response);
-        Toast.warning(showToast ? '提交时的版本已保存；保存期间的新改动仍待保存' : '自动保存期间检测到新改动，已暂停切换；请保存后重试');
+        Toast.warning(showToast ? '提交时的版本已保存；保存期间的新改动仍待保存' : '自动保存时有新改动，已暂停切换，请保存后重试');
       }
       return null;
     } catch (error) {
@@ -838,7 +839,7 @@ export default function App() {
         Toast.success(`已${actionLabel}，生成 ${draft.widgets.length} 个组件`);
       } catch (error) {
         if (!canPublishDashboardAction(lease)) return null;
-        Toast.error(error instanceof Error ? error.message : mode === 'create' ? '新建经营分析看板失败' : '覆盖经营分析看板失败');
+        Toast.error(error instanceof Error ? error.message : (mode === 'create' ? '新建' : '覆盖') + '经营分析看板失败');
       } finally {
         if (isCurrentDashboardActionRequest(lease)) setBusinessDashboardDraft(null);
         finishDashboardActionRequest(lease);
@@ -960,7 +961,7 @@ export default function App() {
           area={area}
           payload={payload}
           activeModule={activeModule}
-          key={JSON.stringify([payload.workspace?.userWorkspaceKey, payload.workspace?.key, workspaceSession.memberKey, area])}
+          key={JSON.stringify([payload.workspace?.userWorkspaceKey, payload.workspace?.key, memberKey, area])}
           activeDashboardKey={activeDashboardKey}
           dashboardModuleCounts={dashboardModuleCounts}
           onSelectDashboard={selectDashboard}
@@ -992,7 +993,7 @@ export default function App() {
           onSelectArea={changeArea}
           openPanel={openPanel}
           dashboardReadOnly={area === 'dashboards' && !effectiveEditMode}
-          memberRole={workspaceSession.role}
+          memberRole={memberRole}
           relationshipNavigatorHostRef={setRelationshipNavigatorHost}
         />
       )}
@@ -1031,7 +1032,7 @@ export default function App() {
           serviceConnectionState={serviceConnectionState}
           serviceRetryDelayMs={serviceRetryDelayMs}
           talentPluginEnabled={userPreferences.talentPluginEnabled}
-          memberRole={workspaceSession.role}
+          memberRole={memberRole}
           onOpenPanel={openPanel}
           onRetryServiceConnection={retryServiceConnection}
         />
@@ -1039,6 +1040,7 @@ export default function App() {
           <WorkspaceLoadBoundary label="工作流" resetKey="workflow">
             <Suspense fallback={<WorkspaceLoading label="工作流" />}>
               <LazyWorkflowWorkspace key={reviewMember} reviewMember={reviewMember}
+                onBatch={openImportRetry}
                 reviewRequest={importReview?.member === reviewMember ? importReview : undefined}
                 onReviewHandled={() => setImportReview(undefined)}
                 openAsset={openAsset}
@@ -1102,7 +1104,7 @@ export default function App() {
         {area === 'sources' && activeModule?.type === 'table' && activeModule.tableKey && (
           <WorkspaceLoadBoundary label="数据源" resetKey={activeModule.moduleKey}>
             <Suspense fallback={<WorkspaceLoading label="数据源" />}>
-              <LazySourceWorkspace templateSources={workspaceSession.role === 'owner' ? workspaces : undefined} refresh={refreshDashboardDataOnly} memberKey={workspaceSession.memberKey} openAsset={openAsset} key={`${getPayloadRequestScopeKey(payload)}:${activeModule.tableKey}`} payload={payload} module={activeModule} readOnly={isViewer} openPanel={openPanel} onRename={renameSource} onDelete={deleteSource} onSaveView={saveSourceView} onCreatePivot={createPivotViewFromSource} onProfilesAnalyzed={(scope, tableKey, profiles) => setPayload((current) => {
+              <LazySourceWorkspace templateSources={memberRole === 'owner' ? workspaces : undefined} refresh={refreshDashboardDataOnly} memberKey={memberKey} openAsset={openAsset} key={`${getPayloadRequestScopeKey(payload)}:${activeModule.tableKey}`} payload={payload} module={activeModule} readOnly={isViewer} openPanel={openPanel} onRename={renameSource} onDelete={deleteSource} onSaveView={saveSourceView} onCreatePivot={createPivotViewFromSource} onProfilesAnalyzed={(scope, tableKey, profiles) => setPayload((current) => {
                 if (!current || !hasSameScope(scope, getPayloadRequestScope(current))) return current;
                 return { ...current, fieldProfiles: { ...current.fieldProfiles, [tableKey]: profiles } };
               })} />
@@ -1210,10 +1212,12 @@ export default function App() {
           resetKey={`${activeUserWorkspace?.key ?? ''}:${activeWorkspace?.key ?? ''}:${panel ?? ''}`}
         >
           <Suspense fallback={<div className="sheet-stack loading-feedback"><span>正在加载操作面板</span></div>}>
-            <LazyAppPanelBody
+            {visiblePanel === 'tableImport' && importRetryPreset && 'member' in importRetryPreset
+              && importRetryPreset.member !== reviewMember
+              ? <p role="alert">工作区或身份已变，请返回复盘核对。</p> : <LazyAppPanelBody
             kind={visiblePanel}
             payload={payload}
-            memberRole={workspaceSession.role}
+            memberRole={memberRole}
             activeModule={activeModule}
             contextTableKey={activeTableContextKey}
             widgets={widgets}
@@ -1237,7 +1241,7 @@ export default function App() {
             onAgentBusyChange={setAgentRequestBusy}
             onImportExitBlockedChange={setTableImportExitBlocked}
             workspaceRecovery={{ requestScope: payloadScope, scopeIsCurrent: matchesDashboardPayloadScope, currentWorkspaceName: activeWorkspace?.name ?? '当前工作区', workspaces, setWorkspaces, requestDiscardDashboardChanges }}
-            />
+            />}
           </Suspense>
         </WorkspaceLoadBoundary>
       </SideSheet>

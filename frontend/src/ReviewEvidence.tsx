@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AppDialogFrame } from './AppDialogFrame';
 import Button from './Button';
+import { HeldRecords } from './ReviewHeld';
 import { OperationFeedback } from './OperationFeedback';
 import { display } from './apparelResults';
 import type { DailyReport, DecisionCard } from './DecisionBrief';
@@ -16,10 +17,10 @@ type Open = (target: Target) => void;
 type SplitTarget = Extract<Target, { action: 'split' }>;
 
 function ByObject({ data, path, open }: { data: Split; path: SplitTarget['path']; open: Open }) {
-  if (!data.total) return <p>两期都没有符合此范围的记录，请核对业务日期和来源。</p>;
+  if (!data.total) return <p>两期均无匹配记录，请核对日期和来源。</p>;
   return <>
-    {path.length === 1 && <small>这里只核对单店商品。商品跟进按全部店铺汇总，暂不支持店铺与商品组合跟进。</small>}
-    {path.length === 2 && <small>这里只核对当前店铺和商品。主播跟进按同店达人 ID 汇总全部商品。</small>}
+    {path.length === 1 && <small>仅核对单店商品。商品跟进汇总全部店铺，暂不支持店铺与商品组合跟进。</small>}
+    {path.length === 2 && <small>仅核对当前店铺和商品。主播跟进按同店达人 ID 汇总全部商品。</small>}
     <p>本期 {display(data.current)}　前期 {display(data.prior)}　共 {data.total} 项，{data.eligible} 项可比。
       {data.gap == null ? '当前范围暂不判断变化。'
         : !data.eligible ? '待核差额 ' + signed(data.gap) + '，暂不分解变化。'
@@ -65,7 +66,7 @@ function Documents({ data, hosts }: { data: RecordsPage; hosts: boolean }) {
         })}</tbody>
       </table>
     </div>}
-    <small>仅列本次核对所需字段。缺少有效业务日期的记录无法归入任一期。</small>
+    <small>仅列核对所需字段。无有效业务日期的记录不计入两期。</small>
   </>;
 }
 
@@ -100,7 +101,7 @@ function ByDate({ data, open }: { data: Trend; open: Open }) {
   return <>
     <p>本期 {display(data.current)}（{data.currentDays}/{data.days} 天）　前期 {display(data.prior)}（{data.priorDays}/{data.days} 天）
       　<strong>{data.reason ? '暂不比较 · ' + data.reason : '变化 ' + signed(data.delta)}</strong></p>
-    <small>截至复盘期末，与此前等长期间对齐。全期和逐日分别核对日期、店铺与记录状态。下表按日期倒序，点数值查看单据。</small>
+    <small>截至复盘期末，对比此前等长期间。全期和逐日分别核对日期、店铺与记录状态。点击数值查看单据。</small>
     <TrendPlot data={data} />
     <div className="apparel-breakdown"><table aria-label="逐日趋势核对">
       <thead><tr><th>本期日期</th><th>本期</th><th>前期日期</th><th>前期</th><th>变化</th></tr></thead>
@@ -128,8 +129,8 @@ export default function ReviewEvidence({ report, card, initial, basis, readOnly,
   const busy = request.active;
   const open = (next: Target) => setHistory([...history, next]);
   const replace = (next: Target) => setHistory([...history.slice(0, -1), next]);
-  const title = target.action === 'trend' ? '多周期趋势' : target.action === 'split' ? '逐级核对' : '原单核对';
-  const path = target.action === 'trend' ? '' : target.path.flatMap(x => x ? [x.name] : []).join(' › ');
+  const title = { held: '受影响结案', trend: '多周期趋势', split: '逐级核对', records: '原单核对' }[target.action];
+  const path = 'path' in target && target.path.flatMap(x => x ? [x.name] : []).join(' › ');
   const window = report.analysisWindow, prior = report.previous.analysisWindow;
 
   useEffect(() => {
@@ -156,7 +157,7 @@ export default function ReviewEvidence({ report, card, initial, basis, readOnly,
       <Button onClick={onClose}>返回复盘</Button>
     </>}>
     {!current ? <p role="alert">工作区已切换，请关闭并重新生成复盘。</p> : <>
-      {target.action === 'trend' ? <div className="review-actions">{([7, 14, 30] as const).map(days =>
+      {target.action === 'held' ? <b>{basis.tables}</b> : target.action === 'trend' ? <div className="review-actions">{([7, 14, 30] as const).map(days =>
         <Button key={days} size="small" disabled={busy} aria-pressed={days === target.days}
           theme={days === target.days ? 'solid' : 'light'}
           onClick={() => replace({ action: 'trend', days })}>{'近 ' + days + ' 天'}</Button>)}</div>
@@ -174,6 +175,7 @@ export default function ReviewEvidence({ report, card, initial, basis, readOnly,
       <OperationFeedback {...request} onRetry={() => replace({ ...target })} />
       {request.error && <p role="alert">{request.error}</p>}
       {data && <div className="evidence-result" key={data.operation.operationKey}>
+        {data.action === 'held' && <HeldRecords data={data} />}
         {data.action === 'trend' && <ByDate data={data} open={open} />}
         {data.action === 'split' && target.action === 'split' && <ByObject data={data} path={target.path} open={open} />}
         {data.action === 'records' && <Documents data={data}

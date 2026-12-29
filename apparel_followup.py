@@ -362,7 +362,8 @@ def describe(db, report, actor, revision=None):
                        "observeTicket": issue(impact, "observe") if observable else None})
     return dict(saved=bool(revision), suggestions=suggestions, active=opened, history=history,
                 recheck={x["key"]: recheck[x["key"]] for x in history if x.get("key") in recheck},
-                experience=summarize(db, TABLE, scope, revision, METHODS, checks=recheck) if history else [])
+                experience=summarize(db, TABLE, scope, revision, METHODS, checks=recheck,
+                                     token=report["decision"].get("evidence", {}).get("token")) if history else [])
 
 
 class EntryError(ValueError):

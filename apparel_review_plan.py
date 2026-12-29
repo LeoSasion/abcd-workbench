@@ -4,6 +4,7 @@ import json
 
 from apparel_metrics import ROLE_LABELS, _binding_fields
 import decision_review
+import import_update_batch
 import review_history
 from review_history import PLAN as TABLE, scope as _scope
 from product_hardening import AUDIT_EVENT_TABLE, run_audited_mutation
@@ -19,6 +20,24 @@ class PlanConflict(ValueError):
 
 def _digest(value):
     return hashlib.sha256(compact_sorted_json(value).encode("utf-8")).hexdigest()
+
+
+def freshness(connection, actor, role):
+    """Invalidate visible review results without reading business rows or changing plan identity."""
+    scope = _scope(connection)
+    # A same-size correction or a closed follow-up does not change the saved
+    # plan. Check committed events in this sandbox, never an unscoped MAX(id).
+    last = connection.execute(f'''
+        SELECT "id", "事件键" FROM "{AUDIT_EVENT_TABLE}"
+        WHERE "用户工作区键"=? AND "沙盒工作区键"=? AND "状态" IN ('success','ok')
+          AND ("对象类型" IN ('data-source-import','data-import','import-update-gap','import-update-batch',
+                             'first-import-batch','apparel-followup','source','trade-review','talent','talent-map')
+               OR ("对象类型"='data-source' AND "动作"='talent-sync-cleanup')
+               OR ("对象类型"='connector' AND "动作"='sync'))
+        ORDER BY "id" DESC LIMIT 1''', scope).fetchone() if table_exists(connection, AUDIT_EVENT_TABLE) else None
+    # Confirmation starts a gap before a successful write is audited. Failed
+    # writes and replacement previews can also change the pending jobs.
+    return _digest([scope, actor, role, list(last) if last else None, import_update_batch.pending_digests(connection)])
 
 
 def ensure_table(connection):

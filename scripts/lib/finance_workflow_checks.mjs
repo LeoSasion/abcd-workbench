@@ -183,6 +183,79 @@ export async function checkFinance({ page, base, mode, study, download, capture,
     assert.deepEqual(left.versions.slice(0,2),right.versions.slice(0,2));
     assert.notEqual(left.versions[2],right.versions[2]);
   }
+  async function checkNotes(detail, pivot, variant) {
+    paired(detail,pivot);
+    const launch = button('核对交接说明');
+    const controls = page.locator('.view-workspace .view-preview-toolbar .table-preview-actions');
+    assert.ok(await controls.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return [...el.children].every(child => {
+        const bounds = child.getBoundingClientRect();
+        return bounds.left >= box.left-1 && bounds.right <= box.right+1;
+      });
+    }),'视图导出与核对控件应无需左右滚动即可操作');
+    await launch.click();
+    const dialog = page.getByRole('dialog',{ name:'核对交接说明' });
+    const first = dialog.getByLabel('明细说明');
+    const others = dialog.getByLabel(/透视说明/);
+    const result = dialog.getByRole('status');
+    const txt = (name,text) => ({ name:name+'.txt', mimeType:'text/plain', buffer: Buffer.from(text) });
+    const transmitted = [];
+    const observe = req => {
+      if (req.postData()?.includes('ABCD 数据交接说明') || req.url().includes('handoff-check-')) transmitted.push(req.url());
+    };
+    page.on('request',observe);
+    let trial = 0;
+    async function compare(notes, expected) {
+      const chosen = notes.map((s,i) => txt('handoff-check-'+(++trial)+'-'+i,s));
+      await others.setInputFiles(chosen);
+      await result.getByText(chosen.at(-1).name,{exact:true}).waitFor();
+      assert.deepEqual(await result.locator('b').allTextContents(),expected);
+      const count = expected.filter(label => label==='范围一致').length;
+      assert.equal(await result.locator('strong').innerText(),count ? '范围一致 '+count+' 份' : '未找到范围一致的透视说明');
+    }
+    const ok = '范围一致', source = '不匹配 · 来源不同', period = '不匹配 · 统计范围不同，请核对账期和筛选';
+    const invalid = '证据不足，请选择原始透视说明';
+    const {text,versions:[src,scope]} = pivot;
+    await first.setInputFiles(txt('收件明细',detail.text));
+    if (variant === 'single') {
+      // Deliberately preserve amounts, row counts, filename tags and the first 63 digest characters.
+      const flip = s => s.slice(0,-1)+(s.endsWith('0') ? '1' : '0');
+      const old = text.replace(src,flip(src)), other = text.replace(scope,flip(scope));
+      await compare([text,old],[ok,source]);
+      await compare([old,other],[source,period]);
+      await compare([old,text],[source,ok]);
+      await compare([other,old],[period,source]);
+      await capture('no-match');
+      // Different periods, identical stores and amounts. Only the range can distinguish these notes.
+      await compare([text,other],[ok,period]);
+      await first.setInputFiles(txt('另一账期',detail.text.replace(scope,flip(scope))));
+      await compare([text,other],[period,ok]);
+      await first.setInputFiles(txt('恢复原账期',detail.text));
+      await compare([text,text.replace('匹配 4 行','匹配 3 行'),text.replace(scope,''),detail.text,text+'\n'+text],
+        [ok,'不匹配 · 匹配行数不同',invalid,invalid,invalid]);
+      await first.setInputFiles(txt('错误文件',text));
+      await result.getByText(/明细证据不足/).waitFor();
+      assert.equal(await result.locator('b').count(),0);
+      await first.setInputFiles([]);
+      await result.getByText(/请同时选择/).waitFor();
+    } else {
+      await compare([text],[ok]);
+      if (variant === 'limited') await result.getByText(/10000 \/ 10001 行 · 明细截断/).waitFor();
+      else assert.doesNotMatch(await result.innerText(),/截断/);
+      await capture('pair-'+variant);
+    }
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'hidden'});
+    await launch.click();
+    await result.getByText(/请同时选择/).waitFor();
+    assert.equal(await first.inputValue(),'');
+    assert.equal(await others.inputValue(),'');
+    await button('完成',dialog).click();
+    await dialog.waitFor({state:'hidden'});
+    page.off('request',observe);
+    assert.deepEqual(transmitted,[]);
+  }
   async function packaged() {
     const [file] = await Promise.all([page.waitForEvent('download'),button('下载交接包').click()]);
     const name = file.suggestedFilename();
@@ -372,6 +445,7 @@ export async function checkFinance({ page, base, mode, study, download, capture,
   const keyed = records.slice(1).map(row => row.split(',')).map(([store,id,,,value]) => [store,id,Number(value)]);
   assert.deepEqual(keyed.sort(),[[shop,'001',corrected],[shop,'002',20],[other,'001',30],[other,'002',40]].sort());
   paired(latest,lines);
+  await checkNotes(lines,latest,'single');
 
   // Import consumes a single spreadsheet guard. The second shop retains one literal quote.
   const guarded = '@'+shop;
@@ -395,6 +469,7 @@ export async function checkFinance({ page, base, mode, study, download, capture,
   await view('精度原表','detail','精度明细');
   const exact = await packaged();
   paired(precise,exact);
+  await checkNotes(exact,precise,'package');
   assert.equal(exact.total,'1293.871');
   assert.equal(exact.count,7);
   assert.deepEqual(exact.rows.slice(1).map(row=>row[1]).sort(),['001','002','003','004','005','006','007']);
@@ -478,6 +553,7 @@ export async function checkFinance({ page, base, mode, study, download, capture,
   await capture('delivery');
   const totals = await verifyTotals(after);
   paired(totals,csv);
+  await checkNotes(limited,totals,'limited');
   assert.notEqual(totals.versions[0],oldTotals.versions[0]);
 
   // Keep three previews open while D001 moves past the end of the first page.

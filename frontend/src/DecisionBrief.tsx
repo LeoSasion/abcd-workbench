@@ -34,6 +34,7 @@ type Card = DecisionCard;
 type Common = Pick<ReviewReport, 'operation' | 'followup' | 'analysisWindow' | 'review' | 'rowCounts'>;
 type Platform = Common & { platform: true; previous: Pick<ReviewReport, 'analysisWindow'> };
 export type DailyReport = (Platform | (ReviewReport & { platform?: false })) & {
+  freshness: string;
   bindings: Record<string, string>;
   decision: { cards: Card[]; issues: string[]; notes?: string[]; invalidFunds?: number | null; evidence?: unknown;
     pendingUpdates?: { tableKey: string; jobKey: string; status: string }[];

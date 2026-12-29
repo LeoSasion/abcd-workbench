@@ -4,7 +4,7 @@ import Button from './Button';
 import Tag from '@douyinfe/semi-ui/lib/es/tag';
 import { formatCompactNumber } from './dashboardModel';
 import { manageableCalculatedFields } from './formulaManagementModel';
-import { jobImportResult, jobIsSuccessful, type ImportFollowUpTarget } from './importJobModel';
+import { jobImportResult, jobIsSuccessful, type BatchTarget, type ImportFollowUpTarget } from './importJobModel';
 import { buildRelationshipGraphEdges } from './metadataImpact';
 import type { DashboardDataPayload } from './types';
 import { WorkspaceContextStrip } from './WorkspaceContextStrip';
@@ -25,7 +25,7 @@ type UpdateRequest = { userWorkspaceKey: string; workspaceKey: string; tableKeys
 type ReportKind = 'manual' | 'daily' | ReviewQuestion;
 
 export function WorkflowWorkspace({
-  payload, openAsset,
+  payload, openAsset, onBatch,
   lastReport, onReport, reviewRequest, onReviewHandled, reviewMember,
   readOnly = false,
   onNavigate,
@@ -37,6 +37,7 @@ export function WorkflowWorkspace({
 }: {
   payload: DashboardDataPayload;
   openAsset: OpenAsset;
+  onBatch: (target: BatchTarget) => void;
   lastReport?: LastReport;
   reviewRequest?: UpdateRequest;
   reviewMember: string;
@@ -63,6 +64,7 @@ export function WorkflowWorkspace({
   const widgetCount = payload.config.dashboardModules.length;
   const revision = useMemo(() => dashboardDataRevision(payload), [payload]);
   const [snapshot, setSnapshot] = useState<ReviewSnapshot>();
+  const [stale, markStale] = useState<string>();
   const [screen, open] = useState<{ kind: ReportKind; focus?: ReviewFocus; updated?: string[];
     resume?: ReviewDraft; paused?: boolean }>();
   const [lookup, inspectOriginal] = useState<Lookup>();
@@ -81,7 +83,12 @@ export function WorkflowWorkspace({
     onReviewHandled?.();
   }, [reviewRequest, payload.workspace, onReviewHandled]);
   const closeReport = () => open(undefined);
-  const checkJobs = (table: string, job: string) => inspectOriginal({ table, job });
+  const checkJobs = (table: string, job: string, batch?: boolean, resume?: ReviewDraft) =>
+    inspectOriginal({ table, job, locate: batch && !readOnly && reviewMember ? batchKey => {
+      inspectOriginal(undefined);
+      if (report) open({ kind: report, resume, paused: true });
+      onBatch({ table, job, batchKey, member: reviewMember });
+    } : undefined });
   const importSource = readOnly ? undefined : () => { closeReport(); openPanel('tableImport'); };
   const inspect = (key: string) => {
     const table = tableModules.find(t => t.tableKey === key);
@@ -104,8 +111,6 @@ export function WorkflowWorkspace({
     : null;
   const steps = [
     {
-      key: 'import',
-      eyebrow: '01',
       title: '导入数据',
       status: tableModules.length ? `${tableModules.length} 个数据源` : '未导入',
       description: latestJob
@@ -117,8 +122,6 @@ export function WorkflowWorkspace({
       writePrimary: true,
     },
     {
-      key: 'fields',
-      eyebrow: '02',
       title: '理解字段',
       status: semanticCount ? `${semanticCount} 个字段语义` : '待识别',
       description: '识别时间、金额、分类、编号和状态字段，让后续推荐更准确。',
@@ -128,8 +131,6 @@ export function WorkflowWorkspace({
       writePrimary: true,
     },
     {
-      key: 'definitions',
-      eyebrow: '03',
       title: '建立口径',
       status: `${calculatedCount} 个附加字段 · ${metricCount} 个指标`,
       description: '把派生字段、业务指标和命名规则沉淀为可复用口径。',
@@ -139,48 +140,36 @@ export function WorkflowWorkspace({
       writePrimary: true,
     },
     {
-      key: 'relationships',
-      eyebrow: '04',
       title: '建立关联',
       status: relationCount ? `${relationCount} 条已保存关系` : relationRecommendationCount ? `${relationRecommendationCount} 条候选` : '待手动推荐',
       description: '按需点击推荐关系，排除已保存映射后再确认跨表关系和重合质量。',
       primary: '打开关联图',
       onPrimary: () => onNavigate('connectors'),
       tone: relationCount ? 'done' : relationRecommendationCount ? 'next' : 'quiet',
-      writePrimary: false,
     },
     {
-      key: 'views',
-      eyebrow: '05',
       title: '保存视图',
       status: `${viewCount} 个视图`,
       description: '把常用字段、筛选、排序和搜索条件保存成可复用分析视图。',
       primary: '查看视图',
       onPrimary: () => onNavigate('views'),
       tone: viewCount ? 'done' : 'quiet',
-      writePrimary: false,
     },
     {
-      key: 'dashboards',
-      eyebrow: '06',
       title: '生成看板',
       status: `${dashboardCount} 个仪表盘 · ${widgetCount} 个组件`,
       description: '把指标卡、趋势图、排行榜和文本结论组合成经营看板。',
       primary: '打开仪表盘',
       onPrimary: () => onNavigate('dashboards'),
       tone: widgetCount ? 'done' : 'next',
-      writePrimary: false,
     },
     {
-      key: 'agent',
-      eyebrow: '07',
       title: 'AI 辅助优化',
       status: payload.config.llmStatus?.configured ? '已配置模型' : '未配置模型',
       description: '让 AI 根据问题生成可确认的看板、关系和口径草案。',
       primary: '打开 AI 助手',
       onPrimary: () => openPanel('agentAsk'),
       tone: payload.config.llmStatus?.configured ? 'done' : 'quiet',
-      writePrimary: false,
     },
   ];
   const nextStep = steps.find((step) => step.tone === 'next' && (!readOnly || !step.writePrimary));
@@ -210,7 +199,7 @@ export function WorkflowWorkspace({
       </div>
       {report && <Suspense fallback={<span role="status">正在加载经营分析…</span>}>
         {report !== 'manual'
-          ? <DailyReview key={revision} payload={payload} readOnly={readOnly} onClose={closeReport} member={reviewMember}
+          ? <DailyReview stale={stale} key={revision} payload={payload} readOnly={readOnly} onClose={closeReport} member={reviewMember}
             dataRevision={revision} onSnapshot={setSnapshot} focus={screen?.focus} updated={screen?.updated} onJobs={checkJobs}
             question={report === 'daily' ? undefined : report} onSource={table => inspectOriginal({ table })}
             resume={screen?.resume}
@@ -245,7 +234,7 @@ export function WorkflowWorkspace({
       {!report && !readOnly && reviewMember && payload.workspace && <Suspense fallback={null}>
         <ReviewReceipts member={reviewMember} scope={{ userWorkspaceKey: payload.workspace.userWorkspaceKey, workspaceKey: payload.workspace.key }} />
       </Suspense>}
-      <DailyWorkbench payload={payload} dataRevision={revision} snapshot={snapshot}
+      <DailyWorkbench onStale={markStale} payload={payload} dataRevision={revision} snapshot={snapshot}
         onSource={inspect} onImport={importSource} onJobs={checkJobs} onReview={focus => open({ kind: 'daily', focus })} />
       {studio && <Suspense fallback={null}>
         <StudioWorkflow payload={payload} openAsset={openAsset} openTable={onOpenTable}
@@ -276,10 +265,10 @@ export function WorkflowWorkspace({
         <summary>完整分析流程 · 7 个阶段</summary>
       {guidance}
       <div className="workflow-steps">
-        {steps.map((step) => (
-          <article key={step.key} className={`workflow-step ${step.tone}`}>
+        {steps.map((step, index) => (
+          <article key={step.title} className={`workflow-step ${step.tone}`}>
             <div className="workflow-step-head">
-              <span>{step.eyebrow}</span>
+              <span>0{index + 1}</span>
               <Tag className="bi-info-tag">{step.status}</Tag>
             </div>
             <strong>{step.title}</strong>

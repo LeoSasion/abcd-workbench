@@ -3931,6 +3931,8 @@ class DashboardHandler(LocalRequestHandler):
                         "jobKey", "userWorkspaceKey", "workspaceKey", "tableKey", "action", "status",
                         "createdAt", "updatedAt", "message",
                     )}
+                    if batch := job.get("updateBatch"):
+                        receipt["batchKey"] = batch["batchKey"]
                     if not receipt["tableKey"]:
                         receipt["tableKey"] = (job["result"].get("importResult") or {}).get("tableKey") or ""
                     if import_job_preview_is_expired(job):
@@ -6841,6 +6843,7 @@ class DashboardHandler(LocalRequestHandler):
                     if access:
                         owner, sandbox = review_history.scope(connection)
                         result.update(userWorkspaceKey=owner, workspaceKey=sandbox,
+                                      freshness=apparel_review_plan.freshness(connection, self.request_actor(), self.request_role()),
                                       memberKey=self.request_actor(), role=self.request_role())
         except apparel_review_plan.PlanConflict as error:
             self.send_json({"error": str(error), "code": "APPAREL_REVIEW_PLAN_CONFLICT"}, status=409)
@@ -8090,6 +8093,7 @@ class DashboardHandler(LocalRequestHandler):
                     report["followup"] = apparel_followup.describe(
                         connection, report, (self.request_actor(), self.request_role()), saved_revision,
                     )
+                    report["freshness"] = apparel_review_plan.freshness(connection, self.request_actor(), self.request_role())
                     if pending := report["decision"].get("pendingUpdates"):
                         member = self.request_actor(), self.request_role()
                         visible = import_update_batch.visible_pending_jobs(connection, member, pending)

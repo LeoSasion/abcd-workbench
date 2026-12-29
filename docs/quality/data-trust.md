@@ -222,6 +222,15 @@ python scripts/benchmark_daily_review.py --sizes 1000,10000,100000,1000000 --rep
 
 [浏览器演练](../../scripts/lib/review_study_checks.mjs)验证合成样表、计时与步数、旧版进度恢复、拒绝混入其他类型、重复编号、超前日期和复访分母。自动演练不计入真实用户结果。
 
+#### 工作台和交接的合成回归
+
+在[隔离回归](checks.md)中用两套界面执行[日常流程](../../scripts/check_daily_workflow.py)，分别核对以下结果。合成用例仅验证功能，不推算真人完成率或耗时收益。
+
+- [工作台](../../scripts/lib/workbench_checks.mjs)与[复盘方案](../../scripts/regression_apparel_review_plan.py)核对同方案更新、异页结案、达人映射修改和切页后才到达的计算回执。其他用户工作区、其他沙盒和单独的失败审计不改变本次版本。
+- [批次续做](../../scripts/lib/multi_update_checks.mjs)用同目标的干扰批次检查定位。按任务回执中的批次号定向读取，写入仍需逐表确认。[批次状态](../../scripts/lib/import_update_checks.py)另测初次确认、预演过期、同批换文件和未开始的预演。
+- [筛选交集](../../scripts/lib/review_followup_checks.mjs)核对两种选择顺序、同名对象和零匹配交接。[受影响结案](../../scripts/lib/review_basis_checks.py)核对跨页、原判断、原因和失效后的拒绝。
+- [财务交接](../../scripts/lib/finance_workflow_checks.mjs)核对独立 TXT 与交接包。总额相同和短标签相同均不足以判断范围。来源、范围、匹配数、缺证和截断分别断言，打开说明不上传文件。
+
 #### 独立核对三项交接
 
 [交接任务观察表](handoff-study.html)供观察员离线记录。默认选择合成演练，实测须先征得匿名观察同意。给参与者一组未见过的合成材料，主持人另存核对依据，两者分开。A、B 组使用相同的判定标准，调换正确凭证和汇总包的位置，改变更正所影响的期间和复用结果。同一人首轮各题沿用同一编号和组别，换组复测保持原方式。

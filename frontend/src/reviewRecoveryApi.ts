@@ -15,7 +15,7 @@ async function scoped<T>(response: Response, scope: OperationScope) {
 }
 
 export async function readPlanAccess({ signal, requestScope: scope }: Options) {
-  return scoped<SavedPlan & { memberKey: string; role: string }>(await request('/api/apparel-review-plan?access=1',
+  return scoped<SavedPlan & { memberKey: string; role: string; freshness: string }>(await request('/api/apparel-review-plan?access=1',
     { signal, cache: 'no-store' }, '核对方案权限失败', { scope }), scope);
 }
 

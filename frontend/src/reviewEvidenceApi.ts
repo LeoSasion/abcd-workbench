@@ -1,11 +1,13 @@
 import { postJson } from './apiClient';
 import type { DailyReport } from './DecisionBrief';
+import type { HeldPage } from './ReviewHeld';
 import type { OperationReceipt, ScopedRequestOptions } from './types';
 
 export type Days = 7 | 14 | 30;
 type Amount = number | null;
 type Path = ({ key: string; name: string } | null)[];
 export type Target =
+  | Pick<HeldPage, 'action' | 'group' | 'page'>
   | { action: 'trend'; days: Days }
   | { action: 'split'; path: Path; page: number }
   | { action: 'records'; path: Path; page: number; period: 'current' | 'previous' | 'day'; day?: string };
@@ -26,22 +28,23 @@ export type RecordsPage = Page & {
 export type Trend = Pair & {
   action: 'trend'; days: Days; points: (Pair & { day: string; priorDay: string })[];
 };
-export type Result = (Trend | Split | RecordsPage) & { metric: string; operation: OperationReceipt };
+export type Result = (Trend | Split | RecordsPage | HeldPage) & { metric: string; operation: OperationReceipt };
 
 export async function fetchReviewEvidence(report: DailyReport, metric: string, target: Target,
   options: ScopedRequestOptions): Promise<Result> {
-  const input = target.action === 'trend' ? target : { ...target, path: target.path.map(x => x?.key ?? null) };
+  const input = 'path' in target ? { ...target, path: target.path.map(x => x?.key ?? null) } : target;
   const result = await postJson<Result>('/api/apparel-metrics', {
     bindings: report.bindings, evidence: report.decision.evidence, metric, ...input,
   }, options);
-  const { operation } = result;
-  if (operation?.status !== 'succeeded' || operation.operationKey !== options.operationKey
-      || operation.userWorkspaceKey !== report.operation.userWorkspaceKey
-      || operation.workspaceKey !== report.operation.workspaceKey || metric !== result.metric
+  const { operation: op } = result;
+  if (op?.status !== 'succeeded' || op.operationKey !== options.operationKey
+      || op.userWorkspaceKey !== report.operation.userWorkspaceKey
+      || op.workspaceKey !== report.operation.workspaceKey || metric !== result.metric
+      || (target.action === 'held' && (result.action !== 'held' || result.group !== target.group))
       || result.action !== target.action || (target.action === 'trend'
         ? result.action !== 'trend' || result.days !== target.days || result.points.length !== target.days
         : result.action === 'trend' || result.page !== target.page || result.rows.length > result.pageSize)) {
-    throw Error('核对回执与当前复盘不一致，请重新计算。');
+    throw Error('回执与当前复盘不一致。');
   }
   return result;
 }
